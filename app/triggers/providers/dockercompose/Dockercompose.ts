@@ -770,6 +770,75 @@ class Dockercompose extends Docker {
     }
 
     /**
+     * Follow the compose `include:` directive to the file that defines the
+     * container's service. The auto-detected file (first entry of
+     * com.docker.compose.project.config_files) can be a root file that only
+     * includes others, and it's the included file whose image tag must change.
+     * @param composeFile the compose file found for the container
+     * @param container the container
+     * @param visited files already checked, to stop include cycles
+     * @returns {Promise<string|null>} the file defining the service, or null
+     */
+    async resolveComposeFileWithIncludes(
+        composeFile: string,
+        container,
+        visited: Set<string> = new Set(),
+    ): Promise<string | null> {
+        if (visited.has(composeFile)) {
+            return null;
+        }
+        visited.add(composeFile);
+
+        let compose;
+        try {
+            compose = await this.getComposeFileAsObject(composeFile);
+        } catch {
+            return null;
+        }
+        if (doesContainerBelongToCompose(compose, container)) {
+            return composeFile;
+        }
+        if (!Array.isArray(compose?.include)) {
+            return null;
+        }
+
+        // An entry is a path, or an object whose `path` is a path or a list of them.
+        const includePaths = compose.include.flatMap((entry) => {
+            if (typeof entry === 'string') return [entry];
+            if (typeof entry?.path === 'string') return [entry.path];
+            if (Array.isArray(entry?.path)) return entry.path;
+            return [];
+        });
+        for (const includePath of includePaths) {
+            // Remote includes (oci://, git URLs) can't be rewritten in place.
+            if (
+                typeof includePath !== 'string' ||
+                includePath.includes('://')
+            ) {
+                continue;
+            }
+            // Relative paths are relative to the including file, which is already mapped.
+            const includedFile = path.isAbsolute(includePath)
+                ? this.mapPath(includePath)
+                : path.resolve(path.dirname(composeFile), includePath);
+            try {
+                await fs.access(includedFile);
+            } catch {
+                continue;
+            }
+            const found = await this.resolveComposeFileWithIncludes(
+                includedFile,
+                container,
+                visited,
+            );
+            if (found) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Update the container.
      * @param container the container
      * @returns {Promise<void>}
@@ -831,7 +900,7 @@ class Dockercompose extends Docker {
                 continue;
             }
 
-            const composeFile = this.getComposeFileForContainer(container);
+            let composeFile = this.getComposeFileForContainer(container);
             if (!composeFile) {
                 this.log.warn(
                     `No compose file found for container ${container.name} (no label '${this.configuration.composeFileLabel}' and no default file configured)`,
@@ -847,6 +916,17 @@ class Dockercompose extends Docker {
                     `Compose file ${composeFile} for container ${container.name} does not exist (${e.message})`,
                 );
                 continue;
+            }
+
+            const serviceFile = await this.resolveComposeFileWithIncludes(
+                composeFile,
+                container,
+            );
+            if (serviceFile && serviceFile !== composeFile) {
+                this.log.debug(
+                    `Container ${container.name} is defined in ${serviceFile}, included from ${composeFile}`,
+                );
+                composeFile = serviceFile;
             }
 
             if (!containersByComposeFile.has(composeFile)) {
