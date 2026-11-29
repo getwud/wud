@@ -213,67 +213,95 @@
             </template>
 
             <template #[`item.currentVersion`]="{ item }">
-              <v-chip label variant="tonal" size="small" class="font-weight-medium">
-                {{ item.raw ? item.raw.image.tag.value : item.image.tag.value }}
-              </v-chip>
+              <div class="d-flex flex-column align-start py-1">
+                <v-chip label variant="tonal" size="small" class="font-weight-medium">
+                  {{ getCurrentVersion(item.raw || item).primary }}
+                </v-chip>
+                <v-tooltip v-if="getCurrentVersion(item.raw || item).secondary" bottom>
+                  <template v-slot:activator="{ props }">
+                    <span
+                      v-bind="props"
+                      class="text-caption text-medium-emphasis text-truncate version-subtext mt-0.5"
+                      data-testid="current-version-subtext"
+                    >
+                      {{ getCurrentVersion(item.raw || item).secondary }}
+                    </span>
+                  </template>
+                  <span class="text-caption">Version: {{ getCurrentVersion(item.raw || item).secondary }}</span>
+                </v-tooltip>
+              </div>
             </template>
 
             <template #[`item.update`]="{ item }">
               <template v-if="item.raw ? item.raw.updateAvailable : item.updateAvailable">
-                <div class="d-inline-flex align-center">
-                  <v-tooltip bottom>
+                <div class="d-flex flex-column align-start py-1">
+                  <div class="d-inline-flex align-center">
+                    <v-tooltip bottom>
+                      <template v-slot:activator="{ props }">
+                        <v-chip
+                          label
+                          variant="flat"
+                          :color="getNewVersionClass(item.raw || item)"
+                          size="small"
+                          v-bind="props"
+                          @click.stop="copyToClipboard('container new version', getFormattedNewVersion(item.raw || item).copyValue)"
+                          class="cursor-pointer font-weight-bold"
+                        >
+                          <v-icon start size="small">mdi-arrow-up-bold</v-icon>
+                          {{ getFormattedNewVersion(item.raw || item).primary }}
+                        </v-chip>
+                      </template>
+                      <span class="text-caption">{{ getNewVersionTooltip(item.raw || item) }}</span>
+                    </v-tooltip>
+                    <v-tooltip
+                      bottom
+                      v-for="candidate in getOtherUpdateCandidates(item.raw || item)"
+                      :key="candidate.kind"
+                    >
+                      <template v-slot:activator="{ props }">
+                        <v-chip
+                          label
+                          variant="tonal"
+                          :color="getSemverDiffColor(candidate.kind)"
+                          size="small"
+                          v-bind="props"
+                          @click.stop="copyToClipboard(`container ${candidate.kind} version`, candidate.tag)"
+                          class="cursor-pointer font-weight-bold ml-1"
+                        >
+                          {{ candidate.tag }}
+                        </v-chip>
+                      </template>
+                      <span class="text-caption">{{ candidate.kind }} update &ndash; copy to clipboard</span>
+                    </v-tooltip>
+                    <v-tooltip bottom v-if="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)">
+                      <template v-slot:activator="{ props }">
+                        <v-btn
+                          icon="mdi-history"
+                          variant="text"
+                          color="secondary"
+                          size="small"
+                          class="ml-1"
+                          :href="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                          target="_blank"
+                          v-bind="props"
+                          @click.stop
+                          :aria-label="`View release notes for ${getNewVersion(item.raw || item)}`"
+                        />
+                      </template>
+                      <span>View release notes for {{ getNewVersion(item.raw || item) }}</span>
+                    </v-tooltip>
+                  </div>
+                  <v-tooltip v-if="getFormattedNewVersion(item.raw || item).secondary" bottom>
                     <template v-slot:activator="{ props }">
-                      <v-chip
-                        label
-                        variant="flat"
-                        :color="getNewVersionClass(item.raw || item)"
-                        size="small"
+                      <span
                         v-bind="props"
-                        @click.stop="copyToClipboard('container new version', getNewVersion(item.raw || item))"
-                        class="cursor-pointer font-weight-bold"
+                        class="text-caption text-medium-emphasis text-truncate version-subtext mt-0.5"
+                        data-testid="update-version-subtext"
                       >
-                        <v-icon start size="small">mdi-arrow-up-bold</v-icon>
-                        {{ getNewVersion(item.raw || item) }}
-                      </v-chip>
+                        {{ getFormattedNewVersion(item.raw || item).secondary }}
+                      </span>
                     </template>
-                    <span class="text-caption">Copy to clipboard</span>
-                  </v-tooltip>
-                  <v-tooltip
-                    bottom
-                    v-for="candidate in getOtherUpdateCandidates(item.raw || item)"
-                    :key="candidate.kind"
-                  >
-                    <template v-slot:activator="{ props }">
-                      <v-chip
-                        label
-                        variant="tonal"
-                        :color="getSemverDiffColor(candidate.kind)"
-                        size="small"
-                        v-bind="props"
-                        @click.stop="copyToClipboard(`container ${candidate.kind} version`, candidate.tag)"
-                        class="cursor-pointer font-weight-bold ml-1"
-                      >
-                        {{ candidate.tag }}
-                      </v-chip>
-                    </template>
-                    <span class="text-caption">{{ candidate.kind }} update &ndash; copy to clipboard</span>
-                  </v-tooltip>
-                  <v-tooltip bottom v-if="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)">
-                    <template v-slot:activator="{ props }">
-                      <v-btn
-                        icon="mdi-history"
-                        variant="text"
-                        color="secondary"
-                        size="small"
-                        class="ml-1"
-                        :href="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)"
-                        target="_blank"
-                        v-bind="props"
-                        @click.stop
-                        :aria-label="`View release notes for ${getNewVersion(item.raw || item)}`"
-                      />
-                    </template>
-                    <span>View release notes for {{ getNewVersion(item.raw || item) }}</span>
+                    <span class="text-caption">{{ getFormattedNewVersion(item.raw || item).fullDigest || getFormattedNewVersion(item.raw || item).secondary }}</span>
                   </v-tooltip>
                 </div>
               </template>
@@ -289,11 +317,11 @@
                       class="font-weight-medium"
                     >
                       <v-icon start size="small">mdi-bell-sleep</v-icon>
-                      Snoozed ({{ (item.raw ? item.raw.snoozedVersion : item.snoozedVersion) }})
+                      Snoozed ({{ getSnoozedVersion(item.raw || item).label }})
                     </v-chip>
                   </template>
                   <span>
-                    Update snoozed{{ (item.raw ? item.raw.snoozedUntil : item.snoozedUntil) ? ` until ${new Date(item.raw ? item.raw.snoozedUntil : item.snoozedUntil).toLocaleString()}` : ' indefinitely' }}
+                    Update snoozed{{ getSnoozedVersion(item.raw || item).isShortened ? ` (${getSnoozedVersion(item.raw || item).fullValue})` : '' }}{{ (item.raw ? item.raw.snoozedUntil : item.snoozedUntil) ? ` until ${new Date(item.raw ? item.raw.snoozedUntil : item.snoozedUntil).toLocaleString()}` : ' indefinitely' }}
                   </span>
                 </v-tooltip>
               </template>
@@ -619,6 +647,16 @@ import { getRegistryProviderIcon } from "@/services/registry";
 import { getUser } from "@/services/auth";
 import { eventService } from "@/services/event";
 import { copyToClipboard } from "@/services/clipboard";
+import {
+  formatCurrentVersion,
+  formatNewVersion,
+  formatSnoozedVersion,
+  FormattedCurrentVersion,
+  FormattedNewVersion,
+  FormattedSnoozedVersion,
+  VersionContainerLike,
+  VersionFilters,
+} from "@/services/version";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -764,9 +802,13 @@ export default defineComponent({
           key: "currentVersion",
           value: (item: any) => item.image?.tag?.value || "",
           sortRaw: (a: any, b: any) => {
-            const aTag = a.image?.tag?.value || "";
-            const bTag = b.image?.tag?.value || "";
-            return aTag.localeCompare(bTag, undefined, { numeric: true });
+            const aVer = this.getCurrentVersion(a);
+            const bVer = this.getCurrentVersion(b);
+            const cmp = aVer.primary.localeCompare(bVer.primary, undefined, { numeric: true });
+            if (cmp !== 0) return cmp;
+            return (aVer.secondary || "").localeCompare(bVer.secondary || "", undefined, {
+              numeric: true,
+            });
           },
           sortable: true,
         },
@@ -775,8 +817,8 @@ export default defineComponent({
           key: "update",
           value: (item: any) => (item.updateAvailable ? this.getNewVersion(item) : ""),
           sortRaw: (a: any, b: any) => {
-            const aVal = a.updateAvailable ? (this.getNewVersion(a) || "1") : "";
-            const bVal = b.updateAvailable ? (this.getNewVersion(b) || "1") : "";
+            const aVal = a.updateAvailable ? (this.getFormattedNewVersion(a).primary || "1") : "";
+            const bVal = b.updateAvailable ? (this.getFormattedNewVersion(b).primary || "1") : "";
             if (!aVal && !bVal) return 0;
             if (!aVal) return 1;
             if (!bVal) return -1;
@@ -876,6 +918,9 @@ export default defineComponent({
             (c.name && c.name.toLowerCase().includes(q)) ||
             (c.stack && c.stack.toLowerCase().includes(q)) ||
             (c.image?.name && c.image.name.toLowerCase().includes(q)) ||
+            (c.image?.tag?.value && c.image.tag.value.toLowerCase().includes(q)) ||
+            (c.image?.version && c.image.version.toLowerCase().includes(q)) ||
+            (c.result?.version && c.result.version.toLowerCase().includes(q)) ||
             (c.image?.upstream?.name && c.image.upstream.name.toLowerCase().includes(q)) ||
             (c.image?.upstream?.ref && c.image.upstream.ref.toLowerCase().includes(q)) ||
             (c.watcher && c.watcher.toLowerCase().includes(q))
@@ -966,21 +1011,47 @@ export default defineComponent({
       await this.refreshContainers();
     },
     
-    getNewVersion(container: any) {
-      let newVersion = "unknown";
-      if (container.result?.created && container.image?.created !== container.result.created) {
-        newVersion = (this as any).$filters.dateTime(container.result.created);
+    getVersionFilters(): VersionFilters {
+      return ((this as unknown as { $filters?: VersionFilters }).$filters) || {};
+    },
+
+    getCurrentVersion(container: VersionContainerLike): FormattedCurrentVersion {
+      return formatCurrentVersion(container);
+    },
+
+    getFormattedNewVersion(container: VersionContainerLike): FormattedNewVersion {
+      return formatNewVersion(container, 15, this.getVersionFilters());
+    },
+
+    getNewVersion(container: VersionContainerLike): string {
+      return this.getFormattedNewVersion(container).primary;
+    },
+
+    getNewVersionTooltip(container: VersionContainerLike): string {
+      const formatted = this.getFormattedNewVersion(container);
+      if (formatted.isDigest) {
+        if (formatted.isRebuild) {
+          return formatted.fullDigest
+            ? `Same version rebuilt (${formatted.fullDigest}) — click to copy`
+            : "Same version rebuilt — click to copy";
+        }
+        if (formatted.secondary) {
+          return formatted.fullDigest
+            ? `${formatted.primary} (${formatted.fullDigest}) — click to copy`
+            : `${formatted.primary} — click to copy`;
+        }
+        return formatted.fullDigest
+          ? `${formatted.fullDigest} — click to copy`
+          : "Copy to clipboard";
       }
-      if (container.result?.tag) {
-        newVersion = container.result.tag;
+      if (formatted.versionTooltip) {
+        return `${formatted.versionTooltip} — click to copy`;
       }
-      if (container.updateKind) {
-        newVersion = container.updateKind.remoteValue || newVersion;
-      }
-      if (container.updateKind?.kind === "digest") {
-        newVersion = (this as any).$filters.short(newVersion, 15);
-      }
-      return newVersion;
+      return "Copy to clipboard";
+    },
+
+    getSnoozedVersion(container: VersionContainerLike): FormattedSnoozedVersion {
+      return formatSnoozedVersion(container, 15, this.getVersionFilters());
     },
 
     getSemverDiffColor(semverDiff?: string) {
@@ -1268,6 +1339,12 @@ export default defineComponent({
 <style scoped>
 .cursor-pointer {
   cursor: pointer;
+}
+
+.version-subtext {
+  max-width: 160px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 
 .selection-bar {

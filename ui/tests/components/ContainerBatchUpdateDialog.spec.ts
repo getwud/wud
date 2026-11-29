@@ -246,6 +246,47 @@ describe('ContainerBatchUpdateDialog.vue', () => {
     expect((wrapper.vm as any).currentVersion({ ...digest, image: {} })).toBe('sha256:aaaaaaaa...');
   });
 
+  it('displays inline OCI versions and rebuild labels for floating-tag digest updates (#1607)', async () => {
+    const fullDigest = 'sha256:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e';
+    const floatingRelease = {
+      ...app,
+      id: 'c-ha',
+      displayName: 'Home Assistant',
+      image: { name: 'ghcr.io/home-assistant/home-assistant:stable', tag: { value: 'stable' }, version: '2026.11.2' },
+      updateKind: { kind: 'digest', localValue: 'sha256:1111222233334444', remoteValue: fullDigest, semverDiff: 'patch' },
+      result: { digest: fullDigest, version: '2026.11.3' },
+    };
+    const floatingRebuild = {
+      ...floatingRelease,
+      id: 'c-rebuild',
+      displayName: 'Rebuilt App',
+      updateKind: { kind: 'digest', localValue: 'sha256:1111222233334444', remoteValue: fullDigest, semverDiff: 'rebuild' },
+      result: { digest: fullDigest, version: '2026.11.2' },
+    };
+
+    const wrapper = mount(ContainerBatchUpdateDialog, {
+      props: { modelValue: true, containers: [floatingRelease, floatingRebuild] },
+      global: {
+        provide: { eventBus: mockEventBus },
+        stubs: {
+          'v-tooltip': {
+            template: '<div class="v-tooltip"><slot name="activator" :props="{}" /><slot /></div>',
+          },
+        },
+      },
+    });
+    await flush(wrapper);
+
+    expect((wrapper.vm as any).currentVersion(floatingRelease)).toBe('stable (2026.11.2)');
+    expect((wrapper.vm as any).newVersion(floatingRelease)).toBe('2026.11.3');
+    expect((wrapper.vm as any).newVersionTooltip(floatingRelease)).toContain(fullDigest);
+    expect((wrapper.vm as any).newVersion(floatingRebuild)).toBe('2026.11.2 (rebuild)');
+    expect(wrapper.text()).toContain('stable (2026.11.2)');
+    expect(wrapper.text()).toContain('2026.11.3');
+    expect(wrapper.text()).toContain('2026.11.2 (rebuild)');
+    wrapper.unmount();
+  });
+
   it('closes when the cancel button is clicked', async () => {
     const wrapper = mountDialog();
     await flush(wrapper);

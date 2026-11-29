@@ -933,6 +933,7 @@ describe('ContainersView', () => {
                 <div class="v-data-table">
                   <div v-for="item in items" :key="item.id" class="table-row">
                     <slot name="item.displayName" :item="item" />
+                    <slot name="item.currentVersion" :item="item" />
                     <slot name="item.update" :item="item" />
                     <slot name="item.actions" :item="item" />
                   </div>
@@ -1110,6 +1111,225 @@ describe('ContainersView', () => {
       expect(html).toContain('Source code');
       expect(html).toContain('https://example.com/source');
       testWrapper.unmount();
+    });
+
+    it('renders OCI version subtext for floating tags and digest updates (#1607)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const fullDigest =
+        'sha256:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c';
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'ha-stable',
+          displayName: 'Home Assistant',
+          watcher: 'local',
+          image: {
+            tag: { value: 'stable' },
+            version: '2026.11.2',
+            registry: { name: 'ghcr' },
+          },
+          result: {
+            version: '2026.11.3',
+            digest: fullDigest,
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'digest',
+            localValue: 'sha256:111122223333444455556666',
+            remoteValue: fullDigest,
+            semverDiff: 'patch',
+          },
+        },
+        {
+          id: 'traefik-dup',
+          displayName: 'Traefik',
+          watcher: 'local',
+          image: {
+            tag: { value: 'v3.2.0' },
+            version: '3.2.0',
+            registry: { name: 'hub' },
+          },
+          result: {
+            tag: 'v3.3.1',
+            version: '3.3.1',
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'tag',
+            localValue: 'v3.2.0',
+            remoteValue: 'v3.3.1',
+            semverDiff: 'minor',
+          },
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const rows = testWrapper.findAll('.table-row');
+      expect(rows).toHaveLength(2);
+
+      // Home Assistant row: tag "stable" + secondary "2026.11.2"; update "2026.11.3" + short digest
+      const haRow = rows[0];
+      expect(haRow.text()).toContain('stable');
+      expect(haRow.find('[data-testid="current-version-subtext"]').text()).toBe('2026.11.2');
+      expect(haRow.text()).toContain('2026.11.3');
+      expect(haRow.find('[data-testid="update-version-subtext"]').text()).toContain('sha256:9b8c7d6e');
+      expect(haRow.text()).toContain(fullDigest);
+
+      // Traefik row: duplicate version suppressed (no subtext in either column)
+      const traefikRow = rows[1];
+      expect(traefikRow.find('[data-testid="current-version-subtext"]').exists()).toBe(false);
+      expect(traefikRow.find('[data-testid="update-version-subtext"]').exists()).toBe(false);
+      expect(traefikRow.text()).toContain('v3.3.1');
+
+      testWrapper.unmount();
+    });
+
+    it('renders rebuild subtext for same-version digest updates and tooltip-only OCI version for tag updates (#1607)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const fullDigest = 'sha256:abcdef0123456789abcdef0123456789';
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'rebuild-app',
+          displayName: 'Alpha Rebuild',
+          watcher: 'local',
+          image: {
+            tag: { value: 'stable' },
+            version: '2026.11.2',
+            registry: { name: 'ghcr' },
+          },
+          result: {
+            version: '2026.11.2',
+            digest: fullDigest,
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'digest',
+            remoteValue: fullDigest,
+            semverDiff: 'rebuild',
+          },
+        },
+        {
+          id: 'tag-app',
+          displayName: 'Beta Tag',
+          watcher: 'local',
+          image: {
+            tag: { value: '16-alpine' },
+            version: '16.4.2',
+            registry: { name: 'hub' },
+          },
+          result: {
+            tag: '17-alpine',
+            version: '17.2.0',
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'tag',
+            localValue: '16-alpine',
+            remoteValue: '17-alpine',
+            semverDiff: 'major',
+          },
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const rows = testWrapper.findAll('.table-row');
+      expect(rows[0].find('[data-testid="update-version-subtext"]').text()).toContain('rebuild · sha256:abcdef01');
+      expect(rows[0].text()).toContain('Same version rebuilt');
+
+      // Tag update: no second line under update chip, OCI version shown in tooltip
+      expect(rows[1].find('[data-testid="current-version-subtext"]').text()).toBe('16.4.2');
+      expect(rows[1].find('[data-testid="update-version-subtext"]').exists()).toBe(false);
+      expect(rows[1].text()).toContain('17-alpine');
+      expect(rows[1].text()).toContain('Version: 17.2.0');
+
+      testWrapper.unmount();
+    });
+
+    it('formats snoozed digest versions cleanly using OCI version or shortened digest (#1607)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const digestA = 'sha256:11112222333344445555666677778888';
+      const digestB = 'sha256:aaaa2222333344445555666677778888';
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'snoozed-with-version',
+          displayName: 'Alpha Snoozed',
+          watcher: 'local',
+          image: { tag: { value: 'stable' }, registry: { name: 'ghcr' } },
+          result: { digest: digestA, version: '2026.11.3' },
+          updateAvailable: false,
+          isSnoozed: true,
+          snoozedVersion: digestA,
+        },
+        {
+          id: 'snoozed-digest-only',
+          displayName: 'Beta Snoozed',
+          watcher: 'local',
+          image: { tag: { value: 'latest' }, registry: { name: 'hub' } },
+          result: { digest: digestB },
+          updateAvailable: false,
+          isSnoozed: true,
+          snoozedVersion: digestB,
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const rows = testWrapper.findAll('.table-row');
+      expect(rows[0].text()).toContain('Snoozed (2026.11.3)');
+      expect(rows[0].text()).toContain(digestA);
+      expect(rows[1].text()).toContain('Snoozed (sha256:aaaa2222');
+      expect(rows[1].text()).toContain(digestB);
+
+      testWrapper.unmount();
+    });
+
+    it('matches search queries against image.version, result.version, and image.tag.value (#1607)', async () => {
+      wrapper.vm.containers = [
+        {
+          id: 'c-1',
+          displayName: 'Home Assistant',
+          watcher: 'local',
+          image: { tag: { value: 'stable' }, version: '2026.11.2', registry: { name: 'ghcr' } },
+          result: { version: '2026.11.3' },
+          updateAvailable: true,
+        },
+        {
+          id: 'c-2',
+          displayName: 'Nginx',
+          watcher: 'local',
+          image: { tag: { value: '1.27-alpine' }, registry: { name: 'hub' } },
+          updateAvailable: false,
+        },
+      ];
+
+      wrapper.vm.searchQuery = '2026.11.2';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.containersFiltered.map((c: any) => c.id)).toEqual(['c-1']);
+
+      wrapper.vm.searchQuery = '2026.11.3';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.containersFiltered.map((c: any) => c.id)).toEqual(['c-1']);
+
+      wrapper.vm.searchQuery = '1.27-alpine';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.containersFiltered.map((c: any) => c.id)).toEqual(['c-2']);
+    });
+
+    it('sorts digest updates by their OCI version in the Update column (#1607)', () => {
+      const updateHeader = wrapper.vm.headers.find((h: any) => h.key === 'update');
+      const itemA = {
+        updateAvailable: true,
+        image: { tag: { value: 'stable' } },
+        result: { version: '2026.2.0', digest: 'sha256:ffffffffffffffff' },
+        updateKind: { kind: 'digest', remoteValue: 'sha256:ffffffffffffffff' },
+      };
+      const itemB = {
+        updateAvailable: true,
+        image: { tag: { value: 'stable' } },
+        result: { version: '2026.10.0', digest: 'sha256:0000000000000000' },
+        updateKind: { kind: 'digest', remoteValue: 'sha256:0000000000000000' },
+      };
+
+      expect(updateHeader.sortRaw(itemA, itemB)).toBeLessThan(0);
+      expect(updateHeader.sortRaw(itemB, itemA)).toBeGreaterThan(0);
     });
   });
 

@@ -811,6 +811,40 @@ test('getImageConfig should treat an empty version label as undefined', async ()
     });
 });
 
+test('getImageConfig should trim whitespace around version label and treat whitespace-only as undefined', async () => {
+    const registryMocked = new Registry();
+    registryMocked.log = log;
+    registryMocked.callRegistry = () => ({
+        created: '2026-09-02T05:35:35.550810335Z',
+        config: { Labels: { 'org.opencontainers.image.version': '   ' } },
+    });
+    await expect(
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'manifest_digest',
+            'config_digest',
+        ),
+    ).resolves.toStrictEqual({
+        created: '2026-09-02T05:35:35.550810335Z',
+        version: undefined,
+    });
+
+    registryMocked.callRegistry = () => ({
+        created: '2026-09-02T05:35:35.550810335Z',
+        config: { Labels: { 'org.opencontainers.image.version': '  2.3.7  ' } },
+    });
+    await expect(
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'manifest_digest',
+            'config_digest',
+        ),
+    ).resolves.toStrictEqual({
+        created: '2026-09-02T05:35:35.550810335Z',
+        version: '2.3.7',
+    });
+});
+
 test('getImageConfig should skip the manifest request when the config digest is already known', async () => {
     const registryMocked = new Registry();
     registryMocked.log = log;
