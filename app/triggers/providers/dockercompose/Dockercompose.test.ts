@@ -1227,7 +1227,12 @@ describe('Dockercompose Trigger - file operations', () => {
         const mockComposeFiles = (files: Record<string, unknown>) => {
             (fs.readFile as jest.Mock).mockImplementation(async (file) => {
                 if (!(file in files)) throw new Error(`ENOENT ${file}`);
-                return Buffer.from(yaml.stringify(files[file]));
+                const content = files[file];
+                return Buffer.from(
+                    typeof content === 'string'
+                        ? content
+                        : yaml.stringify(content),
+                );
             });
         };
 
@@ -1243,6 +1248,11 @@ describe('Dockercompose Trigger - file operations', () => {
                 ...configurationValid,
                 file: '/stack/docker-compose.yml',
             };
+        });
+
+        afterEach(() => {
+            (fs.readFile as jest.Mock).mockReset();
+            (fs.access as jest.Mock).mockReset();
         });
 
         test('uses the included file that defines the service', async () => {
@@ -1312,6 +1322,196 @@ describe('Dockercompose Trigger - file operations', () => {
 
             await dockercompose.triggerBatch([container as any]);
 
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/app.yml',
+                [container],
+            );
+        });
+
+        test('maps POSIX absolute include paths through pathmapping', async () => {
+            dockercompose.configuration = {
+                ...configurationValid,
+                file: '/stacks/docker-compose.yml',
+                pathmapping: {
+                    host: '/srv/stacks',
+                    container: '/stacks',
+                },
+            };
+            mockComposeFiles({
+                '/stacks/docker-compose.yml': {
+                    include: ['/srv/stacks/media/compose.yml'],
+                },
+                '/stacks/media/compose.yml': composeMatching,
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stacks/media/compose.yml',
+                [container],
+            );
+        });
+
+        test('maps Windows absolute include paths through pathmapping', async () => {
+            dockercompose.configuration = {
+                ...configurationValid,
+                file: '/stacks/docker-compose.yml',
+                pathmapping: {
+                    host: 'C:\\stacks',
+                    container: '/stacks',
+                },
+            };
+            mockComposeFiles({
+                '/stacks/docker-compose.yml': {
+                    include: ['C:\\stacks\\media\\compose.yml'],
+                },
+                '/stacks/media/compose.yml': composeMatching,
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stacks/media/compose.yml',
+                [container],
+            );
+        });
+
+        test('follows includes when root file is auto-detected from com.docker.compose.project.config_files', async () => {
+            dockercompose.configuration = {
+                ...configurationValid,
+                file: undefined,
+                composeFileLabel: 'wud.compose.file',
+            };
+            const autoContainer = {
+                ...container,
+                labels: {
+                    'com.docker.compose.project.config_files':
+                        '/stack/docker-compose.yml',
+                    'com.docker.compose.service': 'test',
+                },
+            };
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: ['stacks/app.yml'],
+                },
+                '/stack/stacks/app.yml': composeMatching,
+            });
+
+            await dockercompose.triggerBatch([autoContainer as any]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/stacks/app.yml',
+                [autoContainer],
+            );
+        });
+
+        test('uses root compose file directly without reading includes when root defines the service', async () => {
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: ['stacks/other.yml'],
+                    services: composeMatching.services,
+                },
+                '/stack/stacks/other.yml': composeNoMatch,
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(fs.readFile).toHaveBeenCalledTimes(1);
+            expect(fs.readFile).toHaveBeenCalledWith(
+                '/stack/docker-compose.yml',
+            );
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/docker-compose.yml',
+                [container],
+            );
+        });
+
+        test('groups multiple containers into their respective included files and caches parsed files within a batch', async () => {
+            const mediaContainer = {
+                name: 'media',
+                updateAvailable: true,
+                labels: { 'com.docker.compose.service': 'media' },
+                image: {
+                    registry: { name: 'hub' },
+                    name: 'test/media',
+                    tag: { value: '1.0.0', semver: true },
+                },
+                updateKind: { kind: 'tag', remoteValue: '2.0.0' },
+            };
+            const monitoringContainer = {
+                name: 'monitoring',
+                updateAvailable: true,
+                labels: { 'com.docker.compose.service': 'monitoring' },
+                image: {
+                    registry: { name: 'hub' },
+                    name: 'test/monitoring',
+                    tag: { value: '1.0.0', semver: true },
+                },
+                updateKind: { kind: 'tag', remoteValue: '2.0.0' },
+            };
+
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: ['stacks/media.yml', 'stacks/monitoring.yml'],
+                },
+                '/stack/stacks/media.yml': {
+                    services: {
+                        media: { image: 'test/media:1.0.0' },
+                    },
+                },
+                '/stack/stacks/monitoring.yml': {
+                    services: {
+                        monitoring: { image: 'test/monitoring:1.0.0' },
+                    },
+                },
+            });
+
+            await dockercompose.triggerBatch([
+                mediaContainer as any,
+                monitoringContainer as any,
+            ]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledTimes(2);
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/stacks/media.yml',
+                [mediaContainer],
+            );
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/stacks/monitoring.yml',
+                [monitoringContainer],
+            );
+
+            const readCalls = (fs.readFile as jest.Mock).mock.calls.map(
+                (args) => args[0],
+            );
+            expect(
+                readCalls.filter((f) => f === '/stack/docker-compose.yml'),
+            ).toHaveLength(1);
+            expect(
+                readCalls.filter((f) => f === '/stack/stacks/media.yml'),
+            ).toHaveLength(1);
+        });
+
+        test('skips empty, whitespace, malformed include entries and unparseable YAML files', async () => {
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: [
+                        '',
+                        '   ',
+                        null,
+                        42,
+                        { env_file: '.env' },
+                        { path: ['   ', 'broken.yml'] },
+                        'app.yml',
+                    ],
+                },
+                '/stack/broken.yml': ': invalid: [yaml',
+                '/stack/app.yml': composeMatching,
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(fs.readFile).not.toHaveBeenCalledWith('/stack');
             expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
                 '/stack/app.yml',
                 [container],
