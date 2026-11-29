@@ -121,8 +121,21 @@
                 variant="outlined"
                 density="comfortable"
                 :rules="[rules.required, rules.matchesNew]"
-                class="mb-3"
+                class="mb-2"
               ></v-text-field>
+
+              <v-checkbox
+                v-model="revokeTokensOnPasswordChange"
+                label="Also revoke all my API tokens"
+                color="warning"
+                density="compact"
+                hide-details
+                class="mb-2"
+              ></v-checkbox>
+
+              <div class="text-caption text-medium-emphasis mb-3">
+                Updating your password automatically signs out all other active sessions.
+              </div>
 
               <v-btn
                 color="primary"
@@ -135,6 +148,30 @@
                 Update Password
               </v-btn>
             </v-form>
+          </v-card-text>
+        </v-card>
+
+        <!-- Active Sessions (Local & OIDC users) -->
+        <v-card class="border mb-4" elevation="0" rounded="lg">
+          <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center">
+            <v-icon icon="mdi-devices" class="mr-2 text-primary"></v-icon>
+            Active Sessions
+          </v-card-title>
+          <v-divider></v-divider>
+          <v-card-text>
+            <div class="text-body-2 text-medium-emphasis mb-3">
+              Sign out of all other browsers and devices while keeping your current session active.
+            </div>
+            <v-btn
+              color="warning"
+              variant="tonal"
+              prepend-icon="mdi-logout-variant"
+              class="text-none font-weight-bold"
+              :loading="revokeSessionsLoading"
+              @click="revokeSessionsDialog = true"
+            >
+              Sign Out Other Sessions
+            </v-btn>
           </v-card-text>
         </v-card>
       </v-col>
@@ -360,6 +397,31 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <!-- Sign Out Other Sessions Confirmation Dialog -->
+    <v-dialog v-model="revokeSessionsDialog" max-width="420">
+      <v-card rounded="lg" class="pa-2">
+        <v-card-title class="text-warning d-flex align-center">
+          <v-icon icon="mdi-logout-variant" class="mr-2 text-warning"></v-icon>
+          Sign Out Other Sessions
+        </v-card-title>
+        <v-card-text>
+          Are you sure you want to sign out all other active sessions? Your current browser session will remain signed in.
+        </v-card-text>
+        <v-card-actions class="px-4 pb-3">
+          <v-spacer></v-spacer>
+          <v-btn variant="text" @click="revokeSessionsDialog = false">Cancel</v-btn>
+          <v-btn
+            color="warning"
+            variant="flat"
+            :loading="revokeSessionsLoading"
+            @click="submitRevokeOtherSessions"
+          >
+            Sign Out Others
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </v-container>
 </template>
 
@@ -370,6 +432,7 @@ import {
   getProfile,
   updatePreferences,
   updatePassword,
+  revokeOtherSessions,
   listTokens,
   createToken,
   deleteToken,
@@ -397,6 +460,11 @@ export default defineComponent({
     const currentPassword = ref('');
     const newPassword = ref('');
     const confirmPassword = ref('');
+    const revokeTokensOnPasswordChange = ref(false);
+
+    // Active sessions management
+    const revokeSessionsDialog = ref(false);
+    const revokeSessionsLoading = ref(false);
 
     // Token creation & management
     const createTokenDialog = ref(false);
@@ -499,15 +567,42 @@ export default defineComponent({
       if (!currentPassword.value || !newPassword.value) return;
       passwordLoading.value = true;
       try {
-        await updatePassword(currentPassword.value, newPassword.value);
+        const shouldRevokeTokens = revokeTokensOnPasswordChange.value;
+        if (shouldRevokeTokens) {
+          await updatePassword(currentPassword.value, newPassword.value, {
+            revokeTokens: true,
+          });
+          tokens.value = await listTokens();
+        } else {
+          await updatePassword(currentPassword.value, newPassword.value);
+        }
         notify('Password updated successfully', 'success');
         currentPassword.value = '';
         newPassword.value = '';
         confirmPassword.value = '';
+        revokeTokensOnPasswordChange.value = false;
       } catch (e: any) {
         notify(e.message || 'Failed to update password', 'error');
       } finally {
         passwordLoading.value = false;
+      }
+    };
+
+    const submitRevokeOtherSessions = async () => {
+      revokeSessionsLoading.value = true;
+      try {
+        const result = await revokeOtherSessions();
+        revokeSessionsDialog.value = false;
+        notify(
+          result.revokedCount > 0
+            ? `Signed out ${result.revokedCount} other session${result.revokedCount > 1 ? 's' : ''}`
+            : 'All other sessions signed out',
+          'success',
+        );
+      } catch (e: any) {
+        notify(e.message || 'Failed to sign out other sessions', 'error');
+      } finally {
+        revokeSessionsLoading.value = false;
       }
     };
 
@@ -596,6 +691,9 @@ export default defineComponent({
       currentPassword,
       newPassword,
       confirmPassword,
+      revokeTokensOnPasswordChange,
+      revokeSessionsDialog,
+      revokeSessionsLoading,
       createTokenDialog,
       tokenValid,
       tokenActionLoading,
@@ -612,6 +710,7 @@ export default defineComponent({
       loadProfileData,
       onThemeChange,
       submitPasswordChange,
+      submitRevokeOtherSessions,
       openCreateTokenDialog,
       submitCreateToken,
       copyTokenToClipboard,

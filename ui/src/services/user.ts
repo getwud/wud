@@ -45,7 +45,7 @@ export async function createUser(data: {
 
 export async function updateUser(
   id: string,
-  data: { role?: 'admin' | 'rw' | 'ro'; password?: string },
+  data: { role?: 'admin' | 'rw' | 'ro'; password?: string; revokeTokens?: boolean },
 ): Promise<UserItem> {
   if (isDemoMode()) {
     return mockService.updateUser(id, data);
@@ -59,6 +59,23 @@ export async function updateUser(
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null);
     throw new Error(errorBody?.error || 'Failed to update user');
+  }
+  return response.json();
+}
+
+export async function revokeUserTokens(
+  id: string,
+): Promise<{ message: string; revokedCount: number }> {
+  if (isDemoMode()) {
+    return mockService.revokeUserTokens(id);
+  }
+  const response = await fetch(url(`api/users/${id}/tokens`), {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => null);
+    throw new Error(errorBody?.error || 'Failed to revoke user API tokens');
   }
   return response.json();
 }

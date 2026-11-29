@@ -8,6 +8,7 @@ jest.mock('@/services/user', () => ({
   createUser: jest.fn(),
   updateUser: jest.fn(),
   deleteUser: jest.fn(),
+  revokeUserTokens: jest.fn(),
 }));
 
 jest.mock('@/services/auth', () => ({
@@ -33,8 +34,13 @@ const mockUsers: any[] = [
 
 describe('ConfigurationUsersView.vue', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     (userService.listUsers as jest.Mock).mockResolvedValue([...mockUsers]);
     (authService.getUser as jest.Mock).mockResolvedValue({ id: 'u1', username: 'admin', role: 'admin' });
+    (userService.revokeUserTokens as jest.Mock).mockResolvedValue({
+      message: 'API tokens revoked successfully',
+      revokedCount: 2,
+    });
   });
 
   it('renders users list and handles filtering', async () => {
@@ -133,5 +139,59 @@ describe('ConfigurationUsersView.vue', () => {
     await vm.submitDeleteUser();
     expect(userService.deleteUser).toHaveBeenCalledWith('u2');
     expect(vm.deleteDialog).toBe(false);
+  });
+
+  it('resets local user password with revokeTokens checked by default and honors unchecked state', async () => {
+    (userService.updateUser as jest.Mock).mockResolvedValue({ ...mockUsers[0] });
+    const wrapper = mount(ConfigurationUsersView, {
+      global: {
+        provide: {
+          eventBus: { emit: jest.fn() },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+
+    vm.openEditDialog(mockUsers[0]);
+    expect(vm.editUserRevokeTokens).toBe(true);
+    vm.editUserPassword = 'NewPassword123!';
+    await vm.submitEditUser();
+
+    expect(userService.updateUser).toHaveBeenCalledWith('u1', {
+      role: 'admin',
+      password: 'NewPassword123!',
+      revokeTokens: true,
+    });
+
+    (userService.updateUser as jest.Mock).mockClear();
+    vm.openEditDialog(mockUsers[0]);
+    vm.editUserPassword = 'AnotherPassword123!';
+    vm.editUserRevokeTokens = false;
+    await vm.submitEditUser();
+
+    expect(userService.updateUser).toHaveBeenCalledWith('u1', {
+      role: 'admin',
+      password: 'AnotherPassword123!',
+    });
+  });
+
+  it('opens revoke tokens dialog and revokes all API tokens for a user', async () => {
+    const emit = jest.fn();
+    const wrapper = mount(ConfigurationUsersView, {
+      global: {
+        provide: {
+          eventBus: { emit },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+
+    vm.openRevokeTokensDialog(mockUsers[1]);
+    expect(vm.revokeTokensDialog).toBe(true);
+
+    await vm.submitRevokeUserTokens();
+    expect(userService.revokeUserTokens).toHaveBeenCalledWith('u2');
+    expect(vm.revokeTokensDialog).toBe(false);
+    expect(emit).toHaveBeenCalledWith('notify', 'Revoked 2 API tokens for operator', 'success');
   });
 });

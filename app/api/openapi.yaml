@@ -76,6 +76,10 @@ tags:
       description: Application logs and diagnostics.
     - name: Events
       description: Real-time Server-Sent Events (SSE) stream.
+    - name: Profile
+      description: Authenticated user profile, password, session, and API token management.
+    - name: Users
+      description: Administrator user account and API token management.
 paths:
     /api/registries/{name}/events:
         post:
@@ -805,6 +809,180 @@ paths:
                                 type: string
                 '401':
                     description: Unauthorized
+    /api/profile/password:
+        put:
+            tags:
+                - Profile
+            summary: Change current user password
+            description: Updates the password for a local account, rotates the current browser session, invalidates all other active sessions, and optionally revokes all API tokens belonging to the user.
+            operationId: updateProfilePassword
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required:
+                                - currentPassword
+                                - newPassword
+                            properties:
+                                currentPassword:
+                                    type: string
+                                    format: password
+                                newPassword:
+                                    type: string
+                                    format: password
+                                revokeTokens:
+                                    type: boolean
+                                    default: false
+                                    description: When true, revokes all personal API tokens belonging to the user.
+            responses:
+                '200':
+                    description: Password updated successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    message:
+                                        type: string
+                '400':
+                    description: Invalid request or incorrect current password
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+    /api/profile/sessions/revoke:
+        post:
+            tags:
+                - Profile
+            summary: Revoke active sessions for the current user
+            description: When called with a browser session cookie, rotates the current session and revokes all other active sessions. When called with an API token, revokes all active browser sessions for the user.
+            operationId: revokeProfileSessions
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            responses:
+                '200':
+                    description: Sessions revoked successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    message:
+                                        type: string
+                                    revokedCount:
+                                        type: integer
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+    /api/users/{id}:
+        put:
+            tags:
+                - Users
+            summary: Update a user account (Admin only)
+            description: Updates a user's role or resets a local user's password. Password resets and role demotions invalidate active browser sessions (rotating the caller's own session when updating self via browser cookie). Optionally revokes all API tokens for the target user.
+            operationId: updateUser
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                role:
+                                    type: string
+                                    enum: [admin, rw, ro]
+                                password:
+                                    type: string
+                                    format: password
+                                revokeTokens:
+                                    type: boolean
+                                    default: false
+                                    description: When true, revokes all API tokens belonging to the target user.
+            responses:
+                '200':
+                    description: User updated successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                additionalProperties: true
+                '400':
+                    description: Invalid request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+                '404':
+                    description: User not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+    /api/users/{id}/tokens:
+        delete:
+            tags:
+                - Users
+            summary: Revoke all API tokens for a user (Admin only)
+            operationId: revokeUserTokens
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+            responses:
+                '200':
+                    description: API tokens revoked successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    message:
+                                        type: string
+                                    revokedCount:
+                                        type: integer
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+                '404':
+                    description: User not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
 components:
     schemas:
         User:

@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../store/db/schema';
 import { getDb } from '../store/db';
+import { deleteSessionsByUserId } from '../store/user';
 
 class SqliteSessionStore extends session.Store {
     private readonly ttlMs: number | null;
@@ -113,24 +114,14 @@ class SqliteSessionStore extends session.Store {
         }
     }
 
-    destroyByUserId(userId: string, callback?: (err?: unknown) => void) {
-        try {
-            const db = this.getDb();
-            db.delete(schema.sessions)
-                .where(
-                    sql`json_valid(content) = 1 AND (
-                        json_extract(content, '$.passport.user.id') = ${userId}
-                        OR (
-                            json_valid(json_extract(content, '$.passport.user')) = 1
-                            AND json_extract(json_extract(content, '$.passport.user'), '$.id') = ${userId}
-                        )
-                    )`,
-                )
-                .run();
-            callback?.(null);
-        } catch (e) {
-            callback?.(e);
-        }
+    destroyByUserId(
+        userId: string,
+        callback?: (err?: unknown) => void,
+        exceptSid?: string,
+    ) {
+        deleteSessionsByUserId(userId, exceptSid)
+            .then(() => callback?.(null))
+            .catch((e) => callback?.(e));
     }
 
     clear(callback?: (err?: unknown) => void) {

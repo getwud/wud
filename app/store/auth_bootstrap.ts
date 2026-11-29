@@ -8,6 +8,8 @@ import {
     getUserByUsername,
     createUser,
     updateUser,
+    deleteSessionsByUserId,
+    verifyPassword,
 } from './user';
 import logger from '../log';
 
@@ -40,14 +42,47 @@ async function bootstrapLocalAdmin(
         throw new Error(errorMessage);
     }
 
+    const credentialChanged = password
+        ? !(existing.passwordHash
+              ? await verifyPassword(password, existing.passwordHash)
+              : false)
+        : existing.passwordHash !== hash;
+    const roleChanged = existing.role !== 'admin';
+
+    if (!credentialChanged && !roleChanged) {
+        log.debug(
+            `Bootstrap administrator '${username}' is already up to date`,
+        );
+        return;
+    }
+
+    const updateData: {
+        role?: 'admin';
+        password?: string;
+        passwordHash?: string;
+    } = {};
+    if (roleChanged) {
+        updateData.role = 'admin';
+    }
+    if (credentialChanged) {
+        if (password) {
+            updateData.password = password;
+        } else if (hash) {
+            updateData.passwordHash = hash;
+        }
+    }
+
     log.info(
         `Ensuring administrator role and updating credentials for '${username}'`,
     );
-    await updateUser(existing.id, {
-        role: 'admin',
-        password,
-        passwordHash: hash,
-    });
+    await updateUser(existing.id, updateData);
+
+    if (credentialChanged) {
+        const revokedCount = await deleteSessionsByUserId(existing.id);
+        log.info(
+            `Invalidated ${revokedCount} active session(s) for '${username}' after bootstrap credential update`,
+        );
+    }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import passJs from 'pass';
@@ -244,21 +244,28 @@ export async function updateUser(
 }
 
 /**
- * Delete all active sessions belonging to a user id.
+ * Delete all active sessions belonging to a user id, optionally preserving a specific session id.
  */
-export async function deleteSessionsByUserId(userId: string): Promise<void> {
+export async function deleteSessionsByUserId(
+    userId: string,
+    exceptSid?: string,
+): Promise<number> {
     const db = getDb();
-    db.delete(sessions)
-        .where(
-            sql`json_valid(content) = 1 AND (
-                json_extract(content, '$.passport.user.id') = ${userId}
-                OR (
-                    json_valid(json_extract(content, '$.passport.user')) = 1
-                    AND json_extract(json_extract(content, '$.passport.user'), '$.id') = ${userId}
-                )
-            )`,
+    const userMatchCondition = sql`json_valid(content) = 1 AND (
+        json_extract(content, '$.passport.user.id') = ${userId}
+        OR (
+            json_valid(json_extract(content, '$.passport.user')) = 1
+            AND json_extract(json_extract(content, '$.passport.user'), '$.id') = ${userId}
         )
-        .run();
+    )`;
+
+    const whereClause =
+        exceptSid && exceptSid.length > 0
+            ? and(userMatchCondition, ne(sessions.sid, exceptSid))
+            : userMatchCondition;
+
+    const result = db.delete(sessions).where(whereClause).run();
+    return result.changes ?? 0;
 }
 
 /**

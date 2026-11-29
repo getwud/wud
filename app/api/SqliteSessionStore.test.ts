@@ -165,4 +165,39 @@ describe('SqliteSessionStore', () => {
             });
         });
     });
+
+    test('should preserve exceptSid when destroying sessions by user id', (done) => {
+        interface TestSessionData extends session.SessionData {
+            passport?: {
+                user?: unknown;
+            };
+        }
+
+        const store = new SqliteSessionStore();
+        const userSession: TestSessionData = {
+            cookie: {} as session.Cookie,
+            passport: {
+                user: JSON.stringify({ id: 'user-keep', username: 'alice' }),
+            },
+        };
+
+        store.set('sid-keep', userSession, () => {
+            store.set('sid-drop', userSession, () => {
+                store.destroyByUserId(
+                    'user-keep',
+                    (destroyErr) => {
+                        expect(destroyErr).toBeNull();
+                        store.get('sid-keep', (_e1, kept) => {
+                            expect(kept).not.toBeNull();
+                            store.get('sid-drop', (_e2, dropped) => {
+                                expect(dropped).toBeNull();
+                                done();
+                            });
+                        });
+                    },
+                    'sid-keep',
+                );
+            });
+        });
+    });
 });

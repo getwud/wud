@@ -97,5 +97,27 @@ describe('Mock Service and Demo Mode', () => {
       const store = await mockService.getStore();
       expect(store).toHaveProperty('configuration');
     });
+
+    it('supports session revocation and bulk token revocation in demo mode', async () => {
+      const initialTokens = await mockService.listTokens();
+      expect(initialTokens.length).toBeGreaterThan(0);
+
+      const sessionRes = await mockService.revokeOtherSessions();
+      expect(sessionRes.revokedCount).toBe(0);
+
+      await mockService.updatePassword('old', 'new', { revokeTokens: true });
+      expect(await mockService.listTokens()).toHaveLength(0);
+
+      await mockService.createToken({ name: 'demo-tok', scopes: ['read'] });
+      expect(await mockService.listTokens()).toHaveLength(1);
+
+      const userRevokeRes = await mockService.revokeUserTokens('user-admin-1');
+      expect(userRevokeRes.revokedCount).toBe(1);
+      expect(await mockService.listTokens()).toHaveLength(0);
+
+      await mockService.createToken({ name: 'demo-tok-2', scopes: ['read'] });
+      await mockService.updateUser('user-admin-1', { role: 'admin', revokeTokens: true });
+      expect(await mockService.listTokens()).toHaveLength(0);
+    });
   });
 });

@@ -281,4 +281,118 @@ describe('User Store', () => {
         await deleteUser(oidcUser.id);
         await deleteUser(legacyUser.id);
     });
+
+    test('deleteSessionsByUserId should preserve exceptSid and return deleted count', async () => {
+        const user = await createUser({
+            username: 'session-user',
+            password: 'password123',
+            role: 'rw',
+        });
+
+        const db = getDb();
+        db.insert(sessions)
+            .values([
+                {
+                    sid: 'sid-keep',
+                    content: {
+                        passport: {
+                            user: JSON.stringify({
+                                id: user.id,
+                                username: 'session-user',
+                            }),
+                        },
+                    },
+                    updatedAt: new Date(),
+                },
+                {
+                    sid: 'sid-revoke-1',
+                    content: {
+                        passport: {
+                            user: JSON.stringify({
+                                id: user.id,
+                                username: 'session-user',
+                            }),
+                        },
+                    },
+                    updatedAt: new Date(),
+                },
+                {
+                    sid: 'sid-revoke-2',
+                    content: {
+                        passport: {
+                            user: {
+                                id: user.id,
+                                username: 'session-user',
+                            },
+                        },
+                    },
+                    updatedAt: new Date(),
+                },
+                {
+                    sid: 'sid-other-user',
+                    content: {
+                        passport: {
+                            user: JSON.stringify({
+                                id: 'someone-else',
+                                username: 'other',
+                            }),
+                        },
+                    },
+                    updatedAt: new Date(),
+                },
+            ])
+            .run();
+
+        const revokedExcept = await deleteSessionsByUserId(user.id, 'sid-keep');
+        expect(revokedExcept).toBe(2);
+
+        expect(
+            db
+                .select()
+                .from(sessions)
+                .where(eq(sessions.sid, 'sid-keep'))
+                .get(),
+        ).toBeDefined();
+        expect(
+            db
+                .select()
+                .from(sessions)
+                .where(eq(sessions.sid, 'sid-revoke-1'))
+                .get(),
+        ).toBeUndefined();
+        expect(
+            db
+                .select()
+                .from(sessions)
+                .where(eq(sessions.sid, 'sid-revoke-2'))
+                .get(),
+        ).toBeUndefined();
+        expect(
+            db
+                .select()
+                .from(sessions)
+                .where(eq(sessions.sid, 'sid-other-user'))
+                .get(),
+        ).toBeDefined();
+
+        const revokedRemaining = await deleteSessionsByUserId(user.id);
+        expect(revokedRemaining).toBe(1);
+
+        expect(
+            db
+                .select()
+                .from(sessions)
+                .where(eq(sessions.sid, 'sid-keep'))
+                .get(),
+        ).toBeUndefined();
+        expect(
+            db
+                .select()
+                .from(sessions)
+                .where(eq(sessions.sid, 'sid-other-user'))
+                .get(),
+        ).toBeDefined();
+
+        await deleteUser(user.id);
+    });
 });
