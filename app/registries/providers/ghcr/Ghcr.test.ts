@@ -133,7 +133,7 @@ describe('getTags with semver cursor optimization', () => {
             } as any);
 
         const tags = await ghcr.getTags(testImage);
-        expect(tags).toEqual(['v1.102.0', 'v1.101.0']);
+        expect(tags).toEqual(['v1.102.0', 'v1.101.0', 'v1.100.0']);
         expect(getTagsPageSpy).toHaveBeenCalledWith(testImage, 'v1.100.0');
     });
 
@@ -152,8 +152,47 @@ describe('getTags with semver cursor optimization', () => {
             } as any);
 
         const tags = await ghcr.getTags(testImage);
-        expect(tags).toEqual(['v1.102.0', 'v1.101.0']);
+        expect(tags).toEqual(['v1.102.0', 'v1.101.0', 'v1.100.0']);
         expect(getTagsPageSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test('should include currentTag alongside post-cursor alias/channel tags without duplicating it (issue #1614)', async () => {
+        const radarrImage = {
+            name: 'linuxserver/radarr',
+            registry: { url: 'https://lscr.io/v2' },
+            tag: { value: '7.0.3.10918-ls328', semver: true },
+        } as ContainerImage;
+
+        jest.spyOn(ghcr, 'getTagsPage').mockResolvedValueOnce({
+            data: {
+                tags: [
+                    'amd64-7.0.3.10918-ls328',
+                    'develop-7.0.3',
+                    'latest',
+                    'nightly-7.0.3',
+                ],
+            },
+            headers: {},
+        } as any);
+
+        const tags = await ghcr.getTags(radarrImage);
+        expect(tags).toEqual([
+            'nightly-7.0.3',
+            'latest',
+            'develop-7.0.3',
+            'amd64-7.0.3.10918-ls328',
+            '7.0.3.10918-ls328',
+        ]);
+    });
+
+    test('should not duplicate currentTag if already present in post-cursor tags', async () => {
+        jest.spyOn(ghcr, 'getTagsPage').mockResolvedValueOnce({
+            data: { tags: ['v1.100.0', 'v1.101.0'] },
+            headers: {},
+        } as any);
+
+        const tags = await ghcr.getTags(testImage);
+        expect(tags).toEqual(['v1.101.0', 'v1.100.0']);
     });
 
     test('should return [currentTag] (up to date) when cursor returns 0 tags and hasTag returns true', async () => {
@@ -245,6 +284,18 @@ describe('getTags with semver cursor optimization', () => {
         );
     });
 
+    test('should rethrow non-404 errors when querying tags with cursor', async () => {
+        const serverError: Error & { response?: { status: number } } =
+            new Error('Internal Server Error');
+        serverError.response = { status: 500 };
+
+        jest.spyOn(ghcr, 'getTagsPage').mockRejectedValueOnce(serverError);
+
+        await expect(ghcr.getTags(testImage)).rejects.toThrow(
+            'Internal Server Error',
+        );
+    });
+
     test('should skip cursor and query full tags when tag is latest', async () => {
         const latestImage: ContainerImage = {
             ...testImage,
@@ -317,11 +368,65 @@ describe('getTags with semver cursor optimization', () => {
             } as any);
 
         const firstCall = await ghcr.getTags(testImage);
-        expect(firstCall).toEqual(['v1.101.0']);
+        expect(firstCall).toEqual(['v1.101.0', 'v1.100.0']);
         expect(getTagsPageSpy).toHaveBeenCalledTimes(1);
 
         const secondCall = await ghcr.getTags(testImage);
-        expect(secondCall).toEqual(['v1.101.0']);
+        expect(secondCall).toEqual(['v1.101.0', 'v1.100.0']);
+        expect(getTagsPageSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('should scope semvercursor tag cache per cursor tag for the same image', async () => {
+        const nightlyImage: ContainerImage = {
+            ...testImage,
+            tag: { value: 'nightly-2026', semver: false },
+        };
+        const getTagsPageSpy = jest
+            .spyOn(ghcr, 'getTagsPage')
+            .mockResolvedValueOnce({
+                data: { tags: ['nightly-2027'] },
+                headers: {},
+            } as any)
+            .mockResolvedValueOnce({
+                data: { tags: ['v1.101.0'] },
+                headers: {},
+            } as any);
+
+        const nightlyTags = await ghcr.getTags(nightlyImage);
+        expect(nightlyTags).toEqual(['nightly-2027', 'nightly-2026']);
+
+        const releaseTags = await ghcr.getTags(testImage);
+        expect(releaseTags).toEqual(['v1.101.0', 'v1.100.0']);
+        expect(getTagsPageSpy).toHaveBeenCalledTimes(2);
+        expect(getTagsPageSpy).toHaveBeenNthCalledWith(
+            1,
+            nightlyImage,
+            'nightly-2026',
+        );
+        expect(getTagsPageSpy).toHaveBeenNthCalledWith(
+            2,
+            testImage,
+            'v1.100.0',
+        );
+    });
+
+    test('should share full tag scan cache across tags when semvercursor is disabled', async () => {
+        ghcr.configuration.semvercursor = false;
+        const otherTagImage: ContainerImage = {
+            ...testImage,
+            tag: { value: 'v1.101.0', semver: true },
+        };
+        const getTagsPageSpy = jest
+            .spyOn(ghcr, 'getTagsPage')
+            .mockResolvedValueOnce({
+                data: { tags: ['v1.100.0', 'v1.101.0'] },
+                headers: {},
+            } as any);
+
+        const firstCall = await ghcr.getTags(testImage);
+        const secondCall = await ghcr.getTags(otherTagImage);
+        expect(firstCall).toEqual(['v1.101.0', 'v1.100.0']);
+        expect(secondCall).toEqual(['v1.101.0', 'v1.100.0']);
         expect(getTagsPageSpy).toHaveBeenCalledTimes(1);
     });
 });

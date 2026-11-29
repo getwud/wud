@@ -35,6 +35,24 @@ class Ghcr extends DockerRegistryV2 {
         return this.authenticateBearer(requestOptions, token);
     }
 
+    protected shouldUseSemverCursor(image: ContainerImage): boolean {
+        const currentTag = image.tag?.value;
+        return (
+            this.configuration?.semvercursor !== false &&
+            currentTag !== undefined &&
+            currentTag !== '' &&
+            currentTag !== 'latest'
+        );
+    }
+
+    protected getTagCacheKey(image: ContainerImage): string {
+        const baseKey = super.getTagCacheKey(image);
+        if (this.shouldUseSemverCursor(image)) {
+            return `${baseKey}@${image.tag.value}`;
+        }
+        return baseKey;
+    }
+
     async getTags(image: ContainerImage): Promise<string[]> {
         const cachedTags = this.getCachedTags(image);
         if (cachedTags) {
@@ -44,16 +62,11 @@ class Ghcr extends DockerRegistryV2 {
             return cachedTags;
         }
 
-        const currentTag = image.tag?.value;
-        const useSemverCursor =
-            this.configuration.semvercursor !== false &&
-            currentTag !== undefined &&
-            currentTag !== '' &&
-            currentTag !== 'latest';
-
-        if (!useSemverCursor) {
+        if (!this.shouldUseSemverCursor(image)) {
             return super.getTags(image);
         }
+
+        const currentTag = image.tag.value;
 
         this.log.debug(
             `Get ${image.name} tags starting from cursor ${currentTag}`,
@@ -88,8 +101,17 @@ class Ghcr extends DockerRegistryV2 {
             return super.getTags(image);
         }
 
-        // Tags returned > 0: paginate remaining pages (if any) passing first page
+        // Tags returned > 0: paginate remaining pages (if any) passing first page.
+        // Because `?last=<currentTag>` is exclusive per OCI Distribution Spec,
+        // include `currentTag` so downstream regex/channel filtering sees the
+        // running tag instead of emitting false-positive warnings when all
+        // post-cursor tags belong to other channels or formats.
         const tags = await this.paginateTags(image, page);
+        if (!tags.includes(currentTag)) {
+            tags.push(currentTag);
+            tags.sort();
+            tags.reverse();
+        }
         this.setCachedTags(image, tags, currentTag);
         return tags;
     }
