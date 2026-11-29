@@ -15,6 +15,7 @@ export interface NtfyConfiguration extends TriggerConfiguration {
     tags?: string[];
     icon?: string;
     click?: string;
+    markdown?: boolean;
     auth?: NtfyAuthConfiguration;
 }
 
@@ -26,6 +27,7 @@ export interface NtfyMessageBody {
     tags?: string[];
     icon?: string;
     click?: string;
+    markdown?: boolean;
 }
 
 /**
@@ -67,6 +69,7 @@ class Ntfy extends Trigger {
                 .allow('')
                 .default(''),
             click: this.joi.string().allow(''),
+            markdown: this.joi.boolean().default(false),
             auth: this.joi.object({
                 user: this.joi.string(),
                 password: this.joi.string(),
@@ -119,6 +122,9 @@ class Ntfy extends Trigger {
                 body.click = click;
             }
         }
+        if (this.configuration.markdown) {
+            body.markdown = true;
+        }
         await this.sendHttpRequest(body);
     }
 
@@ -148,6 +154,9 @@ class Ntfy extends Trigger {
             if (click) {
                 body.click = click;
             }
+        }
+        if (this.configuration.markdown) {
+            body.markdown = true;
         }
         await this.sendHttpRequest(body);
     }
@@ -187,6 +196,9 @@ class Ntfy extends Trigger {
             if (click) {
                 body.click = click;
             }
+        }
+        if (this.configuration.markdown) {
+            body.markdown = true;
         }
         await this.sendHttpRequest(body);
     }

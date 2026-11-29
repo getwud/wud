@@ -36,6 +36,7 @@ test('validateConfiguration should return validated configuration when valid', a
         ntfy.validateConfiguration(configurationValid);
     expect(validatedConfiguration).toStrictEqual({
         ...configurationValid,
+        markdown: false,
         preload: false,
         rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
         events: ['available'],
@@ -486,6 +487,204 @@ test('triggerRollback should support static click url without container', async 
         expect.objectContaining({
             data: expect.objectContaining({
                 click: 'https://status.example.com',
+            }),
+        }),
+    );
+});
+
+test('validateConfiguration should default markdown to false and accept boolean values', async () => {
+    const validatedDefault = ntfy.validateConfiguration(configurationValid);
+    expect(validatedDefault.markdown).toBe(false);
+
+    const validatedTrue = ntfy.validateConfiguration({
+        ...configurationValid,
+        markdown: true,
+    });
+    expect(validatedTrue.markdown).toBe(true);
+
+    const validatedFalse = ntfy.validateConfiguration({
+        ...configurationValid,
+        markdown: false,
+    });
+    expect(validatedFalse.markdown).toBe(false);
+
+    const validatedStringTrue = ntfy.validateConfiguration({
+        ...configurationValid,
+        markdown: 'true',
+    });
+    expect(validatedStringTrue.markdown).toBe(true);
+
+    const validatedStringFalse = ntfy.validateConfiguration({
+        ...configurationValid,
+        markdown: 'false',
+    });
+    expect(validatedStringFalse.markdown).toBe(false);
+});
+
+test('validateConfiguration should throw error when markdown is invalid', async () => {
+    expect(() => {
+        ntfy.validateConfiguration({
+            ...configurationValid,
+            markdown: 'invalid',
+        });
+    }).toThrow(ValidationError);
+
+    expect(() => {
+        ntfy.validateConfiguration({
+            ...configurationValid,
+            markdown: 123,
+        });
+    }).toThrow(ValidationError);
+});
+
+test('trigger should omit markdown from payload when disabled', async () => {
+    ntfy.configuration = {
+        ...configurationValid,
+        markdown: false,
+    };
+    const container = {
+        name: 'container1',
+        updateKind: {
+            kind: 'tag',
+            localValue: '1.0.0',
+            remoteValue: '2.0.0',
+        },
+    };
+    axios.mockResolvedValue({ data: {} });
+    await ntfy.trigger(container);
+    const sentData = axios.mock.calls[0][0].data;
+    expect(sentData).not.toHaveProperty('markdown');
+});
+
+test('trigger should include markdown in payload when enabled', async () => {
+    ntfy.configuration = {
+        ...configurationValid,
+        markdown: true,
+    };
+    const container = {
+        name: 'container1',
+        updateKind: {
+            kind: 'tag',
+            localValue: '1.0.0',
+            remoteValue: '2.0.0',
+        },
+    };
+    axios.mockResolvedValue({ data: {} });
+    await ntfy.trigger(container);
+    expect(axios).toHaveBeenCalledWith({
+        data: {
+            message:
+                'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
+            priority: 2,
+            title: 'New tag found for container container1',
+            topic: 'xxx',
+            markdown: true,
+        },
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        method: 'POST',
+        url: 'http://xxx.com',
+    });
+});
+
+test('triggerBatch should omit markdown from payload when disabled', async () => {
+    ntfy.configuration = {
+        ...configurationValid,
+        markdown: false,
+    };
+    const containers = [
+        {
+            name: 'container1',
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.0.0',
+                remoteValue: '2.0.0',
+            },
+        },
+    ];
+    axios.mockResolvedValue({ data: {} });
+    await ntfy.triggerBatch(containers);
+    const sentData = axios.mock.calls[0][0].data;
+    expect(sentData).not.toHaveProperty('markdown');
+});
+
+test('triggerBatch should include markdown in payload when enabled', async () => {
+    ntfy.configuration = {
+        ...configurationValid,
+        markdown: true,
+    };
+    const containers = [
+        {
+            name: 'container1',
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.0.0',
+                remoteValue: '2.0.0',
+            },
+        },
+    ];
+    axios.mockResolvedValue({ data: {} });
+    await ntfy.triggerBatch(containers);
+    expect(axios).toHaveBeenCalledWith({
+        data: {
+            message:
+                '- Container container1 running with tag 1.0.0 can be updated to tag 2.0.0\n',
+            priority: 2,
+            title: '1 updates available',
+            topic: 'xxx',
+            markdown: true,
+        },
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        method: 'POST',
+        url: 'http://xxx.com',
+    });
+});
+
+test('triggerRollback should omit markdown from payload when disabled', async () => {
+    ntfy.configuration = {
+        ...configurationValid,
+        markdown: false,
+    };
+    const rollbackReport = {
+        scope: 'container',
+        container: {
+            name: 'my-container',
+        },
+        status: 'succeeded',
+        reason: 'healthcheck failed',
+        oldImageRef: 'repo:1.0.0',
+        newImageRef: 'repo:2.0.0',
+    };
+    axios.mockResolvedValue({ data: {} });
+    await ntfy.triggerRollback(rollbackReport);
+    const sentData = axios.mock.calls[0][0].data;
+    expect(sentData).not.toHaveProperty('markdown');
+});
+
+test('triggerRollback should include markdown in payload when enabled', async () => {
+    ntfy.configuration = {
+        ...configurationValid,
+        markdown: true,
+    };
+    const rollbackReport = {
+        scope: 'container',
+        container: {
+            name: 'my-container',
+        },
+        status: 'succeeded',
+        reason: 'healthcheck failed',
+        oldImageRef: 'repo:1.0.0',
+        newImageRef: 'repo:2.0.0',
+    };
+    axios.mockResolvedValue({ data: {} });
+    await ntfy.triggerRollback(rollbackReport);
+    expect(axios).toHaveBeenCalledWith(
+        expect.objectContaining({
+            data: expect.objectContaining({
+                markdown: true,
             }),
         }),
     );
