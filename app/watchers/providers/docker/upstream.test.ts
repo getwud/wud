@@ -1,9 +1,12 @@
 import {
     getUpstreamImageRef,
     getValidUpstreamImageRef,
+    isUpstreamOciOptIn,
     parseUpstreamImageRef,
     OCI_BASE_IMAGE_LABEL,
 } from './upstream';
+
+const OPT_IN = { 'wud.image.upstream.oci': 'true' };
 
 describe('getUpstreamImageRef', () => {
     test('returns undefined without labels', () => {
@@ -24,9 +27,27 @@ describe('getUpstreamImageRef', () => {
         ).toEqual({ ref: 'ghcr.io/foo/bar', source: 'label' });
     });
 
-    test('falls back to the OCI base image annotation', () => {
+    test('ignores the OCI base image annotation without opt-in (#1611)', () => {
         expect(
             getUpstreamImageRef({
+                [OCI_BASE_IMAGE_LABEL]: 'alpine:3.23',
+            }),
+        ).toBeUndefined();
+        expect(
+            getUpstreamImageRef({}, { [OCI_BASE_IMAGE_LABEL]: 'alpine:3.23' }),
+        ).toBeUndefined();
+        expect(
+            getUpstreamImageRef({
+                'wud.image.upstream.oci': 'false',
+                [OCI_BASE_IMAGE_LABEL]: 'alpine:3.23',
+            }),
+        ).toBeUndefined();
+    });
+
+    test('falls back to the OCI base image annotation when opted in', () => {
+        expect(
+            getUpstreamImageRef({
+                ...OPT_IN,
                 [OCI_BASE_IMAGE_LABEL]: 'docker.io/library/caddy:2.9.1-alpine',
             }),
         ).toEqual({
@@ -113,19 +134,25 @@ describe('parseUpstreamImageRef', () => {
 describe('getUpstreamImageRef with image config labels', () => {
     test('falls back to the OCI annotation of the image config', () => {
         expect(
-            getUpstreamImageRef({}, { [OCI_BASE_IMAGE_LABEL]: 'caddy:2.9.1' }),
-        ).toEqual({ ref: 'caddy:2.9.1', source: 'oci' });
-        expect(
-            getUpstreamImageRef(undefined, {
+            getUpstreamImageRef(OPT_IN, {
                 [OCI_BASE_IMAGE_LABEL]: 'caddy:2.9.1',
             }),
         ).toEqual({ ref: 'caddy:2.9.1', source: 'oci' });
     });
 
+    test('never reads the opt-in from the image config', () => {
+        expect(
+            getUpstreamImageRef(undefined, {
+                ...OPT_IN,
+                [OCI_BASE_IMAGE_LABEL]: 'caddy:2.9.1',
+            }),
+        ).toBeUndefined();
+    });
+
     test('container labels win over the image config annotation', () => {
         expect(
             getUpstreamImageRef(
-                { [OCI_BASE_IMAGE_LABEL]: 'caddy:2.9.1' },
+                { ...OPT_IN, [OCI_BASE_IMAGE_LABEL]: 'caddy:2.9.1' },
                 { [OCI_BASE_IMAGE_LABEL]: 'caddy:2.8.0' },
             ),
         ).toEqual({ ref: 'caddy:2.9.1', source: 'oci' });
@@ -141,6 +168,25 @@ describe('getUpstreamImageRef with image config labels', () => {
         expect(
             getUpstreamImageRef({}, { 'wud.image.name': 'caddy' }),
         ).toBeUndefined();
+    });
+});
+
+describe('isUpstreamOciOptIn', () => {
+    test('is false by default', () => {
+        expect(isUpstreamOciOptIn(undefined)).toBe(false);
+        expect(isUpstreamOciOptIn({})).toBe(false);
+        expect(isUpstreamOciOptIn({ 'wud.image.upstream.oci': 'no' })).toBe(
+            false,
+        );
+    });
+
+    test('reads the wud and orchestrator-prefixed labels', () => {
+        expect(isUpstreamOciOptIn({ 'wud.image.upstream.oci': ' TRUE ' })).toBe(
+            true,
+        );
+        expect(
+            isUpstreamOciOptIn({ 'getwud.app/image.upstream.oci': 'true' }),
+        ).toBe(true);
     });
 });
 

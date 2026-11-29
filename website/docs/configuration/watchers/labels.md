@@ -53,9 +53,18 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     name="image.name"
     required={false}
     type="string"
-    defaultValue="The container's own image (or the OCI `org.opencontainers.image.base.name` annotation when present)"
+    defaultValue="The container's own image"
     supported="Image reference, optionally with registry and tag (e.g. `caddy`, `ghcr.io/org/app:1.2`)">
     Upstream (base) image to look up in the registry instead of the container's own image. For locally built images that are not pushed anywhere (see [Track the Upstream Image of a Locally Built Container](#10-track-the-upstream-image-of-a-locally-built-container))
+  </ConfigOption>
+
+  <ConfigOption
+    name="image.upstream.oci"
+    required={false}
+    type="boolean"
+    defaultValue="false"
+    supported="Boolean (`true`, `false`)">
+    Read the upstream (base) image from the OCI `org.opencontainers.image.base.name` annotation when `image.name` is not set (see [Using the OCI base image annotation](#using-the-oci-base-image-annotation))
   </ConfigOption>
 
   <ConfigOption
@@ -967,7 +976,7 @@ Upstream image tracking is currently implemented by the Docker watcher. The Kube
 
 #### Using the OCI base image annotation
 
-Without a WUD label, WUD falls back to the standard OCI annotation `org.opencontainers.image.base.name`. Adding it to your Dockerfile makes the image self-describing for any tool, not only WUD:
+Instead of naming the upstream image in a WUD label, you can let WUD read the standard OCI annotation `org.opencontainers.image.base.name`. Adding it to your Dockerfile makes the image self-describing for any tool, not only WUD:
 
 ```dockerfile title="Dockerfile"
 ARG CADDY_VERSION
@@ -975,7 +984,24 @@ FROM caddy:${CADDY_VERSION}-alpine
 LABEL org.opencontainers.image.base.name="docker.io/library/caddy:${CADDY_VERSION}-alpine"
 ```
 
-When the annotation carries a tag, that tag is the comparison baseline. A pinned digest (`@sha256:...`) is ignored: lookups are made by tag. BuildKit does not set this annotation on its own, so it has to be added explicitly.
+The annotation is only read when the container opts in with the `image.upstream.oci` label:
+
+```yaml title="compose.yaml"
+services:
+  caddy:
+    build: .
+    image: caddy-porkbun:${CADDY_VERSION}-alpine
+    labels:
+      - wud.image.upstream.oci=true
+```
+
+When the annotation carries a tag, that tag is the comparison baseline. A pinned digest (`@sha256:...`) is ignored: lookups are made by tag. BuildKit does not set this annotation on its own, so it has to be added explicitly. When both are set, the `image.name` label wins over the annotation.
+
+:::info[Why an opt-in?]
+
+Many published images (for example `ghcr.io/autobrr/qui`) ship this annotation to document the base image they were built from. WUD 9.10.0 read it on every container, which made those containers track their base image (`alpine`) instead of their own releases. Since the next release, the annotation is ignored unless `image.upstream.oci=true` is set, and containers affected by 9.10.0 go back to tracking their own image on the next watch cycle.
+
+:::
 
 :::warning[What changes for these containers]
 

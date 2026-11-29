@@ -7967,6 +7967,7 @@ describe('Docker Watcher', () => {
                 Names: ['/caddy'],
                 State: 'running',
                 Labels: {
+                    'wud.image.upstream.oci': 'true',
                     'org.opencontainers.image.base.name':
                         'docker.io/library/caddy:2.9.1-alpine',
                 },
@@ -8014,7 +8015,7 @@ describe('Docker Watcher', () => {
                 Image: 'caddy-porkbun:custom',
                 Names: ['/caddy'],
                 State: 'running',
-                Labels: {},
+                Labels: { 'wud.image.upstream.oci': 'true' },
             });
 
             expect(result.image.upstream).toEqual({
@@ -8022,6 +8023,110 @@ describe('Docker Watcher', () => {
                 ref: 'docker.io/library/caddy:2.9.1-alpine',
                 source: 'oci',
             });
+        });
+
+        test('addImageDetailsToContainer ignores the OCI base image annotation of a published image without opt-in (#1611)', async () => {
+            await docker.register('watcher', 'docker', 'test', {});
+            docker.log = fullLog();
+            const containerModule = await import('../../../model/container');
+            containerModule.validate.mockImplementation((value) => value);
+            registry.getState.mockReturnValue({
+                registry: { hub: hubProvider() },
+            });
+            mockImage.inspect.mockResolvedValue({
+                Id: 'sha256:abc',
+                Architecture: 'amd64',
+                Os: 'linux',
+                RepoTags: ['autobrr/qui:v1.37.0'],
+                Config: {
+                    Labels: {
+                        'org.opencontainers.image.base.name': 'alpine:3.23',
+                    },
+                },
+            });
+            mockParse.mockReturnValueOnce({
+                path: 'autobrr/qui',
+                tag: 'v1.37.0',
+            });
+
+            const result = await docker.addImageDetailsToContainer({
+                Id: '123',
+                Image: 'autobrr/qui:v1.37.0',
+                Names: ['/qui'],
+                State: 'running',
+                Labels: {
+                    'org.opencontainers.image.base.name': 'alpine:3.23',
+                },
+            });
+
+            expect(result.image.name).toBe('autobrr/qui');
+            expect(result.image.tag.value).toBe('v1.37.0');
+            expect(result.image.upstream).toBeUndefined();
+            expect(result.result).toEqual({ tag: 'v1.37.0' });
+            expect(docker.log.info).not.toHaveBeenCalledWith(
+                expect.stringContaining('Tracking upstream image'),
+            );
+        });
+
+        test('addImageDetailsToContainer re-evaluates a stored container whose OCI upstream was resolved without opt-in and drops its result (#1611)', async () => {
+            await docker.register('watcher', 'docker', 'test', {});
+            docker.log = fullLog();
+            const containerModule = await import('../../../model/container');
+            containerModule.validate.mockImplementation((value) => value);
+            registry.getState.mockReturnValue({
+                registry: { hub: hubProvider() },
+            });
+            storeContainer.getContainer.mockReturnValue({
+                id: '123',
+                name: 'qui',
+                displayName: 'qui',
+                status: 'running',
+                image: {
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'autobrr/qui',
+                    tag: { value: 'v1.37.0', semver: true },
+                    digest: { watch: false },
+                    upstream: {
+                        ...upstream,
+                        ref: 'alpine:3.23',
+                        source: 'oci',
+                        name: 'library/alpine',
+                        tag: '3.23',
+                    },
+                },
+                result: { tag: '3.24' },
+                labels: {},
+            });
+            mockImage.inspect.mockResolvedValue({
+                Id: 'sha256:abc',
+                Architecture: 'amd64',
+                Os: 'linux',
+                RepoTags: ['autobrr/qui:v1.37.0'],
+            });
+            mockParse.mockReturnValueOnce({
+                path: 'autobrr/qui',
+                tag: 'v1.37.0',
+            });
+
+            const result = await docker.addImageDetailsToContainer({
+                Id: '123',
+                Image: 'autobrr/qui:v1.37.0',
+                Names: ['/qui'],
+                State: 'running',
+                Labels: {
+                    'org.opencontainers.image.base.name': 'alpine:3.23',
+                },
+            });
+
+            expect(mockImage.inspect).toHaveBeenCalled();
+            expect(result.image.upstream).toBeUndefined();
+            expect(result.result).toEqual({ tag: 'v1.37.0' });
+            expect(docker.log.info).toHaveBeenCalledWith(
+                expect.stringContaining('upstream image declaration changed'),
+            );
         });
 
         test('addImageDetailsToContainer keeps a stored container whose upstream came from the image config annotation (no label)', async () => {
@@ -8057,7 +8162,7 @@ describe('Docker Watcher', () => {
                 Image: 'caddy-porkbun:custom',
                 Names: ['/caddy'],
                 State: 'running',
-                Labels: {},
+                Labels: { 'wud.image.upstream.oci': 'true' },
             });
 
             expect(mockImage.inspect).not.toHaveBeenCalled();
