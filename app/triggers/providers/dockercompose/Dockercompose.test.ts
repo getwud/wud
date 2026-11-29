@@ -1223,6 +1223,102 @@ describe('Dockercompose Trigger - file operations', () => {
         );
     });
 
+    describe('triggerBatch follows compose include', () => {
+        const mockComposeFiles = (files: Record<string, unknown>) => {
+            (fs.readFile as jest.Mock).mockImplementation(async (file) => {
+                if (!(file in files)) throw new Error(`ENOENT ${file}`);
+                return Buffer.from(yaml.stringify(files[file]));
+            });
+        };
+
+        beforeEach(() => {
+            (fs.access as jest.Mock).mockResolvedValue(undefined);
+            dockercompose.getWatcher = jest.fn().mockReturnValue({
+                dockerApi: { modem: { socketPath: '/var/run/docker.sock' } },
+            });
+            dockercompose.processComposeFile = jest
+                .fn()
+                .mockResolvedValue(undefined);
+            dockercompose.configuration = {
+                ...configurationValid,
+                file: '/stack/docker-compose.yml',
+            };
+        });
+
+        test('uses the included file that defines the service', async () => {
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: ['stacks/other.yml', { path: 'stacks/app.yml' }],
+                },
+                '/stack/stacks/other.yml': composeNoMatch,
+                '/stack/stacks/app.yml': composeMatching,
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/stacks/app.yml',
+                [container],
+            );
+        });
+
+        test('follows nested includes and a list of paths', async () => {
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: [{ path: ['a.yml', 'sub/b.yml'] }],
+                },
+                '/stack/a.yml': composeNoMatch,
+                '/stack/sub/b.yml': { include: ['/stack/deep/c.yml'] },
+                '/stack/deep/c.yml': composeMatching,
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/deep/c.yml',
+                [container],
+            );
+        });
+
+        test('keeps the original file when no include defines the service, even with a cycle or remote include', async () => {
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: ['oci://example/stack:1', 'loop.yml'],
+                },
+                '/stack/loop.yml': { include: ['docker-compose.yml'] },
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(fs.readFile).not.toHaveBeenCalledWith(
+                expect.stringContaining('oci:'),
+            );
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/docker-compose.yml',
+                [container],
+            );
+        });
+
+        test('skips an included file that does not exist', async () => {
+            mockComposeFiles({
+                '/stack/docker-compose.yml': {
+                    include: ['missing.yml', 'app.yml'],
+                },
+                '/stack/app.yml': composeMatching,
+            });
+            (fs.access as jest.Mock).mockImplementation(async (file) => {
+                if (file === '/stack/missing.yml') throw new Error('ENOENT');
+            });
+
+            await dockercompose.triggerBatch([container as any]);
+
+            expect(dockercompose.processComposeFile).toHaveBeenCalledWith(
+                '/stack/app.yml',
+                [container],
+            );
+        });
+    });
+
     test('trigger should skip and return without error when updateAvailable is false', async () => {
         const triggerBatchSpy = jest.spyOn(dockercompose, 'triggerBatch');
         await expect(

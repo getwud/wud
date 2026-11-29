@@ -57,7 +57,7 @@ import TabItem from '@theme/TabItem';
     required={false}
     defaultValue="Auto-detected via Docker Compose labels"
     supported="Valid mounted file path or template string">
-    Path or template for the `docker-compose.yml` file (e.g. `/stacks/${container.labels['com.docker.compose.project']}/docker-compose.yml`). If omitted, auto-detected from `com.docker.compose.project.config_files` or `com.docker.compose.project.working_dir`.
+    Path or template for the `docker-compose.yml` file (e.g. `/stacks/${container.labels['com.docker.compose.project']}/docker-compose.yml`). If omitted, auto-detected from `com.docker.compose.project.config_files` or `com.docker.compose.project.working_dir`. If that file doesn't define the container's service, WUD follows its `include:` entries (local paths, recursively) and updates the included file that does.
   </ConfigOption>
 
   <ConfigOption
