@@ -11,6 +11,7 @@ jest.mock('./SqliteSessionStore', () => {
 });
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     getUserById: jest.fn(),
     countLocalUsers: jest.fn(),
 }));
@@ -405,6 +406,100 @@ describe('API Auth', () => {
             await deserializeUserFn(JSON.stringify({ id: 'u1' }), done);
 
             expect(done).toHaveBeenCalledWith(expect.any(Error));
+        });
+    });
+
+    describe('rotateSession', () => {
+        const sessionUser: auth.SessionUser = {
+            id: 'u1',
+            username: 'alice',
+            role: 'admin',
+            provider: 'local',
+            preferences: { theme: 'dark' },
+        };
+
+        test('should return undefined when request uses API token', async () => {
+            const req = {
+                user: { id: 'u1', token: { id: 'tok1' } },
+                session: {},
+                sessionID: 'sid-1',
+            } as unknown as express.Request;
+
+            expect(await auth.rotateSession(req, sessionUser)).toBeUndefined();
+        });
+
+        test('should return undefined when request has no session', async () => {
+            const req = {
+                user: { id: 'u1' },
+            } as unknown as express.Request;
+
+            expect(await auth.rotateSession(req, sessionUser)).toBeUndefined();
+        });
+
+        test('should rotate session via req.login and return new sessionID', async () => {
+            const req: any = {
+                user: { id: 'u1' },
+                session: {},
+                sessionID: 'sid-old',
+                login: jest.fn((_user, cb) => {
+                    req.sessionID = 'sid-new';
+                    cb(null);
+                }),
+            };
+
+            const newSid = await auth.rotateSession(req, sessionUser);
+            expect(req.login).toHaveBeenCalledWith(
+                sessionUser,
+                expect.any(Function),
+            );
+            expect(newSid).toBe('sid-new');
+        });
+
+        test('should reject when req.login fails', async () => {
+            const req: any = {
+                user: { id: 'u1' },
+                session: {},
+                sessionID: 'sid-old',
+                login: jest.fn((_user, cb) => cb(new Error('login error'))),
+            };
+
+            await expect(auth.rotateSession(req, sessionUser)).rejects.toThrow(
+                'login error',
+            );
+        });
+
+        test('should fall back to session.regenerate and session.save when req.login is absent', async () => {
+            const saveMock = jest.fn((cb) => cb(null));
+            const req: any = {
+                user: { id: 'u1' },
+                sessionID: 'sid-old',
+                session: {
+                    regenerate: jest.fn((cb) => {
+                        req.sessionID = 'sid-regen';
+                        req.session = { save: saveMock };
+                        cb(null);
+                    }),
+                },
+            };
+
+            const newSid = await auth.rotateSession(req, sessionUser);
+            expect(newSid).toBe('sid-regen');
+            expect(req.session.passport).toEqual({
+                user: JSON.stringify(sessionUser),
+            });
+            expect(saveMock).toHaveBeenCalled();
+        });
+
+        test('should return current sessionID if neither req.login nor regenerate exists', async () => {
+            const req: any = {
+                user: { id: 'u1' },
+                sessionID: 'sid-plain',
+                session: {},
+            };
+
+            expect(await auth.rotateSession(req, sessionUser)).toBe(
+                'sid-plain',
+            );
         });
     });
 });

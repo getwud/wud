@@ -11,8 +11,85 @@ import SqliteSessionStore from './SqliteSessionStore';
 import Authentication, {
     StrategyDescription,
 } from '../authentications/providers/Authentication';
-import { getUserById, countLocalUsers } from '../store/user';
+import {
+    getUserById,
+    countLocalUsers,
+    toSafeUser,
+    UserRole,
+    UserProvider,
+    UserPreferences,
+} from '../store/user';
 import { verifyToken } from '../store/token';
+
+export interface SessionUser {
+    id: string;
+    username: string;
+    role: UserRole;
+    provider: UserProvider;
+    preferences?: UserPreferences | null;
+}
+
+/**
+ * Rotate the current browser session ID and re-establish Passport session state.
+ * Returns the new session ID, or undefined when not using a cookie-backed session.
+ */
+export async function rotateSession(
+    req: express.Request,
+    sessionUser: SessionUser,
+): Promise<string | undefined> {
+    const authenticatedUser = (
+        req as express.Request & { user?: { token?: unknown } }
+    ).user;
+    if (authenticatedUser?.token || !req.session) {
+        return undefined;
+    }
+
+    if (typeof req.login === 'function') {
+        await new Promise<void>((resolve, reject) => {
+            req.login(sessionUser, (err) => {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            });
+        });
+        return req.sessionID;
+    }
+
+    if (typeof req.session.regenerate === 'function') {
+        await new Promise<void>((resolve, reject) => {
+            req.session.regenerate((err) => {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            });
+        });
+        (
+            req.session as session.Session & {
+                passport?: { user?: string };
+            }
+        ).passport = {
+            user: JSON.stringify(sessionUser),
+        };
+        if (typeof req.session.save === 'function') {
+            await new Promise<void>((resolve, reject) => {
+                req.session.save((err) => {
+                    if (err) {
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                });
+            });
+        }
+        return req.sessionID;
+    }
+
+    return req.sessionID;
+}
 
 const router = express.Router();
 
@@ -154,8 +231,7 @@ function getUser(req, res) {
     if (!req.user) {
         return res.status(401).json({ error: 'Unauthorized' });
     }
-    const { passwordHash, ...safeUser } = req.user;
-    res.status(200).json(safeUser);
+    res.status(200).json(toSafeUser(req.user));
 }
 
 /**

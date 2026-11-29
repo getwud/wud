@@ -5,6 +5,7 @@ import {
     verifyToken,
     listTokensForUser,
     deleteToken,
+    deleteTokensByUserId,
     hashToken,
 } from './token';
 
@@ -92,5 +93,44 @@ describe('Token Store', () => {
         expect(await verifyToken(rawSecret)).not.toBeNull();
         await deleteToken(token.id, testUserId);
         expect(await verifyToken(rawSecret)).toBeNull();
+    });
+
+    test('should delete all tokens for a user without affecting other users', async () => {
+        const otherUser = await createUser({
+            username: 'othertokenuser',
+            password: 'password123',
+            role: 'rw',
+        });
+
+        const { rawSecret: secretA } = await createToken({
+            userId: testUserId,
+            name: 'bulk-1',
+            scopes: ['read'],
+        });
+        const { rawSecret: secretB } = await createToken({
+            userId: testUserId,
+            name: 'bulk-2',
+            scopes: ['write'],
+        });
+        const { rawSecret: otherSecret } = await createToken({
+            userId: otherUser.id,
+            name: 'other-user-token',
+            scopes: ['read'],
+        });
+
+        const beforeCount = (await listTokensForUser(testUserId)).length;
+        expect(beforeCount).toBeGreaterThanOrEqual(2);
+
+        const revokedCount = await deleteTokensByUserId(testUserId);
+        expect(revokedCount).toBe(beforeCount);
+        expect(await listTokensForUser(testUserId)).toEqual([]);
+        expect(await verifyToken(secretA)).toBeNull();
+        expect(await verifyToken(secretB)).toBeNull();
+
+        // Calling again when user has no tokens returns 0
+        expect(await deleteTokensByUserId(testUserId)).toBe(0);
+
+        // Other user's token remains intact
+        expect(await verifyToken(otherSecret)).not.toBeNull();
     });
 });

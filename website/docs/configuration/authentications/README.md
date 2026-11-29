@@ -26,6 +26,13 @@ WUD_AUTH_ADMIN_PASSWORD=MySecurePassword123
 
 Alternatively, WUD maintains backward compatibility with legacy basic authentication variables (`WUD_AUTH_BASIC_{name}_USER` / `HASH`).
 
+:::info[Bootstrap Safeguards & Credential Updates]
+
+- **Provider isolation**: Local bootstrap credentials (`WUD_AUTH_ADMIN_USER` or legacy `WUD_AUTH_BASIC_*_USER`) cannot overwrite an existing non-local (e.g., OIDC) account with the same username. If a collision is detected, WUD refuses startup with an explicit error instead of taking over the account.
+- **Session invalidation on credential rotation**: When bootstrap administrator credentials (`WUD_AUTH_ADMIN_PASSWORD` or legacy `WUD_AUTH_BASIC_*` credentials) are changed and WUD restarts, existing browser sessions for that account are automatically invalidated. Normal restarts with unchanged credentials keep existing sessions active.
+
+:::
+
 ### Omitting the Local Administrator with OIDC SSO
 
 If you configure an OpenID Connect provider with an administrator group (`WUD_AUTH_OIDC_{name}_ADMINGROUP`), **you do not need any local administrator account** (`WUD_AUTH_ADMIN_USER` / `WUD_AUTH_ADMIN_PASSWORD`).
@@ -57,13 +64,15 @@ Changing or rotating the configured secret invalidates existing browser sessions
 Once authenticated as an administrator, you can manage users directly in the Web UI under **Configuration > Users**:
 
 - Add new local users with assigned roles (`admin`, `rw`, `ro`).
-- Edit user roles and reset passwords.
-- Delete users (with safety checks preventing deletion of the last remaining admin or self-deletion).
+- Edit user roles and reset passwords (resetting a password or demoting a user's role automatically invalidates their active browser sessions, and password resets can optionally revoke all of their API tokens at the same time).
+- Revoke all API tokens for a user in a single action.
+- Delete users (automatically invalidating their active browser sessions, with safety checks preventing deletion of the last remaining admin or self-deletion).
 
 All users can also navigate to **My Profile** to:
 
 - Synchronize their interface preferences (such as **Dark / Light theme**).
-- Change their account password (for local accounts).
+- Change their account password (for local accounts), which automatically rotates the current browser session, signs out all other active sessions, and optionally revokes all personal API tokens.
+- Use **Sign Out Other Sessions** to sign out all other active browser sessions while keeping the current session signed in (available for both local and OIDC accounts).
 - Generate and manage **Personal API Tokens** for automation scripts, CI/CD pipelines, or Home Assistant integrations using `Authorization: Bearer wud_...`.
 
 ---

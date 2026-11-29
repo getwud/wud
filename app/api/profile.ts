@@ -3,15 +3,19 @@ import {
     getUserById,
     updateUser,
     verifyPassword,
+    deleteSessionsByUserId,
+    toSafeUser,
     UserPreferences,
 } from '../store/user';
 import {
     createToken,
     listTokensForUser,
     deleteToken,
+    deleteTokensByUserId,
     ApiTokenScope,
 } from '../store/token';
 import { requireRole } from './rbac';
+import { rotateSession, SessionUser } from './auth';
 
 /**
  * Profile & Token management router for authenticated users.
@@ -33,8 +37,7 @@ export function init() {
                 if (!fullUser) {
                     return res.status(404).json({ error: 'User not found' });
                 }
-                const { passwordHash, ...safeUser } = fullUser;
-                res.json(safeUser);
+                res.json(toSafeUser(fullUser));
             } catch (e: any) {
                 res.status(500).json({ error: e.message });
             }
@@ -56,8 +59,7 @@ export function init() {
                 if ((req as any).user) {
                     (req as any).user.preferences = updated.preferences;
                 }
-                const { passwordHash, ...safeUser } = updated;
-                res.json(safeUser);
+                res.json(toSafeUser(updated));
             } catch (e: any) {
                 res.status(500).json({ error: e.message });
             }
@@ -71,11 +73,25 @@ export function init() {
         async (req, res) => {
             try {
                 const user = (req as any).user;
-                const { currentPassword, newPassword } = req.body;
+                const { currentPassword, newPassword, revokeTokens } = req.body;
 
-                if (!currentPassword || !newPassword) {
+                if (
+                    typeof currentPassword !== 'string' ||
+                    typeof newPassword !== 'string' ||
+                    !currentPassword ||
+                    !newPassword
+                ) {
                     return res.status(400).json({
                         error: 'Current password and new password are required',
+                    });
+                }
+
+                if (
+                    revokeTokens !== undefined &&
+                    typeof revokeTokens !== 'boolean'
+                ) {
+                    return res.status(400).json({
+                        error: 'revokeTokens must be a boolean',
                     });
                 }
 
@@ -101,7 +117,72 @@ export function init() {
                 }
 
                 await updateUser(user.id, { password: newPassword });
+
+                if (revokeTokens === true) {
+                    await deleteTokensByUserId(user.id);
+                }
+
+                const sessionUser: SessionUser = {
+                    id: fullUser.id,
+                    username: fullUser.username,
+                    role: fullUser.role,
+                    provider: fullUser.provider,
+                    preferences: fullUser.preferences,
+                };
+                let newSid: string | undefined;
+                try {
+                    newSid = await rotateSession(req, sessionUser);
+                } catch (err) {
+                    await deleteSessionsByUserId(user.id);
+                    throw err;
+                }
+                await deleteSessionsByUserId(user.id, newSid);
+
                 res.json({ message: 'Password updated successfully' });
+            } catch (e: any) {
+                res.status(500).json({ error: e.message });
+            }
+        },
+    );
+
+    // Revoke other active sessions (or all sessions if authenticated via API token)
+    router.post(
+        '/sessions/revoke',
+        requireRole(['admin', 'rw', 'ro'], 'write'),
+        async (req, res) => {
+            try {
+                const user = (req as any).user;
+                if (!user.token && req.session) {
+                    const fullUser = await getUserById(user.id);
+                    const sessionUser: SessionUser = {
+                        id: fullUser?.id ?? user.id,
+                        username: fullUser?.username ?? user.username,
+                        role: fullUser?.role ?? user.role,
+                        provider: fullUser?.provider ?? user.provider,
+                        preferences: fullUser?.preferences ?? user.preferences,
+                    };
+                    let newSid: string | undefined;
+                    try {
+                        newSid = await rotateSession(req, sessionUser);
+                    } catch (err) {
+                        await deleteSessionsByUserId(user.id);
+                        throw err;
+                    }
+                    const revokedCount = await deleteSessionsByUserId(
+                        user.id,
+                        newSid,
+                    );
+                    return res.json({
+                        message: 'Other sessions revoked successfully',
+                        revokedCount,
+                    });
+                }
+
+                const revokedCount = await deleteSessionsByUserId(user.id);
+                res.json({
+                    message: 'All sessions revoked successfully',
+                    revokedCount,
+                });
             } catch (e: any) {
                 res.status(500).json({ error: e.message });
             }

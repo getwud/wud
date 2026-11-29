@@ -1,14 +1,48 @@
 import * as client from 'openid-client';
 import Authentication from '../Authentication';
 import OidcStrategy from './OidcStrategy';
-import { getPublicUrl } from '../../../configuration';
+import {
+    getAuthenticationConfigurations,
+    getPublicUrl,
+} from '../../../configuration';
+import * as registry from '../../../registry';
 import { Express, Request, Response } from 'express';
 import {
+    getUserByOidcIdentity,
     getUserByUsername,
     createUser,
     updateUser,
     UserRole,
 } from '../../../store/user';
+
+function isSingleOidcProviderConfigured(): boolean {
+    const authState = registry.getState().authentication || {};
+    const registeredOidcCount = Object.values(authState).filter(
+        (auth) => auth?.type === 'oidc',
+    ).length;
+    if (registeredOidcCount > 1) {
+        return false;
+    }
+
+    const authConfigs = (getAuthenticationConfigurations() || {}) as Record<
+        string,
+        unknown
+    >;
+    const oidcConfig = authConfigs.oidc;
+    if (oidcConfig && typeof oidcConfig === 'object') {
+        const oidcObj = oidcConfig as Record<string, unknown>;
+        if (!oidcObj.discovery) {
+            const namedProviders = Object.values(oidcObj).filter(
+                (entry) => entry && typeof entry === 'object',
+            );
+            if (namedProviders.length > 1) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
 
 export interface OidcPendingCheck {
     codeVerifier: string;
@@ -609,22 +643,59 @@ class Oidc extends Authentication {
 
     async getUserFromAccessToken(accessToken: string, claim?: client.IDToken) {
         const config = await this.ensureDiscovered();
+        const issuer = config.serverMetadata()?.issuer?.trim();
+        if (!issuer) {
+            this.log.warn('OIDC provider metadata is missing issuer');
+            throw new Error('OIDC provider metadata is missing issuer');
+        }
+
         const userInfo = await client.fetchUserInfo(
             config,
             accessToken,
             claim?.sub ?? client.skipSubjectCheck,
         );
 
-        // check the usernameclaim, if it doesn't exist, try to use the email and log a warning
-        let username = userInfo[this.configuration.usernameclaim]?.toString();
-        if (!username) {
+        const claimSub = claim?.sub?.toString().trim();
+        const userInfoSub = userInfo.sub?.toString().trim();
+        if (claimSub && userInfoSub && claimSub !== userInfoSub) {
+            this.log.warn(
+                'OIDC authentication failed: subject claim mismatch between ID token and userinfo',
+            );
+            throw new Error(
+                'OIDC authentication failed: subject claim mismatch',
+            );
+        }
+
+        const subject = claimSub || userInfoSub;
+        if (!subject) {
+            this.log.warn('OIDC authentication failed: missing subject claim');
+            throw new Error(
+                'OIDC authentication failed: missing subject claim',
+            );
+        }
+
+        // Check the usernameclaim; fall back to email (with warning) only if usernameclaim !== 'email'
+        let rawUsername =
+            userInfo[this.configuration.usernameclaim]?.toString();
+        if (
+            !rawUsername?.trim() &&
+            this.configuration.usernameclaim !== 'email'
+        ) {
             this.log.warn(
                 `The claim [${this.configuration.usernameclaim}] does not exist in the user info, using email instead`,
             );
-            username = userInfo.email?.toString();
+            rawUsername = userInfo.email?.toString();
         }
 
-        const validUsername = username || 'unknown';
+        const validUsername = rawUsername?.trim();
+        if (!validUsername) {
+            this.log.warn(
+                `OIDC authentication failed: missing '${this.configuration.usernameclaim}' claim`,
+            );
+            throw new Error(
+                `OIDC authentication failed: missing '${this.configuration.usernameclaim}' claim`,
+            );
+        }
 
         // Extract groups claim
         const groupsClaimKey = this.configuration.groupsclaim || 'groups';
@@ -679,19 +750,84 @@ class Oidc extends Authentication {
 
         const role: UserRole = determinedRole;
 
-        // Check if user exists in database
+        // 1. Lookup by immutable OIDC identity (issuer + subject)
+        const existingByIdentity = await getUserByOidcIdentity(issuer, subject);
+        if (existingByIdentity) {
+            if (existingByIdentity.provider !== 'oidc') {
+                this.log.warn(
+                    `OIDC login refused for '${existingByIdentity.username}': account provider is '${existingByIdentity.provider}'`,
+                );
+                throw new Error(
+                    'Authentication failed: account provider mismatch',
+                );
+            }
+            if (hasGroupConfig && existingByIdentity.role !== role) {
+                this.log.info(
+                    `Syncing OIDC user role for '${existingByIdentity.username}' from '${existingByIdentity.role}' to '${role}'`,
+                );
+                await updateUser(existingByIdentity.id, { role });
+                existingByIdentity.role = role;
+            }
+            return {
+                id: existingByIdentity.id,
+                username: existingByIdentity.username,
+                role: existingByIdentity.role,
+                provider: existingByIdentity.provider,
+                preferences: existingByIdentity.preferences,
+            };
+        }
+
+        // 2. Check if username already exists in database
         const existingUser = await getUserByUsername(validUsername);
         if (existingUser) {
-            if (hasGroupConfig) {
-                // If group claims are configured on OIDC, sync role from IDP
-                if (existingUser.role !== role) {
-                    this.log.info(
-                        `Syncing OIDC user role for '${validUsername}' from '${existingUser.role}' to '${role}'`,
-                    );
-                    await updateUser(existingUser.id, { role });
-                    existingUser.role = role;
-                }
+            if (existingUser.provider !== 'oidc') {
+                this.log.warn(
+                    `OIDC login refused for '${validUsername}': username is already associated with '${existingUser.provider}' provider`,
+                );
+                throw new Error(
+                    'Authentication failed: username is already associated with another authentication provider',
+                );
             }
+
+            if (existingUser.oidcIssuer || existingUser.oidcSubject) {
+                this.log.warn(
+                    `OIDC login refused for '${validUsername}': username is already bound to a different OIDC identity`,
+                );
+                throw new Error(
+                    'Authentication failed: username is already bound to a different OIDC identity',
+                );
+            }
+
+            // Legacy unbound OIDC user: bind automatically only when a single OIDC provider is configured
+            if (!isSingleOidcProviderConfigured()) {
+                this.log.warn(
+                    `OIDC login refused for legacy unbound user '${validUsername}': multiple OIDC providers are configured`,
+                );
+                throw new Error(
+                    'Authentication failed: cannot automatically link legacy OIDC user when multiple OIDC providers are configured',
+                );
+            }
+
+            this.log.info(
+                `Binding legacy OIDC user '${validUsername}' to issuer '${issuer}'`,
+            );
+            const updatePayload: {
+                oidcIssuer: string;
+                oidcSubject: string;
+                role?: UserRole;
+            } = {
+                oidcIssuer: issuer,
+                oidcSubject: subject,
+            };
+            if (hasGroupConfig && existingUser.role !== role) {
+                this.log.info(
+                    `Syncing OIDC user role for '${validUsername}' from '${existingUser.role}' to '${role}'`,
+                );
+                updatePayload.role = role;
+                existingUser.role = role;
+            }
+            await updateUser(existingUser.id, updatePayload);
+
             return {
                 id: existingUser.id,
                 username: existingUser.username,
@@ -701,23 +837,46 @@ class Oidc extends Authentication {
             };
         }
 
-        // User onboarding: create new OIDC user in database
+        // 3. User onboarding: create new OIDC user bound to (issuer, subject)
         this.log.info(
             `Onboarding new OIDC user '${validUsername}' with role '${role}'`,
         );
-        const newUser = await createUser({
-            username: validUsername,
-            role,
-            provider: 'oidc',
-        });
+        try {
+            const newUser = await createUser({
+                username: validUsername,
+                role,
+                provider: 'oidc',
+                oidcIssuer: issuer,
+                oidcSubject: subject,
+            });
 
-        return {
-            id: newUser.id,
-            username: newUser.username,
-            role: newUser.role,
-            provider: newUser.provider,
-            preferences: newUser.preferences,
-        };
+            return {
+                id: newUser.id,
+                username: newUser.username,
+                role: newUser.role,
+                provider: newUser.provider,
+                preferences: newUser.preferences,
+            };
+        } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (message.includes('UNIQUE constraint failed')) {
+                const racedUser = await getUserByOidcIdentity(issuer, subject);
+                if (racedUser && racedUser.provider === 'oidc') {
+                    return {
+                        id: racedUser.id,
+                        username: racedUser.username,
+                        role: racedUser.role,
+                        provider: racedUser.provider,
+                        preferences: racedUser.preferences,
+                    };
+                }
+                throw new Error(
+                    'Authentication failed: username is already in use',
+                    { cause: err },
+                );
+            }
+            throw err;
+        }
     }
 }
 

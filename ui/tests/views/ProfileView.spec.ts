@@ -6,6 +6,7 @@ jest.mock('@/services/profile', () => ({
   getProfile: jest.fn(),
   updatePreferences: jest.fn(),
   updatePassword: jest.fn(),
+  revokeOtherSessions: jest.fn(),
   listTokens: jest.fn(),
   createToken: jest.fn(),
   deleteToken: jest.fn(),
@@ -32,10 +33,15 @@ const mockTokens: any[] = [
 
 describe('ProfileView.vue', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     (profileService.getProfile as jest.Mock).mockResolvedValue({ ...mockProfile });
     (profileService.listTokens as jest.Mock).mockResolvedValue([...mockTokens]);
     (profileService.updatePreferences as jest.Mock).mockResolvedValue({ ...mockProfile });
     (profileService.updatePassword as jest.Mock).mockResolvedValue({ message: 'Success' });
+    (profileService.revokeOtherSessions as jest.Mock).mockResolvedValue({
+      message: 'Other sessions revoked successfully',
+      revokedCount: 2,
+    });
     (profileService.createToken as jest.Mock).mockResolvedValue({
       token: { id: 'tok2', name: 'CI', scopes: ['read'] },
       rawSecret: 'wud_secret123',
@@ -89,6 +95,51 @@ describe('ProfileView.vue', () => {
 
     await vm.submitPasswordChange();
     expect(profileService.updatePassword).toHaveBeenCalledWith('oldPassword', 'newPassword123');
+  });
+
+  it('submits password change with revokeTokens enabled and reloads tokens', async () => {
+    (profileService.listTokens as jest.Mock).mockResolvedValue([]);
+    const wrapper = mount(ProfileView, {
+      global: {
+        provide: {
+          eventBus: { emit: jest.fn() },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+
+    vm.currentPassword = 'oldPassword';
+    vm.newPassword = 'newPassword123';
+    vm.confirmPassword = 'newPassword123';
+    vm.revokeTokensOnPasswordChange = true;
+
+    await vm.submitPasswordChange();
+    expect(profileService.updatePassword).toHaveBeenCalledWith(
+      'oldPassword',
+      'newPassword123',
+      { revokeTokens: true },
+    );
+    expect(vm.revokeTokensOnPasswordChange).toBe(false);
+    expect(profileService.listTokens).toHaveBeenCalled();
+  });
+
+  it('signs out other active sessions and closes dialog', async () => {
+    const emit = jest.fn();
+    const wrapper = mount(ProfileView, {
+      global: {
+        provide: {
+          eventBus: { emit },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+
+    vm.revokeSessionsDialog = true;
+    await vm.submitRevokeOtherSessions();
+
+    expect(profileService.revokeOtherSessions).toHaveBeenCalled();
+    expect(vm.revokeSessionsDialog).toBe(false);
+    expect(emit).toHaveBeenCalledWith('notify', 'Signed out 2 other sessions', 'success');
   });
 
   it('creates API token and displays secret dialog', async () => {

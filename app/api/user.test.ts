@@ -2,8 +2,11 @@ import express from 'express';
 import request from 'supertest';
 import * as userRouter from './user';
 import * as userStore from '../store/user';
+import * as tokenStore from '../store/token';
+import * as authApi from './auth';
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     listUsers: jest.fn(),
     createUser: jest.fn(),
     updateUser: jest.fn(),
@@ -12,6 +15,10 @@ jest.mock('../store/user', () => ({
     getUserById: jest.fn(),
     getUserByUsername: jest.fn(),
     countAdminUsers: jest.fn(),
+}));
+
+jest.mock('../store/token', () => ({
+    deleteTokensByUserId: jest.fn(),
 }));
 
 describe('User API Router', () => {
@@ -224,6 +231,250 @@ describe('User API Router', () => {
 
             const delRes = await request(tokenApp).delete('/users/u2');
             expect(delRes.status).toBe(204);
+        });
+    });
+
+    describe('Session invalidation and token revocation', () => {
+        test('PUT /users/:id should purge sessions when resetting another local user password', async () => {
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'u2',
+                username: 'bob',
+                role: 'rw',
+                provider: 'local',
+            });
+            (userStore.updateUser as jest.Mock).mockResolvedValue({
+                id: 'u2',
+                username: 'bob',
+                role: 'rw',
+                provider: 'local',
+            });
+
+            const res = await request(app)
+                .put('/users/u2')
+                .send({ password: 'NewPassword123!', revokeTokens: true });
+
+            expect(res.status).toBe(200);
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith('u2');
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith('u2');
+        });
+
+        test('PUT /users/:id should reject password update for non-local OIDC account', async () => {
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'u-oidc',
+                username: 'oidc-user',
+                role: 'ro',
+                provider: 'oidc',
+            });
+
+            const res = await request(app)
+                .put('/users/u-oidc')
+                .send({ password: 'NewPassword123!' });
+
+            expect(res.status).toBe(400);
+            expect(res.body.error).toMatch(
+                /Password can only be updated for local accounts/,
+            );
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('PUT /users/:id should reject non-string password or non-boolean revokeTokens', async () => {
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'u2',
+                username: 'bob',
+                role: 'rw',
+                provider: 'local',
+            });
+
+            const badPwd = await request(app)
+                .put('/users/u2')
+                .send({ password: 12345 });
+            expect(badPwd.status).toBe(400);
+            expect(badPwd.body.error).toMatch(/password must be a string/);
+
+            const badRevoke = await request(app)
+                .put('/users/u2')
+                .send({ revokeTokens: 'true' });
+            expect(badRevoke.status).toBe(400);
+            expect(badRevoke.body.error).toMatch(
+                /revokeTokens must be a boolean/,
+            );
+        });
+
+        test('PUT /users/:id should purge sessions on role demotion but not on role promotion', async () => {
+            (userStore.getUserById as jest.Mock).mockResolvedValueOnce({
+                id: 'u2',
+                username: 'bob',
+                role: 'rw',
+                provider: 'local',
+            });
+            (userStore.updateUser as jest.Mock).mockResolvedValueOnce({
+                id: 'u2',
+                username: 'bob',
+                role: 'ro',
+                provider: 'local',
+            });
+
+            const demoteRes = await request(app)
+                .put('/users/u2')
+                .send({ role: 'ro' });
+            expect(demoteRes.status).toBe(200);
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith('u2');
+
+            jest.clearAllMocks();
+
+            (userStore.getUserById as jest.Mock).mockResolvedValueOnce({
+                id: 'u2',
+                username: 'bob',
+                role: 'ro',
+                provider: 'local',
+            });
+            (userStore.updateUser as jest.Mock).mockResolvedValueOnce({
+                id: 'u2',
+                username: 'bob',
+                role: 'rw',
+                provider: 'local',
+            });
+
+            const promoteRes = await request(app)
+                .put('/users/u2')
+                .send({ role: 'rw' });
+            expect(promoteRes.status).toBe(200);
+            expect(userStore.deleteSessionsByUserId).not.toHaveBeenCalled();
+        });
+
+        test('PUT /users/:id should rotate own session when admin resets own password via browser session', async () => {
+            const sessionApp = express();
+            sessionApp.use(express.json());
+            sessionApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'admin1',
+                    username: 'admin',
+                    role: 'admin',
+                    provider: 'local',
+                };
+                req.session = {};
+                next();
+            });
+            sessionApp.use('/users', userRouter.init());
+
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockResolvedValue('admin-rotated-sid');
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'admin1',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+            });
+            (userStore.updateUser as jest.Mock).mockResolvedValue({
+                id: 'admin1',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+            });
+
+            const res = await request(sessionApp)
+                .put('/users/admin1')
+                .send({ password: 'NewAdminPassword!' });
+
+            expect(res.status).toBe(200);
+            expect(rotateSpy).toHaveBeenCalled();
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'admin1',
+                'admin-rotated-sid',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('PUT /users/:id self-update should fail closed and revoke both tokens and all sessions if rotateSession throws with revokeTokens: true', async () => {
+            const sessionApp = express();
+            sessionApp.use(express.json());
+            sessionApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'admin1',
+                    username: 'admin',
+                    role: 'admin',
+                    provider: 'local',
+                };
+                req.session = {};
+                next();
+            });
+            sessionApp.use('/users', userRouter.init());
+
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockRejectedValue(new Error('rotation failed'));
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'admin1',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+            });
+            (userStore.updateUser as jest.Mock).mockResolvedValue({
+                id: 'admin1',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+            });
+
+            const res = await request(sessionApp).put('/users/admin1').send({
+                password: 'NewAdminPassword!',
+                revokeTokens: true,
+            });
+
+            expect(res.status).toBe(500);
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith(
+                'admin1',
+            );
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'admin1',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('DELETE /users/:id/tokens should revoke all API tokens for target user', async () => {
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'u2',
+                username: 'bob',
+                role: 'rw',
+                provider: 'local',
+            });
+            (tokenStore.deleteTokensByUserId as jest.Mock).mockResolvedValue(2);
+
+            const res = await request(app).delete('/users/u2/tokens');
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({
+                message: 'API tokens revoked successfully',
+                revokedCount: 2,
+            });
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith('u2');
+        });
+
+        test('DELETE /users/:id/tokens should return 404 when user does not exist', async () => {
+            (userStore.getUserById as jest.Mock).mockResolvedValue(undefined);
+
+            const res = await request(app).delete('/users/missing/tokens');
+            expect(res.status).toBe(404);
+            expect(tokenStore.deleteTokensByUserId).not.toHaveBeenCalled();
+        });
+
+        test('DELETE /users/:id/tokens should reject read-scoped API token with 403', async () => {
+            const readTokenApp = express();
+            readTokenApp.use(express.json());
+            readTokenApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'admin1',
+                    username: 'admin',
+                    role: 'admin',
+                    token: { scopes: ['read'] },
+                };
+                next();
+            });
+            readTokenApp.use('/users', userRouter.init());
+
+            const res = await request(readTokenApp).delete('/users/u2/tokens');
+            expect(res.status).toBe(403);
+            expect(tokenStore.deleteTokensByUserId).not.toHaveBeenCalled();
         });
     });
 });

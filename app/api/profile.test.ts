@@ -3,17 +3,21 @@ import request from 'supertest';
 import * as profileRouter from './profile';
 import * as userStore from '../store/user';
 import * as tokenStore from '../store/token';
+import * as authApi from './auth';
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     getUserById: jest.fn(),
     updateUser: jest.fn(),
     verifyPassword: jest.fn(),
+    deleteSessionsByUserId: jest.fn(),
 }));
 
 jest.mock('../store/token', () => ({
     createToken: jest.fn(),
     listTokensForUser: jest.fn(),
     deleteToken: jest.fn(),
+    deleteTokensByUserId: jest.fn(),
 }));
 
 describe('Profile API Router', () => {
@@ -305,6 +309,488 @@ describe('Profile API Router', () => {
 
             const delRes = await request(a).delete('/profile/tokens/t1');
             expect(delRes.status).toBe(204);
+        });
+    });
+
+    describe('Session invalidation and token revocation', () => {
+        test('PUT /profile/password should rotate session, purge other sessions, and optionally revoke tokens', async () => {
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockResolvedValue('new-sid-123');
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+                passwordHash: 'oldHash',
+                preferences: { theme: 'dark' },
+            });
+            (userStore.verifyPassword as jest.Mock).mockResolvedValue(true);
+            (userStore.deleteSessionsByUserId as jest.Mock).mockResolvedValue(
+                2,
+            );
+            (tokenStore.deleteTokensByUserId as jest.Mock).mockResolvedValue(3);
+
+            const res = await request(app).put('/profile/password').send({
+                currentPassword: 'old',
+                newPassword: 'new',
+                revokeTokens: true,
+            });
+
+            expect(res.status).toBe(200);
+            expect(rotateSpy).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ id: 'user1', username: 'alice' }),
+            );
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+                'new-sid-123',
+            );
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('PUT /profile/password should not revoke tokens when revokeTokens is omitted or false', async () => {
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockResolvedValue('new-sid-456');
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+                passwordHash: 'oldHash',
+            });
+            (userStore.verifyPassword as jest.Mock).mockResolvedValue(true);
+
+            const res = await request(app).put('/profile/password').send({
+                currentPassword: 'old',
+                newPassword: 'new',
+                revokeTokens: false,
+            });
+
+            expect(res.status).toBe(200);
+            expect(tokenStore.deleteTokensByUserId).not.toHaveBeenCalled();
+            rotateSpy.mockRestore();
+        });
+
+        test('PUT /profile/password should reject non-boolean revokeTokens with 400', async () => {
+            const res = await request(app).put('/profile/password').send({
+                currentPassword: 'old',
+                newPassword: 'new',
+                revokeTokens: 'yes',
+            });
+
+            expect(res.status).toBe(400);
+            expect(res.body.error).toMatch(/revokeTokens must be a boolean/);
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('PUT /profile/password should reject non-string currentPassword or newPassword with 400', async () => {
+            const badCurrent = await request(app)
+                .put('/profile/password')
+                .send({ currentPassword: 12345, newPassword: 'new' });
+            expect(badCurrent.status).toBe(400);
+            expect(badCurrent.body.error).toMatch(
+                /Current password and new password are required/,
+            );
+
+            const badNew = await request(app)
+                .put('/profile/password')
+                .send({ currentPassword: 'old', newPassword: { bad: true } });
+            expect(badNew.status).toBe(400);
+            expect(badNew.body.error).toMatch(
+                /Current password and new password are required/,
+            );
+            expect(userStore.verifyPassword).not.toHaveBeenCalled();
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('PUT /profile/password should fail closed and revoke both tokens and all sessions if rotateSession throws with revokeTokens: true', async () => {
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockRejectedValue(new Error('rotation failed'));
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+                passwordHash: 'oldHash',
+            });
+            (userStore.verifyPassword as jest.Mock).mockResolvedValue(true);
+
+            const res = await request(app).put('/profile/password').send({
+                currentPassword: 'old',
+                newPassword: 'new',
+                revokeTokens: true,
+            });
+
+            expect(res.status).toBe(500);
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('PUT /profile/password via write-scoped API Bearer token should purge all sessions', async () => {
+            const tokenApp = express();
+            tokenApp.use(express.json());
+            tokenApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                    token: { scopes: ['write'] },
+                };
+                req.session = {};
+                next();
+            });
+            tokenApp.use('/profile', profileRouter.init());
+
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+                passwordHash: 'oldHash',
+            });
+            (userStore.verifyPassword as jest.Mock).mockResolvedValue(true);
+
+            const res = await request(tokenApp).put('/profile/password').send({
+                currentPassword: 'old',
+                newPassword: 'new',
+            });
+
+            expect(res.status).toBe(200);
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+                undefined,
+            );
+        });
+
+        test('POST /profile/sessions/revoke should fail closed and purge all sessions if rotateSession throws', async () => {
+            const sessionApp = express();
+            sessionApp.use(express.json());
+            sessionApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                };
+                req.session = {};
+                next();
+            });
+            sessionApp.use('/profile', profileRouter.init());
+
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockRejectedValue(new Error('rotation failed'));
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+            });
+
+            const res = await request(sessionApp).post(
+                '/profile/sessions/revoke',
+            );
+            expect(res.status).toBe(500);
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('POST /profile/sessions/revoke should rotate session and revoke other sessions for browser session', async () => {
+            const sessionApp = express();
+            sessionApp.use(express.json());
+            sessionApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                };
+                req.session = {};
+                next();
+            });
+            sessionApp.use('/profile', profileRouter.init());
+
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockResolvedValue('rotated-sid');
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+                preferences: { theme: 'light' },
+            });
+            (userStore.deleteSessionsByUserId as jest.Mock).mockResolvedValue(
+                3,
+            );
+
+            const res = await request(sessionApp).post(
+                '/profile/sessions/revoke',
+            );
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({
+                message: 'Other sessions revoked successfully',
+                revokedCount: 3,
+            });
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+                'rotated-sid',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('POST /profile/sessions/revoke should revoke all sessions when called with API token', async () => {
+            const tokenApp = express();
+            tokenApp.use(express.json());
+            tokenApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                    token: { scopes: ['write'] },
+                };
+                next();
+            });
+            tokenApp.use('/profile', profileRouter.init());
+            (userStore.deleteSessionsByUserId as jest.Mock).mockResolvedValue(
+                4,
+            );
+
+            const res = await request(tokenApp).post(
+                '/profile/sessions/revoke',
+            );
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({
+                message: 'All sessions revoked successfully',
+                revokedCount: 4,
+            });
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+        });
+
+        test('POST /profile/sessions/revoke should reject read-scoped API token with 403', async () => {
+            const tokenApp = express();
+            tokenApp.use(express.json());
+            tokenApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                    token: { scopes: ['read'] },
+                };
+                next();
+            });
+            tokenApp.use('/profile', profileRouter.init());
+
+            const res = await request(tokenApp).post(
+                '/profile/sessions/revoke',
+            );
+            expect(res.status).toBe(403);
+            expect(userStore.deleteSessionsByUserId).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('End-to-end session rotation with Express + express-session + Passport + SqliteSessionStore', () => {
+        test('password change rotates active session cookie, invalidates old cookie and other browser sessions', async () => {
+            let realDb: typeof import('../store/db') | undefined;
+            try {
+                let integrationApp!: express.Express;
+                let realUserStore!: typeof import('../store/user');
+
+                jest.isolateModules(() => {
+                    jest.unmock('../store/user');
+                    jest.unmock('../store/token');
+
+                    const session = require('express-session');
+                    const { Passport } = require('passport');
+                    const SqliteSessionStore =
+                        require('./SqliteSessionStore').default;
+                    realDb = require('../store/db');
+                    realUserStore = require('../store/user');
+                    const realProfile = require('./profile');
+
+                    realDb!.initDatabase(':memory:');
+
+                    const localPassport = new Passport();
+                    localPassport.serializeUser(
+                        (
+                            u: unknown,
+                            done: (err: unknown, s?: string) => void,
+                        ) => {
+                            done(null, JSON.stringify(u));
+                        },
+                    );
+                    localPassport.deserializeUser(
+                        async (
+                            serialized: string,
+                            done: (err: unknown, u?: unknown) => void,
+                        ) => {
+                            try {
+                                const parsed = JSON.parse(serialized);
+                                const dbUser = await realUserStore.getUserById(
+                                    parsed.id,
+                                );
+                                if (!dbUser) return done(null, false);
+                                return done(null, {
+                                    id: dbUser.id,
+                                    username: dbUser.username,
+                                    role: dbUser.role,
+                                    provider: dbUser.provider,
+                                    preferences: dbUser.preferences,
+                                });
+                            } catch (e) {
+                                return done(e);
+                            }
+                        },
+                    );
+
+                    integrationApp = express();
+                    integrationApp.use(express.json());
+                    integrationApp.use(
+                        session({
+                            store: new SqliteSessionStore(),
+                            secret: 'integration-test-session-secret-32chars!',
+                            resave: false,
+                            saveUninitialized: false,
+                        }),
+                    );
+                    integrationApp.use(localPassport.initialize());
+                    integrationApp.use(localPassport.session());
+
+                    // Test-only login helper route
+                    integrationApp.post('/test-login', async (req, res) => {
+                        const dbUser = await realUserStore.getUserByUsername(
+                            req.body.username,
+                        );
+                        if (!dbUser) {
+                            return res.status(401).json({ error: 'No user' });
+                        }
+                        req.login(
+                            {
+                                id: dbUser.id,
+                                username: dbUser.username,
+                                role: dbUser.role,
+                                provider: dbUser.provider,
+                                preferences: dbUser.preferences,
+                            },
+                            (err) => {
+                                if (err) {
+                                    return res
+                                        .status(500)
+                                        .json({ error: err.message });
+                                }
+                                return res.status(200).json({ ok: true });
+                            },
+                        );
+                    });
+
+                    // Protected profile routes
+                    integrationApp.use('/api/profile', (req, res, next) => {
+                        if (!req.isAuthenticated()) {
+                            return res
+                                .status(401)
+                                .json({ error: 'Unauthorized' });
+                        }
+                        return next();
+                    });
+                    integrationApp.use('/api/profile', realProfile.init());
+                });
+
+                await realUserStore.createUser({
+                    username: 'alice-int',
+                    password: 'OldPassword123!',
+                    role: 'rw',
+                    provider: 'local',
+                });
+
+                // Browser A logs in
+                const loginA = await request(integrationApp)
+                    .post('/test-login')
+                    .send({ username: 'alice-int' });
+                expect(loginA.status).toBe(200);
+                const cookieAOld = loginA.headers['set-cookie'][0];
+                expect(cookieAOld).toBeDefined();
+
+                // Browser B logs in
+                const loginB = await request(integrationApp)
+                    .post('/test-login')
+                    .send({ username: 'alice-int' });
+                expect(loginB.status).toBe(200);
+                const cookieB = loginB.headers['set-cookie'][0];
+                expect(cookieB).toBeDefined();
+                expect(cookieB).not.toBe(cookieAOld);
+
+                // Both cookies work before password change
+                expect(
+                    (
+                        await request(integrationApp)
+                            .get('/api/profile')
+                            .set('Cookie', cookieAOld)
+                    ).status,
+                ).toBe(200);
+                expect(
+                    (
+                        await request(integrationApp)
+                            .get('/api/profile')
+                            .set('Cookie', cookieB)
+                    ).status,
+                ).toBe(200);
+
+                // Browser A changes password
+                const changeRes = await request(integrationApp)
+                    .put('/api/profile/password')
+                    .set('Cookie', cookieAOld)
+                    .send({
+                        currentPassword: 'OldPassword123!',
+                        newPassword: 'NewPassword456!',
+                    });
+                expect(changeRes.status).toBe(200);
+
+                // Cookie A must be rotated to a new session ID
+                const setCookies = changeRes.headers['set-cookie'];
+                expect(Array.isArray(setCookies)).toBe(true);
+                const cookieANew = setCookies[0];
+                expect(cookieANew).toBeDefined();
+                expect(cookieANew).not.toBe(cookieAOld);
+
+                // Rotated Cookie A stays valid
+                const newARes = await request(integrationApp)
+                    .get('/api/profile')
+                    .set('Cookie', cookieANew);
+                expect(newARes.status).toBe(200);
+                expect(newARes.body.username).toBe('alice-int');
+
+                // Old Cookie A is invalidated (401)
+                const oldARes = await request(integrationApp)
+                    .get('/api/profile')
+                    .set('Cookie', cookieAOld);
+                expect(oldARes.status).toBe(401);
+
+                // Browser B's session is invalidated (401)
+                const bRes = await request(integrationApp)
+                    .get('/api/profile')
+                    .set('Cookie', cookieB);
+                expect(bRes.status).toBe(401);
+            } finally {
+                realDb?.closeDatabase();
+            }
         });
     });
 });

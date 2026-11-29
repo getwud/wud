@@ -2,6 +2,7 @@ import {
   getProfile,
   updatePreferences,
   updatePassword,
+  revokeOtherSessions,
   listTokens,
   createToken,
   deleteToken,
@@ -60,6 +61,24 @@ describe('Profile Service', () => {
       expect(res.message).toBe('Password updated');
     });
 
+    it('updates password with revokeTokens option when specified', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ message: 'Password updated' }),
+      });
+
+      const res = await updatePassword('oldpwd', 'newpwd123', { revokeTokens: true });
+      expect(global.fetch).toHaveBeenCalledWith('/api/profile/password', expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({
+          currentPassword: 'oldpwd',
+          newPassword: 'newpwd123',
+          revokeTokens: true,
+        }),
+      }));
+      expect(res.message).toBe('Password updated');
+    });
+
     it('handles incorrect password error', async () => {
       (global.fetch as jest.Mock).mockResolvedValueOnce({
         ok: false,
@@ -67,6 +86,31 @@ describe('Profile Service', () => {
       });
 
       await expect(updatePassword('wrong', 'newpwd123')).rejects.toThrow('Invalid current password');
+    });
+  });
+
+  describe('revokeOtherSessions', () => {
+    it('posts to /api/profile/sessions/revoke', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ message: 'Other sessions revoked successfully', revokedCount: 2 }),
+      });
+
+      const res = await revokeOtherSessions();
+      expect(global.fetch).toHaveBeenCalledWith('/api/profile/sessions/revoke', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      expect(res.revokedCount).toBe(2);
+    });
+
+    it('throws error when session revocation fails', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ error: 'Revocation failed' }),
+      });
+
+      await expect(revokeOtherSessions()).rejects.toThrow('Revocation failed');
     });
   });
 

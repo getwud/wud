@@ -8,9 +8,18 @@ import {
     getUserById,
     getUserByUsername,
     countAdminUsers,
+    toSafeUser,
     UserRole,
 } from '../store/user';
 import { requireRole } from './rbac';
+import { deleteTokensByUserId } from '../store/token';
+import { rotateSession, SessionUser } from './auth';
+
+const ROLE_RANK: Record<UserRole, number> = {
+    ro: 1,
+    rw: 2,
+    admin: 3,
+};
 
 /**
  * User administration router (Admin only).
@@ -60,8 +69,7 @@ export function init() {
                 provider: 'local',
             });
 
-            const { passwordHash, ...safeUser } = created;
-            res.status(201).json(safeUser);
+            res.status(201).json(toSafeUser(created));
         } catch (e: any) {
             res.status(500).json({ error: e.message });
         }
@@ -71,11 +79,38 @@ export function init() {
     router.put('/:id', requireRole(['admin'], 'write'), async (req, res) => {
         try {
             const id = String(req.params.id);
-            const { role, password } = req.body;
+            const { role, password, revokeTokens } = req.body;
 
             const existing = await getUserById(id);
             if (!existing) {
                 return res.status(404).json({ error: 'User not found' });
+            }
+
+            if (
+                password !== undefined &&
+                password !== null &&
+                typeof password !== 'string'
+            ) {
+                return res
+                    .status(400)
+                    .json({ error: 'password must be a string' });
+            }
+
+            const hasPasswordUpdate =
+                typeof password === 'string' && password.length > 0;
+            if (hasPasswordUpdate && existing.provider !== 'local') {
+                return res.status(400).json({
+                    error: 'Password can only be updated for local accounts',
+                });
+            }
+
+            if (
+                revokeTokens !== undefined &&
+                typeof revokeTokens !== 'boolean'
+            ) {
+                return res
+                    .status(400)
+                    .json({ error: 'revokeTokens must be a boolean' });
             }
 
             // If demoting from admin, verify there is at least one other admin
@@ -92,17 +127,76 @@ export function init() {
             if (role && ['admin', 'rw', 'ro'].includes(role)) {
                 updateData.role = role;
             }
-            if (password) {
+            if (hasPasswordUpdate) {
                 updateData.password = password;
             }
 
             const updated = await updateUser(id, updateData);
-            const { passwordHash, ...safeUser } = updated;
-            res.json(safeUser);
+
+            if (revokeTokens === true) {
+                await deleteTokensByUserId(id);
+            }
+
+            const roleDemoted = Boolean(
+                updateData.role &&
+                ROLE_RANK[updateData.role] < ROLE_RANK[existing.role],
+            );
+
+            if (hasPasswordUpdate || roleDemoted) {
+                const currentUser = (req as any).user;
+                if (
+                    currentUser?.id === id &&
+                    !currentUser.token &&
+                    req.session
+                ) {
+                    const sessionUser: SessionUser = {
+                        id: updated.id,
+                        username: updated.username,
+                        role: updated.role,
+                        provider: updated.provider,
+                        preferences: updated.preferences,
+                    };
+                    let newSid: string | undefined;
+                    try {
+                        newSid = await rotateSession(req, sessionUser);
+                    } catch (err) {
+                        await deleteSessionsByUserId(id);
+                        throw err;
+                    }
+                    await deleteSessionsByUserId(id, newSid);
+                } else {
+                    await deleteSessionsByUserId(id);
+                }
+            }
+
+            res.json(toSafeUser(updated));
         } catch (e: any) {
             res.status(500).json({ error: e.message });
         }
     });
+
+    // Revoke all API tokens for a user
+    router.delete(
+        '/:id/tokens',
+        requireRole(['admin'], 'write'),
+        async (req, res) => {
+            try {
+                const id = String(req.params.id);
+                const existing = await getUserById(id);
+                if (!existing) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                const revokedCount = await deleteTokensByUserId(id);
+                res.json({
+                    message: 'API tokens revoked successfully',
+                    revokedCount,
+                });
+            } catch (e: any) {
+                res.status(500).json({ error: e.message });
+            }
+        },
+    );
 
     // Delete a user
     router.delete('/:id', requireRole(['admin'], 'write'), async (req, res) => {

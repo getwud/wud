@@ -1,4 +1,11 @@
-import { listUsers, createUser, updateUser, deleteUser, getUserIcon } from '@/services/user';
+import {
+  listUsers,
+  createUser,
+  updateUser,
+  deleteUser,
+  revokeUserTokens,
+  getUserIcon,
+} from '@/services/user';
 
 global.fetch = jest.fn();
 
@@ -78,6 +85,45 @@ describe('User Service', () => {
         method: 'PUT',
       }));
       expect(result).toEqual(updatedUser);
+    });
+
+    it('sends revokeTokens flag when resetting password', async () => {
+      const updatedUser = { id: '2', username: 'john', role: 'rw', provider: 'local' };
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => updatedUser,
+      });
+
+      await updateUser('2', { role: 'rw', password: 'newPassword123', revokeTokens: true });
+      expect(global.fetch).toHaveBeenCalledWith('/api/users/2', expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ role: 'rw', password: 'newPassword123', revokeTokens: true }),
+      }));
+    });
+  });
+
+  describe('revokeUserTokens', () => {
+    it('revokes all API tokens for a user', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ message: 'API tokens revoked successfully', revokedCount: 3 }),
+      });
+
+      const res = await revokeUserTokens('2');
+      expect(global.fetch).toHaveBeenCalledWith('/api/users/2/tokens', {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      expect(res.revokedCount).toBe(3);
+    });
+
+    it('throws server error on token revocation failure', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ error: 'User not found' }),
+      });
+
+      await expect(revokeUserTokens('missing')).rejects.toThrow('User not found');
     });
   });
 

@@ -10,14 +10,26 @@ import Oidc, {
     OIDC_MAX_PENDING_CHECKS,
 } from './Oidc';
 import * as userStore from '../../../store/user';
+import * as configuration from '../../../configuration';
+import * as registry from '../../../registry';
 
 // Mock the openid-client module
 jest.mock('openid-client');
 
 jest.mock('../../../store/user', () => ({
+    getUserByOidcIdentity: jest.fn(),
     getUserByUsername: jest.fn(),
     createUser: jest.fn(),
     updateUser: jest.fn(),
+}));
+
+jest.mock('../../../configuration', () => ({
+    ...jest.requireActual('../../../configuration'),
+    getAuthenticationConfigurations: jest.fn(),
+}));
+
+jest.mock('../../../registry', () => ({
+    getState: jest.fn(),
 }));
 
 const app = express();
@@ -34,8 +46,11 @@ const configurationValid = {
     defaultrole: 'ro',
 };
 
+const DEFAULT_ISSUER = 'https://idp.example.com';
+
 const mockConfig = {
     serverMetadata: jest.fn().mockReturnValue({
+        issuer: DEFAULT_ISSUER,
         supportsPKCE: jest.fn().mockReturnValue(true),
     }),
 };
@@ -44,13 +59,32 @@ let oidc: any;
 
 beforeEach(async () => {
     jest.resetAllMocks();
-    (userStore.getUserByUsername as jest.Mock).mockResolvedValue(null);
+    mockConfig.serverMetadata.mockReturnValue({
+        issuer: DEFAULT_ISSUER,
+        supportsPKCE: jest.fn().mockReturnValue(true),
+    });
+    (registry.getState as jest.Mock).mockReturnValue({
+        authentication: {
+            oidc: { type: 'oidc', name: 'oidc' },
+        },
+    });
+    (
+        configuration.getAuthenticationConfigurations as jest.Mock
+    ).mockReturnValue({
+        oidc: {
+            discovery: 'https://idp/.well-known/openid-configuration',
+        },
+    });
+    (userStore.getUserByOidcIdentity as jest.Mock).mockResolvedValue(undefined);
+    (userStore.getUserByUsername as jest.Mock).mockResolvedValue(undefined);
     (userStore.createUser as jest.Mock).mockImplementation((data) =>
         Promise.resolve({
             id: 'oidc-user-id',
             username: data.username,
             role: data.role || 'ro',
             provider: 'oidc',
+            oidcIssuer: data.oidcIssuer ?? null,
+            oidcSubject: data.oidcSubject ?? null,
             preferences: { theme: 'light' },
         }),
     );
@@ -60,6 +94,8 @@ beforeEach(async () => {
             username: 'mocked',
             role: data.role || 'ro',
             provider: 'oidc',
+            oidcIssuer: data.oidcIssuer ?? null,
+            oidcSubject: data.oidcSubject ?? null,
             preferences: { theme: 'light' },
         }),
     );
@@ -132,6 +168,7 @@ test('getUserFromAccessToken should retry discovery after initial failure', asyn
         .mockRejectedValueOnce(new Error('Authority unavailable'))
         .mockResolvedValueOnce(mockConfig);
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-retry',
         email: 'retry@example.com',
     });
     oidc.log = { debug: jest.fn(), warn: jest.fn(), info: jest.fn() };
@@ -149,6 +186,7 @@ test('getUserFromAccessToken should rediscover when cache ttl expires', async ()
     (oidc as any).config = undefined;
     (client.discovery as jest.Mock).mockResolvedValue(mockConfig);
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-ttl',
         email: 'ttl@example.com',
     });
 
@@ -169,6 +207,7 @@ test('getUserFromAccessToken should keep discovery cache when ttl is unlimited',
     (oidc as any).cachedConfig = mockConfig;
     (oidc as any).discoveryCachedAt = 0;
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-unlimited',
         email: 'unlimited@example.com',
     });
 
@@ -183,7 +222,7 @@ test('getUserFromAccessToken should keep discovery cache when ttl is unlimited',
 test('verify should return user on valid token', async () => {
     oidc.configuration = { ...configurationValid, ttl: -1 };
     (oidc as any).cachedConfig = mockConfig;
-    const mockUserInfo = { email: 'test@example.com' };
+    const mockUserInfo = { sub: 'sub-test', email: 'test@example.com' };
     (client.fetchUserInfo as jest.Mock).mockResolvedValue(mockUserInfo);
 
     const done = jest.fn();
@@ -209,29 +248,40 @@ test('verify should return false on invalid token', async () => {
 test('getUserFromAccessToken should return user with email', async () => {
     oidc.configuration = { ...configurationValid, ttl: -1 };
     (oidc as any).cachedConfig = mockConfig;
-    const mockUserInfo = { email: 'user@example.com' };
+    const mockUserInfo = { sub: 'sub-user', email: 'user@example.com' };
     (client.fetchUserInfo as jest.Mock).mockResolvedValue(mockUserInfo);
 
     const user = await oidc.getUserFromAccessToken('token');
     expect(user).toEqual(
         expect.objectContaining({ username: 'user@example.com' }),
     );
+    expect(userStore.createUser).toHaveBeenCalledWith({
+        username: 'user@example.com',
+        role: 'ro',
+        provider: 'oidc',
+        oidcIssuer: DEFAULT_ISSUER,
+        oidcSubject: 'sub-user',
+    });
 });
 
-test('getUserFromAccessToken should return unknown for missing email', async () => {
+test('getUserFromAccessToken should reject when username claim is missing (no unknown fallback)', async () => {
     oidc.configuration = { ...configurationValid, ttl: -1 };
     (oidc as any).cachedConfig = mockConfig;
-    const mockUserInfo = {};
-    (client.fetchUserInfo as jest.Mock).mockResolvedValue(mockUserInfo);
+    (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-missing-email',
+    });
 
-    const user = await oidc.getUserFromAccessToken('token');
-    expect(user).toEqual(expect.objectContaining({ username: 'unknown' }));
+    await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+        "OIDC authentication failed: missing 'email' claim",
+    );
+    expect(userStore.createUser).not.toHaveBeenCalled();
 });
 
 test('getUserFromAccessToken should skip the subject check when called without a claim (bearer token path)', async () => {
     oidc.configuration = { ...configurationValid, ttl: -1 };
     (oidc as any).cachedConfig = mockConfig;
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-bearer',
         email: 'bearer@example.com',
     });
 
@@ -438,6 +488,7 @@ test('getUserFromAccessToken should assign admin role when group matches admingr
     };
     (oidc as any).cachedConfig = mockConfig;
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-admin',
         email: 'admin@example.com',
         groups: ['other-group', 'wud-admin'],
     });
@@ -480,6 +531,7 @@ test('getUserFromAccessToken should assign ro role when group matches rogroup', 
     };
     (oidc as any).cachedConfig = mockConfig;
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-reader',
         email: 'reader@example.com',
         groups: ['wud-ro'],
     });
@@ -499,6 +551,7 @@ test('getUserFromAccessToken should throw access denied when defaultrole is none
     };
     (oidc as any).cachedConfig = mockConfig;
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-unauthorized',
         email: 'unauthorized@example.com',
         groups: ['other-group'],
     });
@@ -517,6 +570,7 @@ test('getUserFromAccessToken should allow access when defaultrole is none and gr
     };
     (oidc as any).cachedConfig = mockConfig;
     (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+        sub: 'sub-reader-2',
         email: 'reader@example.com',
         groups: ['wud-ro'],
     });
@@ -1154,6 +1208,334 @@ describe('OIDC state and session handling (Issue #896)', () => {
                     timeout: 5000,
                     execute: undefined,
                 },
+            );
+        });
+    });
+
+    describe('OIDC identity binding and provider isolation', () => {
+        test('should reject when server metadata is missing issuer', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = {
+                serverMetadata: () => ({}),
+            };
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'OIDC provider metadata is missing issuer',
+            );
+            expect(client.fetchUserInfo).not.toHaveBeenCalled();
+        });
+
+        test('should reject when both ID token and userinfo lack sub claim', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                email: 'user@example.com',
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'OIDC authentication failed: missing subject claim',
+            );
+        });
+
+        test('should reject when ID token sub and userinfo sub mismatch', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'userinfo-sub',
+                email: 'user@example.com',
+            });
+
+            await expect(
+                oidc.getUserFromAccessToken('token', {
+                    sub: 'idtoken-sub',
+                } as any),
+            ).rejects.toThrow(
+                'OIDC authentication failed: subject claim mismatch',
+            );
+        });
+
+        test('should fall back to email when custom usernameclaim is missing', async () => {
+            oidc.configuration = {
+                ...configurationValid,
+                usernameclaim: 'preferred_username',
+                ttl: -1,
+            };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'sub-fallback',
+                email: 'fallback@example.com',
+            });
+
+            const user = await oidc.getUserFromAccessToken('token');
+            expect(user.username).toBe('fallback@example.com');
+            expect(oidc.log.warn).toHaveBeenCalledWith(
+                expect.stringContaining('preferred_username'),
+            );
+        });
+
+        test('should reject when custom usernameclaim and email are both missing', async () => {
+            oidc.configuration = {
+                ...configurationValid,
+                usernameclaim: 'preferred_username',
+                ttl: -1,
+            };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'sub-none',
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                "OIDC authentication failed: missing 'preferred_username' claim",
+            );
+        });
+
+        test('should resolve existing user by (issuer, subject) even if username claim changed and sync role', async () => {
+            oidc.configuration = {
+                ...configurationValid,
+                admingroup: 'admins',
+                ttl: -1,
+            };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'immutable-sub-1',
+                email: 'renamed@example.com',
+                groups: ['admins'],
+            });
+            (userStore.getUserByOidcIdentity as jest.Mock).mockResolvedValue({
+                id: 'u-bound-1',
+                username: 'original@example.com',
+                role: 'ro',
+                provider: 'oidc',
+                oidcIssuer: DEFAULT_ISSUER,
+                oidcSubject: 'immutable-sub-1',
+                preferences: { theme: 'dark' },
+            });
+
+            const user = await oidc.getUserFromAccessToken('token');
+            expect(user).toEqual({
+                id: 'u-bound-1',
+                username: 'original@example.com',
+                role: 'admin',
+                provider: 'oidc',
+                preferences: { theme: 'dark' },
+            });
+            expect(userStore.updateUser).toHaveBeenCalledWith('u-bound-1', {
+                role: 'admin',
+            });
+            expect(userStore.getUserByUsername).not.toHaveBeenCalled();
+        });
+
+        test('should refuse login if identity match points to non-OIDC provider', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'sub-mismatch',
+                email: 'admin@example.com',
+            });
+            (userStore.getUserByOidcIdentity as jest.Mock).mockResolvedValue({
+                id: 'local-1',
+                username: 'admin@example.com',
+                role: 'admin',
+                provider: 'local',
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'Authentication failed: account provider mismatch',
+            );
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('should refuse OIDC login when username collides with existing local account', async () => {
+            oidc.configuration = {
+                ...configurationValid,
+                usernameclaim: 'preferred_username',
+                admingroup: 'admins',
+                ttl: -1,
+            };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'attacker-sub',
+                preferred_username: 'admin',
+                groups: ['admins'],
+            });
+            (userStore.getUserByUsername as jest.Mock).mockResolvedValue({
+                id: 'local-admin-id',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+                passwordHash: 'bcrypt-hash',
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'Authentication failed: username is already associated with another authentication provider',
+            );
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+            expect(userStore.createUser).not.toHaveBeenCalled();
+        });
+
+        test('should refuse OIDC login when username belongs to a different OIDC identity', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'attacker-sub',
+                email: 'victim@example.com',
+            });
+            (userStore.getUserByUsername as jest.Mock).mockResolvedValue({
+                id: 'victim-oidc-id',
+                username: 'victim@example.com',
+                role: 'admin',
+                provider: 'oidc',
+                oidcIssuer: 'https://other-idp.example.com',
+                oidcSubject: 'victim-sub',
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'Authentication failed: username is already bound to a different OIDC identity',
+            );
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('should bind legacy unbound OIDC user when single OIDC provider is configured', async () => {
+            oidc.configuration = {
+                ...configurationValid,
+                rwgroup: 'devs',
+                ttl: -1,
+            };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'legacy-sub',
+                email: 'legacy@example.com',
+                groups: ['devs'],
+            });
+            (userStore.getUserByUsername as jest.Mock).mockResolvedValue({
+                id: 'legacy-id',
+                username: 'legacy@example.com',
+                role: 'ro',
+                provider: 'oidc',
+                oidcIssuer: null,
+                oidcSubject: null,
+                preferences: { theme: 'light' },
+            });
+
+            const user = await oidc.getUserFromAccessToken('token');
+            expect(user).toEqual({
+                id: 'legacy-id',
+                username: 'legacy@example.com',
+                role: 'rw',
+                provider: 'oidc',
+                preferences: { theme: 'light' },
+            });
+            expect(userStore.updateUser).toHaveBeenCalledWith('legacy-id', {
+                oidcIssuer: DEFAULT_ISSUER,
+                oidcSubject: 'legacy-sub',
+                role: 'rw',
+            });
+        });
+
+        test('should refuse auto-linking legacy unbound OIDC user when multiple OIDC providers are registered', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (registry.getState as jest.Mock).mockReturnValue({
+                authentication: {
+                    'oidc.idp1': { type: 'oidc', name: 'idp1' },
+                    'oidc.idp2': { type: 'oidc', name: 'idp2' },
+                },
+            });
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'legacy-sub',
+                email: 'legacy@example.com',
+            });
+            (userStore.getUserByUsername as jest.Mock).mockResolvedValue({
+                id: 'legacy-id',
+                username: 'legacy@example.com',
+                role: 'admin',
+                provider: 'oidc',
+                oidcIssuer: null,
+                oidcSubject: null,
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'Authentication failed: cannot automatically link legacy OIDC user when multiple OIDC providers are configured',
+            );
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('should refuse auto-linking legacy unbound OIDC user when multiple named OIDC configs exist', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (registry.getState as jest.Mock).mockReturnValue({
+                authentication: {},
+            });
+            (
+                configuration.getAuthenticationConfigurations as jest.Mock
+            ).mockReturnValue({
+                oidc: {
+                    authentik: { discovery: 'https://authentik.example.com' },
+                    keycloak: { discovery: 'https://keycloak.example.com' },
+                },
+            });
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'legacy-sub',
+                email: 'legacy@example.com',
+            });
+            (userStore.getUserByUsername as jest.Mock).mockResolvedValue({
+                id: 'legacy-id',
+                username: 'legacy@example.com',
+                role: 'admin',
+                provider: 'oidc',
+                oidcIssuer: null,
+                oidcSubject: null,
+            });
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'Authentication failed: cannot automatically link legacy OIDC user when multiple OIDC providers are configured',
+            );
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('should recover cleanly from UNIQUE constraint race during concurrent onboarding', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'race-sub',
+                email: 'race@example.com',
+            });
+            (userStore.getUserByOidcIdentity as jest.Mock)
+                .mockResolvedValueOnce(undefined)
+                .mockResolvedValueOnce({
+                    id: 'raced-id',
+                    username: 'race@example.com',
+                    role: 'ro',
+                    provider: 'oidc',
+                    oidcIssuer: DEFAULT_ISSUER,
+                    oidcSubject: 'race-sub',
+                    preferences: { theme: 'light' },
+                });
+            (userStore.createUser as jest.Mock).mockRejectedValueOnce(
+                new Error('UNIQUE constraint failed: users.username'),
+            );
+
+            const user = await oidc.getUserFromAccessToken('token');
+            expect(user.id).toBe('raced-id');
+            expect(user.username).toBe('race@example.com');
+        });
+
+        test('should reject when UNIQUE constraint race was won by a different account', async () => {
+            oidc.configuration = { ...configurationValid, ttl: -1 };
+            (oidc as any).cachedConfig = mockConfig;
+            (client.fetchUserInfo as jest.Mock).mockResolvedValue({
+                sub: 'race-sub',
+                email: 'race@example.com',
+            });
+            (userStore.getUserByOidcIdentity as jest.Mock).mockResolvedValue(
+                undefined,
+            );
+            (userStore.createUser as jest.Mock).mockRejectedValueOnce(
+                new Error('UNIQUE constraint failed: users.username'),
+            );
+
+            await expect(oidc.getUserFromAccessToken('token')).rejects.toThrow(
+                'Authentication failed: username is already in use',
             );
         });
     });
