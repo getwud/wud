@@ -1,0 +1,69 @@
+---
+id: update-user
+title: "Update a user account (Admin only)"
+description: "Updates a user's role or resets a local user's password. Password resets and role demotions invalidate active browser sessions (rotating the caller's own session when updating self via browser cookie). Optionally revokes all API tokens for the target user."
+sidebar_label: "Update a user account (Admin only)"
+hide_title: true
+hide_table_of_contents: true
+api: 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
+sidebar_class_name: "put api-method"
+info_path: docs/api/reference/wud-rest-api
+custom_edit_url: null
+---
+
+import MethodEndpoint from "@theme/ApiExplorer/MethodEndpoint";
+import ParamsDetails from "@theme/ParamsDetails";
+import RequestSchema from "@theme/RequestSchema";
+import StatusCodes from "@theme/StatusCodes";
+import OperationTabs from "@theme/OperationTabs";
+import TabItem from "@theme/TabItem";
+import Heading from "@theme/Heading";
+import Translate from "@docusaurus/Translate";
+
+<Heading
+  as={"h1"}
+  className={"openapi__heading"}
+  children={"Update a user account (Admin only)"}
+>
+</Heading>
+
+<MethodEndpoint
+  method={"put"}
+  path={"/api/users/{id}"}
+  context={"endpoint"}
+>
+  
+</MethodEndpoint>
+
+
+
+Updates a user's role or resets a local user's password. Password resets and role demotions invalidate active browser sessions (rotating the caller's own session when updating self via browser cookie). Optionally revokes all API tokens for the target user.
+
+<Heading
+  id={"request"}
+  as={"h2"}
+  className={"openapi-tabs__heading"}
+>
+  <Translate id="theme.openapi.request.title">Request</Translate>
+</Heading>
+
+<ParamsDetails
+  {...require("./update-user.ParamsDetails.json")}
+>
+  
+</ParamsDetails>
+
+<RequestSchema
+  {...require("./update-user.RequestSchema.json")}
+>
+  
+</RequestSchema>
+
+<StatusCodes
+  {...require("./update-user.StatusCodes.json")}
+>
+  
+</StatusCodes>
+
+
+      

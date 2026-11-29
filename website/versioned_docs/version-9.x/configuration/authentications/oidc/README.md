@@ -130,11 +130,13 @@ WUD supports any compliant OpenID Connect Identity Provider. Step-by-step guides
 </ConfigList>
 
 :::tip[Automatic User Onboarding & Role Sync]
-When a user logs in through OIDC, WUD automatically creates an account in the internal database.
+When a user logs in through OIDC, WUD automatically creates an account in the internal database bound to the identity provider's immutable `(issuer, subject)` pair.
 
-- If group mapping is configured (`ADMINGROUP`, `RWGROUP`, `ROGROUP`), the user's role is automatically synchronized with their IDP groups on each login (granting `admin`, `rw`, or `ro`).
+- If group mapping is configured (`ADMINGROUP`, `RWGROUP`, `ROGROUP`), the user's role is automatically synchronized with their IdP groups on each login (granting `admin`, `rw`, or `ro`).
 - If a user does not match any configured group, their role falls back to `DEFAULTROLE` (`ro` by default).
 - When `DEFAULTROLE=none`, access is strictly locked down: any user not belonging to at least one authorized group (`ADMINGROUP`, `RWGROUP`, or `ROGROUP`) is denied access and redirected to login with an error notification.
+- OIDC logins are strictly isolated from local accounts and other OIDC identities: a login whose username claim collides with an existing local account or a different OIDC `(issuer, subject)` is rejected, and logins without a valid subject (`sub`) or username claim are refused.
+- Existing OIDC accounts created prior to identity binding are automatically linked on next login when a single OIDC provider is configured; if multiple OIDC providers are configured, automatic linking is refused to prevent cross-provider collisions.
 
 :::
 

@@ -1,0 +1,1 @@
+{"responses":{"200":{"description":"Sessions revoked successfully","content":{"application/json":{"schema":{"type":"object","properties":{"message":{"type":"string"},"revokedCount":{"type":"integer"}}}}}},"401":{"description":"Unauthorized"},"403":{"description":"Forbidden"}}}

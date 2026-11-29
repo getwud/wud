@@ -1,0 +1,1 @@
+{"title":"Body","body":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"role":{"type":"string","enum":["admin","rw","ro"]},"password":{"type":"string","format":"password"},"revokeTokens":{"type":"boolean","default":false,"description":"When true, revokes all API tokens belonging to the target user."}}}}}}}

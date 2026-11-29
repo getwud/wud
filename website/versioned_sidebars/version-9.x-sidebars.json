@@ -568,6 +568,12 @@
         },
         {
           "type": "doc",
+          "id": "api/reference/run-trigger-for-containers",
+          "label": "Run a trigger once for a batch of containers",
+          "className": "api-method post"
+        },
+        {
+          "type": "doc",
           "id": "api/reference/get-container",
           "label": "Get container by ID",
           "className": "api-method get"
@@ -759,6 +765,50 @@
           "id": "api/reference/get-events",
           "label": "Subscribe to Server-Sent Events (SSE)",
           "className": "api-method get"
+        }
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Profile",
+      "link": {
+        "type": "doc",
+        "id": "api/reference/profile"
+      },
+      "items": [
+        {
+          "type": "doc",
+          "id": "api/reference/update-profile-password",
+          "label": "Change current user password",
+          "className": "api-method put"
+        },
+        {
+          "type": "doc",
+          "id": "api/reference/revoke-profile-sessions",
+          "label": "Revoke active sessions for the current user",
+          "className": "api-method post"
+        }
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Users",
+      "link": {
+        "type": "doc",
+        "id": "api/reference/users"
+      },
+      "items": [
+        {
+          "type": "doc",
+          "id": "api/reference/update-user",
+          "label": "Update a user account (Admin only)",
+          "className": "api-method put"
+        },
+        {
+          "type": "doc",
+          "id": "api/reference/revoke-user-tokens",
+          "label": "Revoke all API tokens for a user (Admin only)",
+          "className": "api-method delete"
         }
       ]
     },
