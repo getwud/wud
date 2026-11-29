@@ -69,6 +69,14 @@ import TabItem from '@theme/TabItem';
     URL to open when the notification is clicked [see docs](https://docs.ntfy.sh/publish/#click-action)
   </ConfigOption>
 
+  <ConfigOption
+    name="WUD_TRIGGER_NTFY_{trigger_name}_MARKDOWN"
+    required={false}
+    type="boolean"
+    defaultValue="false">
+    Enable Markdown formatting in notification messages (such as bold text, code spans, lists, and clickable links) [see docs](https://docs.ntfy.sh/publish/#markdown-formatting)
+  </ConfigOption>
+
   <ConfigOption name="WUD_TRIGGER_NTFY_{trigger_name}_AUTH_TOKEN"
     required={false}
     type="string"
@@ -154,3 +162,43 @@ docker run \
 
 </TabItem>
 </Tabs>
+
+### Batch Notifications with Markdown Formatting
+
+Enable `MARKDOWN=true` alongside a custom [`SIMPLEBODY`](../README.md#-template-placeholders--variables) template to send formatted notifications with bold container names and clickable release notes links (each item is automatically rendered as a Markdown list entry in `batch` mode):
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    environment:
+      - WUD_TRIGGER_NTFY_LOCAL_TOPIC=my_unique_wud_topic
+      - WUD_TRIGGER_NTFY_LOCAL_MODE=batch
+      - WUD_TRIGGER_NTFY_LOCAL_MARKDOWN=true
+      - 'WUD_TRIGGER_NTFY_LOCAL_SIMPLEBODY=**$${container.name}**: $${local} -> $${remote}$${link ? " ([release notes](" + link + "))" : ""}'
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+docker run \
+  -e WUD_TRIGGER_NTFY_LOCAL_TOPIC="my_unique_wud_topic" \
+  -e WUD_TRIGGER_NTFY_LOCAL_MODE="batch" \
+  -e WUD_TRIGGER_NTFY_LOCAL_MARKDOWN="true" \
+  -e 'WUD_TRIGGER_NTFY_LOCAL_SIMPLEBODY=**${container.name}**: ${local} -> ${remote}${link ? " ([release notes](" + link + "))" : ""}' \
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
+
+:::note
+
+- **Template syntax**: WUD evaluates `SIMPLEBODY` as a JavaScript template literal—avoid unescaped backticks (`` ` ``) in your template, and escape `$` as `$$` in Docker Compose files.
+- **Client rendering**: Depending on the ntfy client and platform, OS push or lock-screen previews may still display raw Markdown characters while the message view inside the ntfy app renders formatted Markdown.
+
+:::
