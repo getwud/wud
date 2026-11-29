@@ -354,6 +354,106 @@ describe('ContainerUpdateDialog.vue', () => {
     expect((wrapper.vm as any).currentVersion).toBe('sha256:11112222...');
     expect((wrapper.vm as any).displayNewVersion).toBe('sha256:99998888...');
   });
+
+  it('displays inline OCI versions and tooltips for floating-tag digest updates and rebuilds (#1607)', () => {
+    const tooltipStub = {
+      'v-tooltip': {
+        template: '<div class="v-tooltip"><slot name="activator" :props="{}" /><slot /></div>',
+      },
+    };
+    const fullDigest = 'sha256:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e';
+    const releaseContainer = {
+      ...mockContainer,
+      image: {
+        ...mockContainer.image,
+        tag: { value: 'stable' },
+        version: '2026.11.2',
+      },
+      updateKind: {
+        kind: 'digest',
+        localValue: 'sha256:11112222333344445555666677778888',
+        remoteValue: fullDigest,
+        semverDiff: 'patch',
+      },
+      result: {
+        version: '2026.11.3',
+        digest: fullDigest,
+      },
+    };
+
+    const wrapper = mount(ContainerUpdateDialog, {
+      props: { modelValue: true, container: releaseContainer },
+      global: { stubs: tooltipStub },
+    });
+
+    expect((wrapper.vm as any).currentVersion).toBe('stable (2026.11.2)');
+    expect((wrapper.vm as any).displayNewVersion).toBe('2026.11.3');
+    expect((wrapper.vm as any).newVersionTooltip).toContain(fullDigest);
+    expect(wrapper.text()).toContain('stable (2026.11.2)');
+    expect(wrapper.text()).toContain('2026.11.3');
+    expect(wrapper.text()).toContain(fullDigest);
+    wrapper.unmount();
+
+    const rebuildContainer = {
+      ...releaseContainer,
+      result: {
+        version: '2026.11.2',
+        digest: fullDigest,
+      },
+      updateKind: {
+        ...releaseContainer.updateKind,
+        semverDiff: 'rebuild',
+      },
+    };
+    const rebuildWrapper = mount(ContainerUpdateDialog, {
+      props: { modelValue: true, container: rebuildContainer },
+      global: { stubs: tooltipStub },
+    });
+
+    expect((rebuildWrapper.vm as any).displayNewVersion).toBe('2026.11.2 (rebuild)');
+    expect((rebuildWrapper.vm as any).newVersionTooltip).toContain('Same version rebuilt');
+    rebuildWrapper.unmount();
+  });
+
+  it('never interpolates formatted inline OCI versions into upstreamTarget (#1607)', () => {
+    const upstreamWithOci = {
+      ...mockContainer,
+      image: {
+        ...mockContainer.image,
+        name: 'library/caddy-porkbun',
+        tag: { value: 'stable' },
+        version: '2026.11.2',
+        upstream: {
+          ref: 'caddy',
+          source: 'label',
+          name: 'library/caddy',
+          registry: { name: 'hub' },
+          tag: 'stable',
+        },
+      },
+      updateKind: {
+        kind: 'digest',
+        localValue: 'sha256:111122223333444455556666',
+        remoteValue: 'sha256:999988887777666655554444',
+        semverDiff: 'rebuild',
+      },
+      result: {
+        tag: 'stable',
+        version: '2026.11.2',
+        digest: 'sha256:999988887777666655554444',
+      },
+    };
+
+    const wrapper = mount(ContainerUpdateDialog, {
+      props: { modelValue: true, container: upstreamWithOci },
+    });
+
+    expect((wrapper.vm as any).displayNewVersion).toBe('2026.11.2 (rebuild)');
+    expect((wrapper.vm as any).upstreamTarget).toBe('library/caddy:stable');
+    expect((wrapper.vm as any).upstreamTarget).not.toContain('rebuild');
+    expect((wrapper.vm as any).upstreamTarget).not.toContain('(');
+    wrapper.unmount();
+  });
   describe('containers tracking an upstream image (#664)', () => {
     const upstreamContainer = {
       ...mockContainer,

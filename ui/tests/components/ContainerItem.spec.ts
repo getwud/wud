@@ -202,6 +202,31 @@ describe('ContainerItem', () => {
     expect(wrapper.vm.newVersion).toBe('sha256:12345678...');
   });
 
+  it('displays OCI current and update versions for floating tags (#1607)', async () => {
+    await wrapper.setProps({
+      container: {
+        ...mockContainer,
+        image: {
+          ...mockContainer.image,
+          tag: { value: 'stable', semver: false },
+          version: '2026.11.2',
+        },
+        updateKind: {
+          kind: 'digest',
+          remoteValue: 'sha256:1234567890abcdef1234567890abcdef1234567890abcdef',
+          semverDiff: 'patch',
+        },
+        result: {
+          digest: 'sha256:1234567890abcdef1234567890abcdef1234567890abcdef',
+          version: '2026.11.3',
+        },
+      },
+    });
+    expect(wrapper.vm.currentVersion).toBe('stable (2026.11.2)');
+    expect(wrapper.vm.newVersion).toBe('2026.11.3');
+    expect(wrapper.text()).toContain('stable (2026.11.2)');
+  });
+
   it('shows update button when update is available and user has write access', async () => {
     wrapper.vm.showDetail = true;
     await wrapper.vm.$nextTick();

@@ -63,7 +63,7 @@
           <span>
             :
             <v-chip label variant="outlined" color="info" disabled>
-              {{ container.image.tag.value }}
+              {{ currentVersion }}
             </v-chip>
           </span>
           <v-tooltip v-if="container.isOfficial" bottom>
@@ -110,7 +110,7 @@
                   :color="newVersionClass"
                   v-bind="props"
                   @click="
-                    copyToClipboard('container new version', newVersion);
+                    copyToClipboard('container new version', formattedNewVersion.copyValue);
                     $event.stopImmediatePropagation();
                   "
                 >
@@ -118,7 +118,7 @@
                   <v-icon end size="small">mdi-clipboard-outline</v-icon>
                 </v-chip>
               </template>
-              <span class="text-caption">Copy to clipboard</span>
+              <span class="text-caption">{{ newVersionTooltip }}</span>
             </v-tooltip>
           </span>
         </div>
@@ -337,6 +337,12 @@ import { useDisplay } from "vuetify";
 import { getRegistryProviderIcon } from "@/services/registry";
 import { getUser } from "@/services/auth";
 import { copyToClipboard } from "@/services/clipboard";
+import {
+  formatCurrentVersion,
+  formatNewVersion,
+  FormattedNewVersion,
+  VersionFilters,
+} from "@/services/version";
 import ContainerDetail from "@/components/ContainerDetail.vue";
 import ContainerError from "@/components/ContainerError.vue";
 import ContainerImage from "@/components/ContainerImage.vue";
@@ -420,35 +426,29 @@ export default defineComponent({
       return icon;
     },
 
-    newVersion() {
-      let newVersion = "unknown";
-      if (
-        this.container.result?.created &&
-        this.container.image?.created !== this.container.result?.created
-      ) {
-        newVersion = (this as any).$filters?.dateTime
-          ? (this as any).$filters.dateTime(this.container.result.created)
-          : this.container.result.created;
+    currentVersion(): string {
+      return (
+        formatCurrentVersion(this.container).inlineLabel ||
+        this.container.image?.tag?.value ||
+        ""
+      );
+    },
+
+    formattedNewVersion(): FormattedNewVersion {
+      const filters =
+        (this as unknown as { $filters?: VersionFilters }).$filters || {};
+      return formatNewVersion(this.container, 15, filters);
+    },
+
+    newVersion(): string {
+      return this.formattedNewVersion.inlineLabel;
+    },
+
+    newVersionTooltip(): string {
+      if (this.formattedNewVersion.tooltip) {
+        return `${this.formattedNewVersion.tooltip} — click to copy`;
       }
-      if (this.container.result?.tag) {
-        newVersion = this.container.result.tag;
-      }
-      if (this.container.updateKind?.remoteValue) {
-        newVersion = this.container.updateKind.remoteValue;
-      }
-      if (
-        this.container.updateKind?.kind === "digest" ||
-        (!this.container.result?.tag && this.container.result?.digest)
-      ) {
-        const digest =
-          this.container.updateKind?.remoteValue ||
-          this.container.result?.digest ||
-          newVersion;
-        newVersion = (this as any).$filters?.short
-          ? (this as any).$filters.short(digest, 15)
-          : digest.substring(0, 15);
-      }
-      return newVersion;
+      return "Copy to clipboard";
     },
 
     newVersionClass() {

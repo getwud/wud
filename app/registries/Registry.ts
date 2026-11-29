@@ -1025,15 +1025,17 @@ export class Registry extends Component {
             url: `${image.registry.url}/${image.name}/blobs/${configDigest}`,
         });
 
+        const rawVersion =
+            configBlob?.config?.Labels?.['org.opencontainers.image.version'];
         const imageConfig: RegistryImageConfig = {
             created: configBlob?.created || undefined,
             // Images built with `ARG VERSION` + `LABEL ...version=$VERSION` and no
             // build arg publish an EMPTY label. Keep it undefined rather than '',
             // which the container schema rejects.
             version:
-                configBlob?.config?.Labels?.[
-                    'org.opencontainers.image.version'
-                ] || undefined,
+                typeof rawVersion === 'string' && rawVersion.trim() !== ''
+                    ? rawVersion.trim()
+                    : undefined,
         };
         this.log.debug(
             `Image config found with [created=${imageConfig.created}, version=${imageConfig.version}]`,

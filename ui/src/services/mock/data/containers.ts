@@ -117,11 +117,12 @@ export const mockContainers = [
       },
       name: "home-assistant/home-assistant",
       tag: {
-        value: "2024.11.2",
-        semver: true,
+        value: "stable",
+        semver: false,
       },
+      version: "2024.11.2",
       digest: {
-        watch: false,
+        watch: true,
         value: "sha256:2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c",
       },
       architecture: "amd64",
@@ -129,16 +130,17 @@ export const mockContainers = [
       created: "2024-11-18T12:00:00.000Z",
     },
     result: {
-      tag: "2024.12.0",
+      tag: "stable",
+      version: "2024.12.0",
       digest: "sha256:7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f",
       created: "2024-12-04T18:30:00.000Z",
       link: "https://github.com/home-assistant/core/releases/tag/2024.12.0",
     },
     updateAvailable: true,
     updateKind: {
-      kind: "tag",
-      localValue: "2024.11.2",
-      remoteValue: "2024.12.0",
+      kind: "digest",
+      localValue: "sha256:2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c",
+      remoteValue: "sha256:7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f",
       semverDiff: "minor",
     },
     labels: {

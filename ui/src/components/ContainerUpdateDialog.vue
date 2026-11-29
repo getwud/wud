@@ -39,14 +39,30 @@
         >
           <div class="text-center">
             <div class="text-caption text-grey mb-1">Current version</div>
-            <v-chip label size="small" variant="outlined" color="info">
+            <v-tooltip v-if="currentVersionTooltip" bottom>
+              <template v-slot:activator="{ props }">
+                <v-chip label size="small" variant="outlined" color="info" v-bind="props">
+                  {{ currentVersion }}
+                </v-chip>
+              </template>
+              <span class="text-caption">{{ currentVersionTooltip }}</span>
+            </v-tooltip>
+            <v-chip v-else label size="small" variant="outlined" color="info">
               {{ currentVersion }}
             </v-chip>
           </div>
           <v-icon color="primary" size="small">mdi-arrow-right</v-icon>
           <div class="text-center">
             <div class="text-caption text-grey mb-1">Available version</div>
-            <v-chip label size="small" variant="flat" color="primary">
+            <v-tooltip v-if="newVersionTooltip" bottom>
+              <template v-slot:activator="{ props }">
+                <v-chip label size="small" variant="flat" color="primary" v-bind="props">
+                  {{ displayNewVersion }}
+                </v-chip>
+              </template>
+              <span class="text-caption">{{ newVersionTooltip }}</span>
+            </v-tooltip>
+            <v-chip v-else label size="small" variant="flat" color="primary">
               {{ displayNewVersion }}
             </v-chip>
           </div>
@@ -170,6 +186,13 @@
 <script lang="ts">
 import { defineComponent, inject, PropType } from "vue";
 import { getContainerTriggers, runTrigger } from "@/services/container";
+import {
+  formatCurrentVersion,
+  formatNewVersion,
+  FormattedCurrentVersion,
+  FormattedNewVersion,
+  VersionFilters,
+} from "@/services/version";
 
 // Kept in sync with UPDATE_TRIGGER_TYPES in app/triggers/associatedTriggers.ts,
 // which the Home Assistant MQTT install handler also uses so both surfaces
@@ -204,6 +227,7 @@ interface ContainerUpdateDialogProps {
     path?: string;
     registry?: { name?: string };
     tag?: { value?: string };
+    version?: string;
     created?: string;
     upstream?: {
       ref?: string;
@@ -222,6 +246,7 @@ interface ContainerUpdateDialogProps {
   result?: {
     created?: string;
     tag?: string;
+    version?: string;
     digest?: string;
   };
   isCoolingDown?: boolean;
@@ -273,63 +298,70 @@ export default defineComponent({
       const upstream = this.container?.image?.upstream;
       return upstream?.ref || upstream?.name || "";
     },
+    filters(): VersionFilters {
+      return (this as unknown as { $filters?: VersionFilters }).$filters || {};
+    },
+    formattedCurrentVersion(): FormattedCurrentVersion {
+      return formatCurrentVersion(this.container);
+    },
+    formattedNewVersion(): FormattedNewVersion {
+      return formatNewVersion(this.container, 15, this.filters);
+    },
     upstreamTarget(): string {
       const upstream = this.container?.image?.upstream;
       if (!upstream) return "";
       const name = upstream.name || upstream.ref || "";
-      return `${name}:${this.displayNewVersion}`;
+      const tag =
+        this.container?.result?.tag ||
+        (this.container?.updateKind?.kind !== "digest"
+          ? this.container?.updateKind?.remoteValue
+          : undefined) ||
+        upstream.tag ||
+        this.container?.image?.tag?.value ||
+        "";
+      return tag ? `${name}:${tag}` : name;
     },
     currentVersion(): string {
       if (!this.container) return "unknown";
-      if (this.container.image?.tag?.value) {
-        return this.container.image.tag.value;
+      if (this.formattedCurrentVersion.inlineLabel) {
+        return this.formattedCurrentVersion.inlineLabel;
       }
       if (this.container.updateKind?.localValue) {
         if (this.container.updateKind.kind === "digest") {
-          const filters = (this as unknown as { $filters?: { short: (v: string, l: number) => string } }).$filters;
-          return filters?.short
-            ? filters.short(this.container.updateKind.localValue, 15)
+          const shortFn = this.filters.short;
+          return shortFn
+            ? shortFn(this.container.updateKind.localValue, 15)
             : this.container.updateKind.localValue.substring(0, 15);
         }
         return this.container.updateKind.localValue;
       }
       return "unknown";
     },
+    currentVersionTooltip(): string | undefined {
+      if (this.formattedCurrentVersion.secondary) {
+        return `Version: ${this.formattedCurrentVersion.secondary}`;
+      }
+      if (
+        !this.container?.image?.tag?.value &&
+        this.container?.updateKind?.kind === "digest" &&
+        this.container.updateKind.localValue
+      ) {
+        return this.container.updateKind.localValue;
+      }
+      return undefined;
+    },
     displayNewVersion(): string {
       if (this.newVersion) {
         return this.newVersion;
       }
       if (!this.container) return "unknown";
-      let version = "unknown";
-      if (
-        this.container.result?.created &&
-        this.container.image?.created !== this.container.result?.created
-      ) {
-        const filters = (this as unknown as { $filters?: { dateTime: (d: string) => string } }).$filters;
-        version = filters?.dateTime
-          ? filters.dateTime(this.container.result.created)
-          : this.container.result.created;
+      return this.formattedNewVersion.inlineLabel;
+    },
+    newVersionTooltip(): string | undefined {
+      if (this.newVersion) {
+        return undefined;
       }
-      if (this.container.result?.tag) {
-        version = this.container.result.tag;
-      }
-      if (this.container.updateKind?.remoteValue) {
-        version = this.container.updateKind.remoteValue;
-      }
-      if (
-        this.container.updateKind?.kind === "digest" ||
-        (!this.container.result?.tag && this.container.result?.digest)
-      ) {
-        const digest =
-          this.container.updateKind?.remoteValue ||
-          this.container.result?.digest ||
-          version;
-        const filters = (this as unknown as { $filters?: { short: (v: string, l: number) => string } }).$filters;
-        version = filters?.short
-          ? filters.short(digest, 15)
-          : digest.substring(0, 15);
-      }
-      return version;
+      return this.formattedNewVersion.tooltip;
     },
     singleTriggerLabel(): string {
       if (this.triggers.length !== 1) return "";

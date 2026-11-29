@@ -66,11 +66,27 @@
                 </div>
               </div>
               <div class="d-flex align-center" style="gap: 6px">
-                <v-chip label size="x-small" variant="outlined" color="info">
+                <v-tooltip v-if="currentVersionTooltip(container)" bottom>
+                  <template v-slot:activator="{ props }">
+                    <v-chip label size="x-small" variant="outlined" color="info" v-bind="props">
+                      {{ currentVersion(container) }}
+                    </v-chip>
+                  </template>
+                  <span class="text-caption">{{ currentVersionTooltip(container) }}</span>
+                </v-tooltip>
+                <v-chip v-else label size="x-small" variant="outlined" color="info">
                   {{ currentVersion(container) }}
                 </v-chip>
                 <v-icon size="x-small" color="primary">mdi-arrow-right</v-icon>
-                <v-chip label size="x-small" variant="flat" color="primary">
+                <v-tooltip v-if="newVersionTooltip(container)" bottom>
+                  <template v-slot:activator="{ props }">
+                    <v-chip label size="x-small" variant="flat" color="primary" v-bind="props">
+                      {{ newVersion(container) }}
+                    </v-chip>
+                  </template>
+                  <span class="text-caption">{{ newVersionTooltip(container) }}</span>
+                </v-tooltip>
+                <v-chip v-else label size="x-small" variant="flat" color="primary">
                   {{ newVersion(container) }}
                 </v-chip>
               </div>
@@ -179,6 +195,11 @@ import {
   UPDATER_TRIGGER_TYPES,
   PULL_BASED_TRIGGER_TYPES,
 } from "@/components/ContainerUpdateDialog.vue";
+import {
+  formatCurrentVersion,
+  formatNewVersion,
+  VersionFilters,
+} from "@/services/version";
 
 interface ContainerTriggerItem {
   id?: string;
@@ -198,6 +219,7 @@ interface BatchContainer {
     name?: string;
     path?: string;
     tag?: { value?: string };
+    version?: string;
     created?: string;
     upstream?: unknown;
   };
@@ -205,18 +227,15 @@ interface BatchContainer {
     kind?: string;
     localValue?: string;
     remoteValue?: string;
+    semverDiff?: string;
   };
   result?: {
     created?: string;
     tag?: string;
+    version?: string;
     digest?: string;
   };
 }
-
-type Filters = {
-  short?: (v: string, l: number) => string;
-  dateTime?: (d: string) => string;
-};
 
 export default defineComponent({
   name: "ContainerBatchUpdateDialog",
@@ -283,11 +302,12 @@ export default defineComponent({
     }
   },
   methods: {
-    filters(): Filters {
-      return ((this as unknown as { $filters?: Filters }).$filters) || {};
+    filters(): VersionFilters {
+      return ((this as unknown as { $filters?: VersionFilters }).$filters) || {};
     },
     currentVersion(container: BatchContainer): string {
-      if (container.image?.tag?.value) return container.image.tag.value;
+      const formatted = formatCurrentVersion(container);
+      if (formatted.inlineLabel) return formatted.inlineLabel;
       const local = container.updateKind?.localValue;
       if (local) {
         if (container.updateKind?.kind === "digest") {
@@ -298,23 +318,25 @@ export default defineComponent({
       }
       return "unknown";
     },
-    newVersion(container: BatchContainer): string {
-      let version = "unknown";
-      if (container.result?.created && container.image?.created !== container.result.created) {
-        const dateTime = this.filters().dateTime;
-        version = dateTime ? dateTime(container.result.created) : container.result.created;
+    currentVersionTooltip(container: BatchContainer): string | undefined {
+      const formatted = formatCurrentVersion(container);
+      if (formatted.secondary) {
+        return `Version: ${formatted.secondary}`;
       }
-      if (container.result?.tag) version = container.result.tag;
-      if (container.updateKind?.remoteValue) version = container.updateKind.remoteValue;
       if (
-        container.updateKind?.kind === "digest" ||
-        (!container.result?.tag && container.result?.digest)
+        !container.image?.tag?.value &&
+        container.updateKind?.kind === "digest" &&
+        container.updateKind.localValue
       ) {
-        const digest = container.updateKind?.remoteValue || container.result?.digest || version;
-        const short = this.filters().short;
-        version = short ? short(digest, 15) : digest.substring(0, 15);
+        return container.updateKind.localValue;
       }
-      return version;
+      return undefined;
+    },
+    newVersion(container: BatchContainer): string {
+      return formatNewVersion(container, 15, this.filters()).inlineLabel;
+    },
+    newVersionTooltip(container: BatchContainer): string | undefined {
+      return formatNewVersion(container, 15, this.filters()).tooltip;
     },
     isUpdaterTrigger(trigger: ContainerTriggerItem): boolean {
       return (
