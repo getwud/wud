@@ -160,6 +160,15 @@ export const migrations: Migration[] = [
         name: '0007_image_upstream',
         sql: [`ALTER TABLE container_images ADD COLUMN upstream TEXT;`],
     },
+    {
+        id: 8,
+        name: '0008_user_oidc_identity',
+        sql: [
+            `ALTER TABLE users ADD COLUMN oidc_issuer TEXT;`,
+            `ALTER TABLE users ADD COLUMN oidc_subject TEXT;`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc_identity ON users (oidc_issuer, oidc_subject) WHERE oidc_issuer IS NOT NULL AND oidc_subject IS NOT NULL;`,
+        ],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {

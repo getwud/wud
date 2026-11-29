@@ -4,6 +4,7 @@ import * as userRouter from './user';
 import * as userStore from '../store/user';
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     listUsers: jest.fn(),
     createUser: jest.fn(),
     updateUser: jest.fn(),

@@ -5,6 +5,7 @@ import * as userStore from '../store/user';
 import * as tokenStore from '../store/token';
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     getUserById: jest.fn(),
     updateUser: jest.fn(),
     verifyPassword: jest.fn(),

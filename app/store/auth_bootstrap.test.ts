@@ -1,7 +1,7 @@
 import { initDatabase, closeDatabase } from './db';
 import { bootstrapAuth } from './auth_bootstrap';
 import * as configuration from '../configuration';
-import { countAdminUsers, getUserByUsername } from './user';
+import { countAdminUsers, createUser, getUserByUsername } from './user';
 
 jest.mock('../configuration', () => ({
     ...jest.requireActual('../configuration'),
@@ -79,5 +79,32 @@ describe('Auth Bootstrap', () => {
         await expect(bootstrapAuth()).rejects.toThrow(
             'Authentication is mandatory: No administrator user found. Please set WUD_AUTH_ADMIN_USER and WUD_AUTH_ADMIN_PASSWORD, or configure WUD_AUTH_OIDC_{name}_ADMINGROUP.',
         );
+    });
+
+    test('should refuse to bootstrap local admin when username is occupied by an OIDC account', async () => {
+        await createUser({
+            username: 'admin_oidc',
+            role: 'ro',
+            provider: 'oidc',
+            oidcIssuer: 'https://idp.example.com',
+            oidcSubject: 'sub-admin',
+        });
+
+        (
+            configuration.getAuthenticationConfigurations as jest.Mock
+        ).mockReturnValue({});
+        (configuration.get as jest.Mock).mockReturnValue({
+            user: 'admin_oidc',
+            password: 'supersecretpassword',
+        });
+
+        await expect(bootstrapAuth()).rejects.toThrow(
+            "Cannot bootstrap local administrator 'admin_oidc': username is already occupied by a 'oidc' account",
+        );
+
+        const untouched = await getUserByUsername('admin_oidc');
+        expect(untouched?.provider).toBe('oidc');
+        expect(untouched?.role).toBe('ro');
+        expect(untouched?.passwordHash).toBeNull();
     });
 });

@@ -1,4 +1,10 @@
-import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core';
+import {
+    sqliteTable,
+    text,
+    integer,
+    index,
+    uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
 
 // App metadata table
@@ -120,16 +126,28 @@ export const sessions = sqliteTable('sessions', {
 });
 
 // Users table
-export const users = sqliteTable('users', {
-    id: text('id').primaryKey(),
-    username: text('username').notNull().unique(),
-    passwordHash: text('password_hash'),
-    provider: text('provider').notNull().default('local'),
-    role: text('role').notNull().default('ro'),
-    preferences: text('preferences', { mode: 'json' }),
-    createdAt: text('created_at').default(sql`(CURRENT_TIMESTAMP)`),
-    updatedAt: text('updated_at').default(sql`(CURRENT_TIMESTAMP)`),
-});
+export const users = sqliteTable(
+    'users',
+    {
+        id: text('id').primaryKey(),
+        username: text('username').notNull().unique(),
+        passwordHash: text('password_hash'),
+        provider: text('provider').notNull().default('local'),
+        oidcIssuer: text('oidc_issuer'),
+        oidcSubject: text('oidc_subject'),
+        role: text('role').notNull().default('ro'),
+        preferences: text('preferences', { mode: 'json' }),
+        createdAt: text('created_at').default(sql`(CURRENT_TIMESTAMP)`),
+        updatedAt: text('updated_at').default(sql`(CURRENT_TIMESTAMP)`),
+    },
+    (table) => [
+        uniqueIndex('idx_users_oidc_identity')
+            .on(table.oidcIssuer, table.oidcSubject)
+            .where(
+                sql`${table.oidcIssuer} IS NOT NULL AND ${table.oidcSubject} IS NOT NULL`,
+            ),
+    ],
+);
 
 // API Tokens table
 export const apiTokens = sqliteTable(

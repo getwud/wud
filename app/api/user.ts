@@ -8,6 +8,7 @@ import {
     getUserById,
     getUserByUsername,
     countAdminUsers,
+    toSafeUser,
     UserRole,
 } from '../store/user';
 import { requireRole } from './rbac';
@@ -60,8 +61,7 @@ export function init() {
                 provider: 'local',
             });
 
-            const { passwordHash, ...safeUser } = created;
-            res.status(201).json(safeUser);
+            res.status(201).json(toSafeUser(created));
         } catch (e: any) {
             res.status(500).json({ error: e.message });
         }
@@ -97,8 +97,7 @@ export function init() {
             }
 
             const updated = await updateUser(id, updateData);
-            const { passwordHash, ...safeUser } = updated;
-            res.json(safeUser);
+            res.json(toSafeUser(updated));
         } catch (e: any) {
             res.status(500).json({ error: e.message });
         }

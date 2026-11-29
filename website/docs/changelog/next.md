@@ -15,6 +15,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [TRIGGER] Docker Compose trigger gains `WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_RECREATE=false` to only rewrite the Compose file and leave the restart to you (#1410)
 - 🚀 [UI] Select several containers on the Containers page and update them together with "Update selected"; "Add rest of stack" completes the selection with the other updatable containers of the same compose stack(s) (#767, #1410)
 - 🚀 [WATCHER] Track the upstream (base) image of locally built containers with the `wud.image.name` label or the OCI `org.opencontainers.image.base.name` annotation; registry lookups target the upstream image, digest watching is disabled and pull-based update triggers refuse such containers; the UI flags these containers and switches the update flow to a rebuild (fixes #664)
+- 🐛 [AUTH] Bind OIDC accounts to their immutable `(issuer, subject)` identity, require valid subject and username claims, and prevent cross-provider username collisions between local and OIDC accounts
 - 🐛 [CORE] Fix Docker HEALTHCHECK POSIX shell syntax and support TLS when `WUD_SERVER_TLS_ENABLED=true` (fixes #1580)
 - 🐛 [CORE] Fix Docker entrypoint signal handling and exit code propagation, and tear down active SSE connections promptly during graceful shutdown (fixes #1589)
 - 🐛 [TRIGGER] Adopt the new image `HEALTHCHECK` when recreating a container instead of carrying over the one inherited from the old image

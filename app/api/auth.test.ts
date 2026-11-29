@@ -11,6 +11,7 @@ jest.mock('./SqliteSessionStore', () => {
 });
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     getUserById: jest.fn(),
     countLocalUsers: jest.fn(),
 }));

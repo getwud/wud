@@ -3,6 +3,7 @@ import {
     getUserById,
     updateUser,
     verifyPassword,
+    toSafeUser,
     UserPreferences,
 } from '../store/user';
 import {
@@ -33,8 +34,7 @@ export function init() {
                 if (!fullUser) {
                     return res.status(404).json({ error: 'User not found' });
                 }
-                const { passwordHash, ...safeUser } = fullUser;
-                res.json(safeUser);
+                res.json(toSafeUser(fullUser));
             } catch (e: any) {
                 res.status(500).json({ error: e.message });
             }
@@ -56,8 +56,7 @@ export function init() {
                 if ((req as any).user) {
                     (req as any).user.preferences = updated.preferences;
                 }
-                const { passwordHash, ...safeUser } = updated;
-                res.json(safeUser);
+                res.json(toSafeUser(updated));
             } catch (e: any) {
                 res.status(500).json({ error: e.message });
             }

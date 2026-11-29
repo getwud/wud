@@ -11,7 +11,7 @@ import SqliteSessionStore from './SqliteSessionStore';
 import Authentication, {
     StrategyDescription,
 } from '../authentications/providers/Authentication';
-import { getUserById, countLocalUsers } from '../store/user';
+import { getUserById, countLocalUsers, toSafeUser } from '../store/user';
 import { verifyToken } from '../store/token';
 
 const router = express.Router();
@@ -154,8 +154,7 @@ function getUser(req, res) {
     if (!req.user) {
         return res.status(401).json({ error: 'Unauthorized' });
     }
-    const { passwordHash, ...safeUser } = req.user;
-    res.status(200).json(safeUser);
+    res.status(200).json(toSafeUser(req.user));
 }
 
 /**

@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import passJs from 'pass';
@@ -21,10 +21,45 @@ export interface User {
     username: string;
     passwordHash?: string | null;
     provider: UserProvider;
+    oidcIssuer?: string | null;
+    oidcSubject?: string | null;
     role: UserRole;
     preferences?: UserPreferences | null;
     createdAt?: string | null;
     updatedAt?: string | null;
+}
+
+export type SafeUser = Omit<
+    User,
+    'passwordHash' | 'oidcIssuer' | 'oidcSubject'
+>;
+
+/**
+ * Strip sensitive and internal identity fields from a user object before returning it via API.
+ */
+export function toSafeUser<T extends Partial<User>>(
+    user: T,
+): Omit<T, 'passwordHash' | 'oidcIssuer' | 'oidcSubject'> {
+    const safeUser = { ...user };
+    delete safeUser.passwordHash;
+    delete safeUser.oidcIssuer;
+    delete safeUser.oidcSubject;
+    return safeUser;
+}
+
+function mapUserRow(result: typeof users.$inferSelect): User {
+    return {
+        id: result.id,
+        username: result.username,
+        passwordHash: result.passwordHash,
+        provider: result.provider as UserProvider,
+        oidcIssuer: result.oidcIssuer,
+        oidcSubject: result.oidcSubject,
+        role: result.role as UserRole,
+        preferences: result.preferences as UserPreferences,
+        createdAt: result.createdAt,
+        updatedAt: result.updatedAt,
+    };
 }
 
 /**
@@ -73,16 +108,7 @@ export async function getUserById(id: string): Promise<User | undefined> {
     if (!result) {
         return undefined;
     }
-    return {
-        id: result.id,
-        username: result.username,
-        passwordHash: result.passwordHash,
-        provider: result.provider as UserProvider,
-        role: result.role as UserRole,
-        preferences: result.preferences as UserPreferences,
-        createdAt: result.createdAt,
-        updatedAt: result.updatedAt,
-    };
+    return mapUserRow(result);
 }
 
 /**
@@ -100,33 +126,40 @@ export async function getUserByUsername(
     if (!result) {
         return undefined;
     }
-    return {
-        id: result.id,
-        username: result.username,
-        passwordHash: result.passwordHash,
-        provider: result.provider as UserProvider,
-        role: result.role as UserRole,
-        preferences: result.preferences as UserPreferences,
-        createdAt: result.createdAt,
-        updatedAt: result.updatedAt,
-    };
+    return mapUserRow(result);
 }
 
 /**
- * List all users (excluding password hash).
+ * Get user by OIDC issuer and subject identity.
  */
-export async function listUsers(): Promise<Omit<User, 'passwordHash'>[]> {
+export async function getUserByOidcIdentity(
+    oidcIssuer: string,
+    oidcSubject: string,
+): Promise<User | undefined> {
+    const db = getDb();
+    const result = db
+        .select()
+        .from(users)
+        .where(
+            and(
+                eq(users.oidcIssuer, oidcIssuer),
+                eq(users.oidcSubject, oidcSubject),
+            ),
+        )
+        .get();
+    if (!result) {
+        return undefined;
+    }
+    return mapUserRow(result);
+}
+
+/**
+ * List all users (excluding password hash and internal OIDC identity fields).
+ */
+export async function listUsers(): Promise<SafeUser[]> {
     const db = getDb();
     const results = db.select().from(users).all();
-    return results.map((u) => ({
-        id: u.id,
-        username: u.username,
-        provider: u.provider as UserProvider,
-        role: u.role as UserRole,
-        preferences: u.preferences as UserPreferences,
-        createdAt: u.createdAt,
-        updatedAt: u.updatedAt,
-    }));
+    return results.map((u) => toSafeUser(mapUserRow(u)));
 }
 
 /**
@@ -138,6 +171,8 @@ export async function createUser(data: {
     passwordHash?: string;
     role?: UserRole;
     provider?: UserProvider;
+    oidcIssuer?: string | null;
+    oidcSubject?: string | null;
     preferences?: UserPreferences;
 }): Promise<User> {
     const db = getDb();
@@ -155,6 +190,8 @@ export async function createUser(data: {
         username: data.username,
         passwordHash,
         provider,
+        oidcIssuer: data.oidcIssuer ?? null,
+        oidcSubject: data.oidcSubject ?? null,
         role,
         preferences: data.preferences || { theme: 'light' },
     };
@@ -174,6 +211,8 @@ export async function updateUser(
         preferences?: UserPreferences;
         password?: string;
         passwordHash?: string;
+        oidcIssuer?: string | null;
+        oidcSubject?: string | null;
     },
 ): Promise<User> {
     const db = getDb();
@@ -191,6 +230,12 @@ export async function updateUser(
         updateValues.passwordHash = await hashPassword(data.password);
     } else if (data.passwordHash !== undefined) {
         updateValues.passwordHash = data.passwordHash;
+    }
+    if (data.oidcIssuer !== undefined) {
+        updateValues.oidcIssuer = data.oidcIssuer;
+    }
+    if (data.oidcSubject !== undefined) {
+        updateValues.oidcSubject = data.oidcSubject;
     }
 
     db.update(users).set(updateValues).where(eq(users.id, id)).run();
