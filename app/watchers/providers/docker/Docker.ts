@@ -37,6 +37,7 @@ import {
 import {
     getUpstreamImageRef,
     getValidUpstreamImageRef,
+    isUpstreamOciOptIn,
     parseUpstreamImageRef,
 } from './upstream';
 import * as storeContainer from '../../../store/container';
@@ -2227,6 +2228,9 @@ export class Docker extends Watcher {
         const containerInStore = isOneshot()
             ? undefined
             : storeContainer.getContainer(containerId);
+        // A stored result describes the image that was looked up: it is stale
+        // once the lookup target (upstream declaration) changes.
+        let discardStoredResult = false;
         if (
             !options?.forceRefresh &&
             containerInStore !== undefined &&
@@ -2246,15 +2250,18 @@ export class Docker extends Watcher {
             // ignored at resolution time and must not invalidate the cache on
             // every cycle. An upstream resolved from the OCI annotation of the
             // image config is not visible in container labels, so the absence
-            // of a label only means "changed" when the stored one came from a
-            // label.
+            // of a declaration only means "changed" when the stored one came
+            // from a label, or from an OCI annotation the container does not
+            // opt in to (stored by 9.10.0, which read it unconditionally).
             const declaredUpstream = getValidUpstreamImageRef(containerLabels);
             const storedUpstream = containerInStore.image?.upstream;
             const upstreamChanged =
                 labelsProvided &&
                 (declaredUpstream
                     ? declaredUpstream.ref !== storedUpstream?.ref
-                    : storedUpstream?.source === 'label');
+                    : storedUpstream?.source === 'label' ||
+                      (storedUpstream?.source === 'oci' &&
+                          !isUpstreamOciOptIn(containerLabels)));
             if (storeRegistryName && !hasRegistry(storeRegistryName)) {
                 if (this.log && typeof this.log.info === 'function') {
                     this.log.info(
@@ -2271,6 +2278,7 @@ export class Docker extends Watcher {
                     );
                 }
             } else if (upstreamChanged) {
+                discardStoredResult = true;
                 if (this.log && typeof this.log.info === 'function') {
                     this.log.info(
                         `Container ${containerInStore.id} upstream image declaration changed, re-evaluating container`,
@@ -2670,7 +2678,7 @@ export class Docker extends Watcher {
             labels: containerLabels,
             snoozedVersion: containerInStore?.snoozedVersion,
             snoozedUntil: containerInStore?.snoozedUntil,
-            result: (options?.forceRefresh
+            result: (options?.forceRefresh || discardStoredResult
                 ? undefined
                 : containerInStore?.result) ?? {
                 tag: upstream?.tag ?? tagName,

@@ -1058,8 +1058,9 @@ components:
                             type: object
                             description: |
                                 Present when the container declares an upstream (base) image through the
-                                `wud.image.name` label or the OCI `org.opencontainers.image.base.name`
-                                annotation. Registry lookups target this image instead of the container's
+                                `wud.image.name` label or, when it opts in with `wud.image.upstream.oci=true`,
+                                the OCI `org.opencontainers.image.base.name` annotation.
+                                Registry lookups target this image instead of the container's
                                 own (locally built) image; `result` then describes the upstream update.
                                 Digest watching is disabled and pull-based update triggers refuse such
                                 containers.

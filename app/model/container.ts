@@ -52,7 +52,8 @@ export interface ContainerImage {
     /**
      * Upstream (base) image to look up in the registry instead of the
      * container's own image. Set for locally built images that declare their
-     * base image via the `wud.image.name` label or the OCI
+     * base image via the `wud.image.name` label or, with the
+     * `wud.image.upstream.oci=true` opt-in, the OCI
      * `org.opencontainers.image.base.name` annotation.
      */
     upstream?: ContainerImageUpstream;

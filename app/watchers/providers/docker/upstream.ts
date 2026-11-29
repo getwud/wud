@@ -13,9 +13,22 @@ export const UPSTREAM_IMAGE_LABEL_KEYS = [
 
 /**
  * Standard OCI annotation describing the base image an image was built from.
- * Used as a fallback when no WUD label is set.
+ * Used as a fallback when no WUD label is set, and only when the container
+ * opts in (see UPSTREAM_OCI_OPT_IN_LABEL_KEYS).
  */
 export const OCI_BASE_IMAGE_LABEL = 'org.opencontainers.image.base.name';
+
+/**
+ * Label keys (by precedence) a user sets to `true` to let WUD read the OCI
+ * base image annotation. Many published images carry that annotation, so it
+ * cannot be trusted as a sign that an image is locally built (#1611).
+ */
+export const UPSTREAM_OCI_OPT_IN_LABEL_KEYS = [
+    'wud.image.upstream.oci',
+    'getwud.app/image.upstream.oci',
+    'wud/image.upstream.oci',
+    'wud.getwud.io/image.upstream.oci',
+];
 
 export type UpstreamImageSource = 'label' | 'oci';
 
@@ -46,11 +59,27 @@ function readLabel(
 }
 
 /**
+ * Whether the container opts in to the OCI base image annotation fallback.
+ */
+export function isUpstreamOciOptIn(
+    labels: Record<string, unknown> | undefined,
+): boolean {
+    for (const key of UPSTREAM_OCI_OPT_IN_LABEL_KEYS) {
+        const value = readLabel(labels, key);
+        if (value) {
+            return value.toLowerCase() === 'true';
+        }
+    }
+    return false;
+}
+
+/**
  * Return the upstream image reference declared on a container, if any.
  * The WUD label (container labels only) wins over the OCI base image
- * annotation, which is read from the container labels first and then from
- * the image config labels (Docker copies image labels onto the container,
- * but an annotation may only be present on the image config).
+ * annotation. The annotation is only honoured when the container opts in;
+ * it is then read from the container labels first and from the image config
+ * labels second (Docker copies image labels onto the container, but an
+ * annotation may only be present on the image config).
  */
 export function getUpstreamImageRef(
     labels: Record<string, unknown> | undefined,
@@ -61,6 +90,9 @@ export function getUpstreamImageRef(
         if (value) {
             return { ref: value, source: 'label' };
         }
+    }
+    if (!isUpstreamOciOptIn(labels)) {
+        return undefined;
     }
     const ociValue =
         readLabel(labels, OCI_BASE_IMAGE_LABEL) ??
