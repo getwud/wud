@@ -133,6 +133,10 @@ export function init() {
 
             const updated = await updateUser(id, updateData);
 
+            if (revokeTokens === true) {
+                await deleteTokensByUserId(id);
+            }
+
             const roleDemoted = Boolean(
                 updateData.role &&
                 ROLE_RANK[updateData.role] < ROLE_RANK[existing.role],
@@ -163,10 +167,6 @@ export function init() {
                 } else {
                     await deleteSessionsByUserId(id);
                 }
-            }
-
-            if (revokeTokens === true) {
-                await deleteTokensByUserId(id);
             }
 
             res.json(toSafeUser(updated));

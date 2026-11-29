@@ -386,6 +386,52 @@ describe('User API Router', () => {
             rotateSpy.mockRestore();
         });
 
+        test('PUT /users/:id self-update should fail closed and revoke both tokens and all sessions if rotateSession throws with revokeTokens: true', async () => {
+            const sessionApp = express();
+            sessionApp.use(express.json());
+            sessionApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'admin1',
+                    username: 'admin',
+                    role: 'admin',
+                    provider: 'local',
+                };
+                req.session = {};
+                next();
+            });
+            sessionApp.use('/users', userRouter.init());
+
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockRejectedValue(new Error('rotation failed'));
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'admin1',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+            });
+            (userStore.updateUser as jest.Mock).mockResolvedValue({
+                id: 'admin1',
+                username: 'admin',
+                role: 'admin',
+                provider: 'local',
+            });
+
+            const res = await request(sessionApp).put('/users/admin1').send({
+                password: 'NewAdminPassword!',
+                revokeTokens: true,
+            });
+
+            expect(res.status).toBe(500);
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith(
+                'admin1',
+            );
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'admin1',
+            );
+            rotateSpy.mockRestore();
+        });
+
         test('DELETE /users/:id/tokens should revoke all API tokens for target user', async () => {
             (userStore.getUserById as jest.Mock).mockResolvedValue({
                 id: 'u2',

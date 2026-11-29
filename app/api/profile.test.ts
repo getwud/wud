@@ -388,7 +388,27 @@ describe('Profile API Router', () => {
             expect(userStore.updateUser).not.toHaveBeenCalled();
         });
 
-        test('PUT /profile/password should fail closed and purge all sessions if rotateSession throws', async () => {
+        test('PUT /profile/password should reject non-string currentPassword or newPassword with 400', async () => {
+            const badCurrent = await request(app)
+                .put('/profile/password')
+                .send({ currentPassword: 12345, newPassword: 'new' });
+            expect(badCurrent.status).toBe(400);
+            expect(badCurrent.body.error).toMatch(
+                /Current password and new password are required/,
+            );
+
+            const badNew = await request(app)
+                .put('/profile/password')
+                .send({ currentPassword: 'old', newPassword: { bad: true } });
+            expect(badNew.status).toBe(400);
+            expect(badNew.body.error).toMatch(
+                /Current password and new password are required/,
+            );
+            expect(userStore.verifyPassword).not.toHaveBeenCalled();
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        });
+
+        test('PUT /profile/password should fail closed and revoke both tokens and all sessions if rotateSession throws with revokeTokens: true', async () => {
             const rotateSpy = jest
                 .spyOn(authApi, 'rotateSession')
                 .mockRejectedValue(new Error('rotation failed'));
@@ -404,8 +424,84 @@ describe('Profile API Router', () => {
             const res = await request(app).put('/profile/password').send({
                 currentPassword: 'old',
                 newPassword: 'new',
+                revokeTokens: true,
             });
 
+            expect(res.status).toBe(500);
+            expect(tokenStore.deleteTokensByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+            );
+            rotateSpy.mockRestore();
+        });
+
+        test('PUT /profile/password via write-scoped API Bearer token should purge all sessions', async () => {
+            const tokenApp = express();
+            tokenApp.use(express.json());
+            tokenApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                    token: { scopes: ['write'] },
+                };
+                req.session = {};
+                next();
+            });
+            tokenApp.use('/profile', profileRouter.init());
+
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+                passwordHash: 'oldHash',
+            });
+            (userStore.verifyPassword as jest.Mock).mockResolvedValue(true);
+
+            const res = await request(tokenApp).put('/profile/password').send({
+                currentPassword: 'old',
+                newPassword: 'new',
+            });
+
+            expect(res.status).toBe(200);
+            expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
+                'user1',
+                undefined,
+            );
+        });
+
+        test('POST /profile/sessions/revoke should fail closed and purge all sessions if rotateSession throws', async () => {
+            const sessionApp = express();
+            sessionApp.use(express.json());
+            sessionApp.use((req: any, _res, next) => {
+                req.user = {
+                    id: 'user1',
+                    username: 'alice',
+                    role: 'rw',
+                    provider: 'local',
+                };
+                req.session = {};
+                next();
+            });
+            sessionApp.use('/profile', profileRouter.init());
+
+            const rotateSpy = jest
+                .spyOn(authApi, 'rotateSession')
+                .mockRejectedValue(new Error('rotation failed'));
+            (userStore.getUserById as jest.Mock).mockResolvedValue({
+                id: 'user1',
+                username: 'alice',
+                role: 'rw',
+                provider: 'local',
+            });
+
+            const res = await request(sessionApp).post(
+                '/profile/sessions/revoke',
+            );
             expect(res.status).toBe(500);
             expect(userStore.deleteSessionsByUserId).toHaveBeenCalledWith(
                 'user1',

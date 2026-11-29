@@ -75,7 +75,12 @@ export function init() {
                 const user = (req as any).user;
                 const { currentPassword, newPassword, revokeTokens } = req.body;
 
-                if (!currentPassword || !newPassword) {
+                if (
+                    typeof currentPassword !== 'string' ||
+                    typeof newPassword !== 'string' ||
+                    !currentPassword ||
+                    !newPassword
+                ) {
                     return res.status(400).json({
                         error: 'Current password and new password are required',
                     });
@@ -113,6 +118,10 @@ export function init() {
 
                 await updateUser(user.id, { password: newPassword });
 
+                if (revokeTokens === true) {
+                    await deleteTokensByUserId(user.id);
+                }
+
                 const sessionUser: SessionUser = {
                     id: fullUser.id,
                     username: fullUser.username,
@@ -128,10 +137,6 @@ export function init() {
                     throw err;
                 }
                 await deleteSessionsByUserId(user.id, newSid);
-
-                if (revokeTokens === true) {
-                    await deleteTokensByUserId(user.id);
-                }
 
                 res.json({ message: 'Password updated successfully' });
             } catch (e: any) {
