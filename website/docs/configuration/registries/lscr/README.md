@@ -39,6 +39,15 @@ Public packages work out of the box with zero configuration. Configure this modu
     supported="Valid GitHub Personal Access Token (`ghp_...` or classic)">
     GitHub Personal Access Token (PAT)
   </ConfigOption>
+
+  <ConfigOption
+    name="WUD_REGISTRY_LSCR_{registry_name}_SEMVERCURSOR"
+    required={false}
+    type="boolean"
+    defaultValue="true"
+    supported="true | false">
+    Enable cursor pagination starting from the container's current tag when checking semver updates on LSCR. Drastically reduces API requests and avoids HTTP 429 rate limits for large repositories. Supported in both authenticated and anonymous modes.
+  </ConfigOption>
 </ConfigList>
 
 ---
@@ -71,6 +80,18 @@ docker run \
 
 </TabItem>
 </Tabs>
+
+### Configure Semver Cursor for Anonymous LSCR Requests
+
+An anonymous registry configuration can configure `semvercursor` without credentials (for example, to fall back to a full tag scan):
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    environment:
+      - WUD_REGISTRY_LSCR_PUBLIC_SEMVERCURSOR=false
+```
 
 ---
 

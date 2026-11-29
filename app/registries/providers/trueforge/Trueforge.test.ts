@@ -1,3 +1,4 @@
+import { ComponentConfiguration } from '../../../registry/Component';
 import Trueforge from './Trueforge';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
@@ -12,7 +13,29 @@ trueforge.configuration = validConfig;
 test('validatedConfiguration should throw error when configuration is missing', async () => {
     expect(() => {
         trueforge.validateConfiguration({});
-    }).toThrow('"username" is required');
+    }).toThrow('"value" does not match any of the allowed types');
+});
+
+test('should validate semvercursor configuration', () => {
+    expect(trueforge.validateConfiguration(validConfig).semvercursor).toBe(
+        true,
+    );
+    expect(
+        trueforge.validateConfiguration({
+            ...validConfig,
+            semvercursor: false,
+        }).semvercursor,
+    ).toBe(false);
+    expect(
+        trueforge.validateConfiguration({
+            semvercursor: false,
+        }).semvercursor,
+    ).toBe(false);
+    expect(
+        trueforge.validateConfiguration(
+            '' as unknown as ComponentConfiguration,
+        ),
+    ).toEqual({ concurrency: 2 });
 });
 
 testRegistryProvider(Trueforge, validConfig, {
