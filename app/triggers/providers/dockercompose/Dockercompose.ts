@@ -776,49 +776,76 @@ class Dockercompose extends Docker {
      * includes others, and it's the included file whose image tag must change.
      * @param composeFile the compose file found for the container
      * @param container the container
-     * @param visited files already checked, to stop include cycles
+     * @param visited normalized file paths already checked, to stop include cycles
+     * @param parseCache optional per-batch cache of parsed compose objects
      * @returns {Promise<string|null>} the file defining the service, or null
      */
     async resolveComposeFileWithIncludes(
         composeFile: string,
-        container,
+        container: Container,
         visited: Set<string> = new Set(),
+        parseCache: Map<string, Record<string, unknown> | null> = new Map(),
     ): Promise<string | null> {
-        if (visited.has(composeFile)) {
+        const normalizedFile = path.resolve(composeFile);
+        if (visited.has(normalizedFile)) {
             return null;
         }
-        visited.add(composeFile);
+        visited.add(normalizedFile);
 
-        let compose;
-        try {
-            compose = await this.getComposeFileAsObject(composeFile);
-        } catch {
+        let compose: Record<string, unknown> | null;
+        if (parseCache.has(normalizedFile)) {
+            compose = parseCache.get(normalizedFile) ?? null;
+        } else {
+            try {
+                const parsed: unknown =
+                    await this.getComposeFileAsObject(composeFile);
+                compose =
+                    parsed && typeof parsed === 'object'
+                        ? (parsed as Record<string, unknown>)
+                        : null;
+            } catch {
+                compose = null;
+            }
+            parseCache.set(normalizedFile, compose);
+        }
+        if (!compose) {
             return null;
         }
         if (doesContainerBelongToCompose(compose, container)) {
             return composeFile;
         }
-        if (!Array.isArray(compose?.include)) {
+        const rawIncludes = compose.include;
+        if (!Array.isArray(rawIncludes)) {
             return null;
         }
 
         // An entry is a path, or an object whose `path` is a path or a list of them.
-        const includePaths = compose.include.flatMap((entry) => {
-            if (typeof entry === 'string') return [entry];
-            if (typeof entry?.path === 'string') return [entry.path];
-            if (Array.isArray(entry?.path)) return entry.path;
-            return [];
-        });
+        const includePaths: unknown[] = rawIncludes.flatMap(
+            (entry: unknown) => {
+                if (typeof entry === 'string') return [entry];
+                if (entry && typeof entry === 'object' && 'path' in entry) {
+                    const entryPath = (entry as { path?: unknown }).path;
+                    if (typeof entryPath === 'string') return [entryPath];
+                    if (Array.isArray(entryPath)) return entryPath;
+                }
+                return [];
+            },
+        );
         for (const includePath of includePaths) {
-            // Remote includes (oci://, git URLs) can't be rewritten in place.
+            // Skip non-strings, empty/whitespace paths (which resolve to a directory),
+            // and remote includes (oci://, git URLs) that can't be rewritten in place.
             if (
                 typeof includePath !== 'string' ||
+                !includePath.trim() ||
                 includePath.includes('://')
             ) {
                 continue;
             }
             // Relative paths are relative to the including file, which is already mapped.
-            const includedFile = path.isAbsolute(includePath)
+            const isAbsoluteInclude =
+                path.isAbsolute(includePath) ||
+                path.win32.isAbsolute(includePath);
+            const includedFile = isAbsoluteInclude
                 ? this.mapPath(includePath)
                 : path.resolve(path.dirname(composeFile), includePath);
             try {
@@ -830,6 +857,7 @@ class Dockercompose extends Docker {
                 includedFile,
                 container,
                 visited,
+                parseCache,
             );
             if (found) {
                 return found;
@@ -879,6 +907,10 @@ class Dockercompose extends Docker {
 
         // Group containers by their compose file
         const containersByComposeFile = new Map();
+        const composeParseCache = new Map<
+            string,
+            Record<string, unknown> | null
+        >();
 
         for (const container of containersToUpdate) {
             // Filter on containers running on local host
@@ -921,6 +953,8 @@ class Dockercompose extends Docker {
             const serviceFile = await this.resolveComposeFileWithIncludes(
                 composeFile,
                 container,
+                new Set(),
+                composeParseCache,
             );
             if (serviceFile && serviceFile !== composeFile) {
                 this.log.debug(
