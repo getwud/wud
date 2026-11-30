@@ -810,7 +810,13 @@ class Oidc extends Authentication {
             );
         }
 
-        return this.resolveUser(validUsername, issuer, subject, userInfo, claim);
+        return this.resolveUser(
+            validUsername,
+            issuer,
+            subject,
+            userInfo,
+            claim,
+        );
     }
 
     /**
