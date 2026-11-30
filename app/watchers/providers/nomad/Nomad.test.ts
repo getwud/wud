@@ -6,11 +6,13 @@ import {
     isTaskToWatch,
     buildContainerId,
     extractDigestFromImage,
+    isTaskImageChanged,
 } from './Nomad';
 import { getMetaValue } from './annotation';
 import * as event from '../../../event';
 import * as storeContainer from '../../../store/container';
 import * as registry from '../../../registry';
+import { UnsupportedArtifactError } from '../../../registries/Registry';
 
 jest.mock('axios');
 jest.mock('node-cron', () => ({
@@ -60,6 +62,83 @@ describe('Nomad Watcher - Pure Helpers', () => {
         );
         expect(extractDigestFromImage('nginx:1.27')).toBeUndefined();
         expect(extractDigestFromImage('')).toBeUndefined();
+    });
+
+    describe('isTaskImageChanged', () => {
+        test('should return true when image id differs', () => {
+            const container = {
+                image: {
+                    id: 'nginx:1.20',
+                    tag: { value: '1.20', semver: true },
+                },
+            };
+            expect(isTaskImageChanged(container as any, 'nginx:1.21')).toBe(
+                true,
+            );
+        });
+
+        test('should return true when tag differs', () => {
+            const container = {
+                image: {
+                    id: 'nginx:latest',
+                    tag: { value: 'latest', semver: false },
+                },
+            };
+            expect(
+                isTaskImageChanged(container as any, 'nginx:1.20', '1.20'),
+            ).toBe(true);
+        });
+
+        test('should return true when pinned digest differs', () => {
+            const container = {
+                image: {
+                    id: 'nginx:latest@sha256:old',
+                    tag: { value: 'latest', semver: false },
+                    digest: { repo: 'sha256:old', value: 'sha256:old' },
+                },
+            };
+            expect(
+                isTaskImageChanged(container as any, 'nginx:latest@sha256:new'),
+            ).toBe(true);
+        });
+
+        test('should return false when image spec is identical', () => {
+            const container = {
+                image: {
+                    id: 'nginx:1.20',
+                    tag: { value: '1.20', semver: true },
+                },
+            };
+            expect(isTaskImageChanged(container as any, 'nginx:1.20')).toBe(
+                false,
+            );
+        });
+
+        test('should return false when pinned digest is identical', () => {
+            const container = {
+                image: {
+                    id: 'nginx:latest@sha256:abc',
+                    tag: { value: 'latest', semver: false },
+                    digest: { repo: 'sha256:abc', value: 'sha256:abc' },
+                },
+            };
+            expect(
+                isTaskImageChanged(container as any, 'nginx:latest@sha256:abc'),
+            ).toBe(false);
+        });
+
+        test('should handle image without explicit tag (defaults to latest)', () => {
+            const container = {
+                image: {
+                    id: 'nginx',
+                    tag: { value: 'latest', semver: false },
+                },
+            };
+            expect(isTaskImageChanged(container as any, 'nginx')).toBe(false);
+            expect(isTaskImageChanged(container as any, 'nginx:1.20')).toBe(
+                true,
+            );
+        });
     });
 });
 
@@ -550,11 +629,291 @@ describe('Nomad Watcher - Version Lookup & Watch Cycle', () => {
         expect(result.digest).toBe('sha256:remote-digest-123');
     });
 
+    test('findNewVersion should watch digest for stored non-semver container with digest.watch=false when registry shouldWatchDigest is true (fixes #1337)', async () => {
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['latest']),
+            getImageManifestDigest: jest.fn().mockResolvedValue({
+                digest: 'sha256:remote-digest-456',
+                created: '2023-01-01',
+                version: 2,
+            }),
+            shouldWatchDigest: jest.fn().mockReturnValue(true),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+
+        const container: any = {
+            id: 'nomad_default_job1_group1_firefly',
+            labels: {},
+            image: {
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'fireflyiii/core',
+                tag: { value: 'latest', semver: false },
+                digest: { watch: false, repo: 'sha256:local-digest-123' },
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(mockRegistry.shouldWatchDigest).toHaveBeenCalled();
+        expect(mockRegistry.getImageManifestDigest).toHaveBeenCalled();
+        expect(result.digest).toBe('sha256:remote-digest-456');
+        expect(container.image.digest.watch).toBe(true);
+    });
+
+    test('findNewVersion should respect meta watch.digest=false over registry shouldWatchDigest=true (fixes #1337)', async () => {
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['latest']),
+            getImageManifestDigest: jest.fn(),
+            shouldWatchDigest: jest.fn().mockReturnValue(true),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+
+        const container: any = {
+            id: 'nomad_default_job1_group1_firefly',
+            labels: { 'wud.watch.digest': 'false' },
+            image: {
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'fireflyiii/core',
+                tag: { value: 'latest', semver: false },
+                digest: { watch: true, repo: 'sha256:local-digest-123' },
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(mockRegistry.getImageManifestDigest).not.toHaveBeenCalled();
+        expect(result.digest).toBeUndefined();
+        expect(container.image.digest.watch).toBe(false);
+    });
+
+    test('findNewVersion should populate result.digest when resolving a SemVer candidate tag even when digest watching is disabled (fixes #1542)', async () => {
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['1.25.0', '1.26.0']),
+            getImageManifestDigest: jest.fn().mockResolvedValue({
+                digest: 'sha256:remote-digest-126',
+                version: 2,
+            }),
+            shouldWatchDigest: jest.fn().mockReturnValue(false),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+
+        const container: any = {
+            id: 'c1',
+            labels: {},
+            image: {
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'library/nginx',
+                tag: { value: '1.25.0', semver: true },
+                digest: { watch: false, repo: 'sha256:local-repo-digest' },
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(result.tag).toBe('1.26.0');
+        expect(result.digest).toBe('sha256:remote-digest-126');
+        expect(container.image.digest.watch).toBe(false);
+    });
+
+    test('findNewVersion should skip Helm chart candidate tags and select next container candidate tag', async () => {
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['2.0.0', '1.9.0', '1.0.0']),
+            getImageManifestDigest: jest
+                .fn()
+                .mockImplementation(async (img) => {
+                    if (img.tag.value === '2.0.0') {
+                        throw new UnsupportedArtifactError(
+                            'Helm chart detected',
+                        );
+                    }
+                    return { digest: 'sha256:validContainer190', version: 2 };
+                }),
+            shouldWatchDigest: jest.fn().mockReturnValue(false),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+
+        const container: any = {
+            id: 'c1',
+            labels: {},
+            image: {
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'test/image',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(mockRegistry.getImageManifestDigest).toHaveBeenCalledTimes(2);
+        expect(result.tag).toBe('1.9.0');
+    });
+
+    test('findNewVersion should keep current tag when all candidate tags are Helm charts', async () => {
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['2.0.0', '1.0.0']),
+            getImageManifestDigest: jest
+                .fn()
+                .mockRejectedValue(
+                    new UnsupportedArtifactError('Helm chart detected'),
+                ),
+            shouldWatchDigest: jest.fn().mockReturnValue(false),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+
+        const container: any = {
+            id: 'c1',
+            labels: {},
+            image: {
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'test/image',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(mockRegistry.getImageManifestDigest).toHaveBeenCalledTimes(1);
+        expect(result.tag).toBe('1.0.0');
+    });
+
+    test('findNewVersion should populate result.created and respect cooldown delay when candidate tag is found and watch_digest is false (#1543)', async () => {
+        const candidateCreated = new Date(
+            Date.now() - 30 * 60 * 1000,
+        ).toISOString();
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['1.0.0', '1.1.0']),
+            getImageManifestDigest: jest.fn().mockResolvedValue({
+                digest: 'sha256:remote-digest-110',
+                configDigest: 'sha256:config-110',
+                version: 2,
+            }),
+            getImageConfig: jest.fn().mockResolvedValue({
+                created: candidateCreated,
+                version: '1.1.0',
+            }),
+            shouldWatchDigest: jest.fn().mockReturnValue(false),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+
+        const container: any = {
+            id: 'c1',
+            name: 'test-nomad',
+            watcher: 'nomad',
+            delay: '2h',
+            labels: {},
+            image: {
+                id: 'sha256:abc',
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'test/image',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(result.tag).toBe('1.1.0');
+        expect(result.digest).toBe('sha256:remote-digest-110');
+        expect(result.created).toBe(candidateCreated);
+        expect(result.version).toBe('1.1.0');
+        expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(1);
+
+        const { validate: actualValidate } = jest.requireActual(
+            '../../../model/container',
+        );
+        const validated = actualValidate({
+            ...container,
+            result,
+        });
+        expect(validated.isCoolingDown).toBe(true);
+        expect(validated.coolingDownUntil).toBe(
+            new Date(candidateCreated).getTime() + 2 * 60 * 60 * 1000,
+        );
+        expect(validated.updateAvailable).toBe(false);
+    });
+
+    test('findNewVersion should reuse cached result.created for candidate tag when watch_digest is false (#1543)', async () => {
+        const candidateCreated = '2026-11-08T09:00:00.000Z';
+        const mockRegistry = {
+            getId: () => 'hub',
+            getTags: jest.fn().mockResolvedValue(['1.0.0', '1.1.0']),
+            getImageManifestDigest: jest.fn().mockResolvedValue({
+                digest: 'sha256:remote-digest-110',
+                configDigest: 'sha256:config-110',
+                version: 2,
+            }),
+            getImageConfig: jest.fn(),
+            shouldWatchDigest: jest.fn().mockReturnValue(false),
+        };
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: { hub: mockRegistry },
+        });
+        (storeContainer.getContainer as jest.Mock).mockReturnValueOnce({
+            id: 'c1',
+            result: {
+                tag: '1.1.0',
+                created: candidateCreated,
+                version: '1.1.0',
+            },
+        });
+
+        const container: any = {
+            id: 'c1',
+            name: 'test-nomad',
+            watcher: 'nomad',
+            delay: '2h',
+            labels: {},
+            image: {
+                id: 'sha256:abc',
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                name: 'test/image',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+        };
+
+        const result = await watcher.findNewVersion(container, watcher.log);
+        expect(mockRegistry.getImageConfig).not.toHaveBeenCalled();
+        expect(result.tag).toBe('1.1.0');
+        expect(result.created).toBe(candidateCreated);
+        expect(result.version).toBe('1.1.0');
+    });
+
     test('mapTaskToWudContainer should update container watcher in store when watcher name changed', async () => {
         const existing = {
             id: 'nomad_default_job1_group1_task1',
             name: 'task1',
             watcher: 'old-nomad',
+            image: {
+                id: 'nginx:1.0.0',
+                tag: { value: '1.0.0', semver: true },
+                registry: { name: 'hub' },
+            },
             result: { tag: '2.0.0' },
             error: undefined,
         } as any;
@@ -686,8 +1045,719 @@ describe('Nomad getMetaValue helper', () => {
         );
     });
 
+    test('resolves rich link metadata and per-task overrides', () => {
+        const meta = {
+            'getwud.app/link.changelog':
+                'https://github.com/my-org/app/releases',
+            'wud.link.upstream': 'https://github.com/my-org/app',
+            'wud/link.doc': 'https://docs.my-app.org',
+            'wud.link.changelog.frontend':
+                'https://github.com/my-org/app/releases/frontend',
+        };
+        expect(getMetaValue(meta, 'link.changelog')).toBe(
+            'https://github.com/my-org/app/releases',
+        );
+        expect(
+            getMetaValue(meta, 'link.changelog', undefined, 'frontend'),
+        ).toBe('https://github.com/my-org/app/releases/frontend');
+        expect(getMetaValue(meta, 'link.upstream')).toBe(
+            'https://github.com/my-org/app',
+        );
+        expect(getMetaValue(meta, 'link.doc')).toBe('https://docs.my-app.org');
+    });
+
     test('returns undefined when meta is undefined or key not present', () => {
         expect(getMetaValue(undefined, 'watch')).toBeUndefined();
         expect(getMetaValue({}, 'watch')).toBeUndefined();
+    });
+});
+
+describe('Nomad Watcher - Task Image Change Detection (fixes #1341)', () => {
+    let watcher: Nomad;
+    let mockClient: any;
+
+    beforeEach(() => {
+        watcher = new Nomad();
+        watcher.log = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            debug: jest.fn(),
+            error: jest.fn(),
+            child: jest.fn().mockReturnThis(),
+        } as any;
+        watcher.name = 'nomad_test';
+        watcher.configuration = watcher.validateConfiguration({}) as any;
+
+        mockClient = {
+            get: jest.fn(),
+        };
+        watcher.apiClient = mockClient;
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: {
+                hub: {
+                    getId: () => 'hub',
+                    match: () => true,
+                    normalizeImage: (img: any) => img,
+                    shouldWatchDigest: () => false,
+                },
+            },
+        });
+        (storeContainer.getContainers as jest.Mock).mockReturnValue([]);
+    });
+
+    test('should re-evaluate container when task image changes to a new tag', async () => {
+        mockClient.get.mockImplementation((url: string) => {
+            if (url === '/v1/nodes') return Promise.resolve({ data: [] });
+            if (url.startsWith('/v1/jobs')) {
+                return Promise.resolve({
+                    data: [
+                        {
+                            ID: 'web',
+                            Name: 'web',
+                            Namespace: 'default',
+                            Status: 'running',
+                            Stop: false,
+                        },
+                    ],
+                });
+            }
+            if (url.startsWith('/v1/job/web')) {
+                return Promise.resolve({
+                    data: {
+                        ID: 'web',
+                        Name: 'web',
+                        Namespace: 'default',
+                        TaskGroups: [
+                            {
+                                Name: 'group1',
+                                Tasks: [
+                                    {
+                                        Name: 'app',
+                                        Driver: 'docker',
+                                        Config: { image: 'nginx:1.27.1' },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+            }
+            return Promise.reject(new Error('Unknown URL'));
+        });
+
+        const existing = {
+            id: 'default_web_group1_app',
+            name: 'default_web_group1_app',
+            watcher: 'nomad_test',
+            image: {
+                id: 'nginx:1.27.0',
+                name: 'nginx',
+                tag: { value: '1.27.0', semver: true },
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+            },
+            result: { tag: '1.27.0' },
+            error: undefined,
+        };
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(existing);
+
+        const containers = await watcher.getContainers();
+        expect(containers).toHaveLength(1);
+        expect(containers[0].image.tag.value).toBe('1.27.1');
+        expect(containers[0].image.id).toBe('nginx:1.27.1');
+        expect(watcher.log.info).toHaveBeenCalledWith(
+            'Container default_web_group1_app image changed, re-evaluating container',
+        );
+    });
+
+    test('should re-evaluate container when task image digest changes', async () => {
+        mockClient.get.mockImplementation((url: string) => {
+            if (url === '/v1/nodes') return Promise.resolve({ data: [] });
+            if (url.startsWith('/v1/jobs')) {
+                return Promise.resolve({
+                    data: [
+                        {
+                            ID: 'web',
+                            Name: 'web',
+                            Namespace: 'default',
+                            Status: 'running',
+                            Stop: false,
+                        },
+                    ],
+                });
+            }
+            if (url.startsWith('/v1/job/web')) {
+                return Promise.resolve({
+                    data: {
+                        ID: 'web',
+                        Name: 'web',
+                        Namespace: 'default',
+                        TaskGroups: [
+                            {
+                                Name: 'group1',
+                                Tasks: [
+                                    {
+                                        Name: 'app',
+                                        Driver: 'docker',
+                                        Config: {
+                                            image: 'nginx:latest@sha256:repulled',
+                                        },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+            }
+            return Promise.reject(new Error('Unknown URL'));
+        });
+
+        const existing = {
+            id: 'default_web_group1_app',
+            name: 'default_web_group1_app',
+            watcher: 'nomad_test',
+            image: {
+                id: 'nginx:latest@sha256:old',
+                name: 'nginx',
+                tag: { value: 'latest', semver: false },
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                digest: { repo: 'sha256:old', value: 'sha256:old' },
+            },
+            result: { tag: 'latest' },
+            error: undefined,
+        };
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(existing);
+
+        const containers = await watcher.getContainers();
+        expect(containers).toHaveLength(1);
+        expect(containers[0].image.id).toBe('nginx:latest@sha256:repulled');
+        expect(containers[0].image.digest.repo).toBe('sha256:repulled');
+    });
+
+    test('should re-evaluate container when tag changes but digest is unchanged', async () => {
+        mockClient.get.mockImplementation((url: string) => {
+            if (url === '/v1/nodes') return Promise.resolve({ data: [] });
+            if (url.startsWith('/v1/jobs')) {
+                return Promise.resolve({
+                    data: [
+                        {
+                            ID: 'db',
+                            Name: 'db',
+                            Namespace: 'default',
+                            Status: 'running',
+                            Stop: false,
+                        },
+                    ],
+                });
+            }
+            if (url.startsWith('/v1/job/db')) {
+                return Promise.resolve({
+                    data: {
+                        ID: 'db',
+                        Name: 'db',
+                        Namespace: 'default',
+                        TaskGroups: [
+                            {
+                                Name: 'group1',
+                                Tasks: [
+                                    {
+                                        Name: 'db',
+                                        Driver: 'docker',
+                                        Config: {
+                                            image: 'postgres:16.4@sha256:same',
+                                        },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+            }
+            return Promise.reject(new Error('Unknown URL'));
+        });
+
+        const existing = {
+            id: 'default_db_group1_db',
+            name: 'default_db_group1_db',
+            watcher: 'nomad_test',
+            image: {
+                id: 'postgres:16@sha256:same',
+                name: 'postgres',
+                tag: { value: '16', semver: false },
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                digest: { repo: 'sha256:same', value: 'sha256:same' },
+            },
+            result: { tag: '16' },
+            error: undefined,
+        };
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(existing);
+
+        const containers = await watcher.getContainers();
+        expect(containers).toHaveLength(1);
+        expect(containers[0].image.tag.value).toBe('16.4');
+        expect(containers[0].image.id).toBe('postgres:16.4@sha256:same');
+    });
+
+    test('should preserve snooze state and result when task image changes', async () => {
+        mockClient.get.mockImplementation((url: string) => {
+            if (url === '/v1/nodes') return Promise.resolve({ data: [] });
+            if (url.startsWith('/v1/jobs')) {
+                return Promise.resolve({
+                    data: [
+                        {
+                            ID: 'web',
+                            Name: 'web',
+                            Namespace: 'default',
+                            Status: 'running',
+                            Stop: false,
+                        },
+                    ],
+                });
+            }
+            if (url.startsWith('/v1/job/web')) {
+                return Promise.resolve({
+                    data: {
+                        ID: 'web',
+                        Name: 'web',
+                        Namespace: 'default',
+                        TaskGroups: [
+                            {
+                                Name: 'group1',
+                                Tasks: [
+                                    {
+                                        Name: 'app',
+                                        Driver: 'docker',
+                                        Config: { image: 'nginx:1.27.1' },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+            }
+            return Promise.reject(new Error('Unknown URL'));
+        });
+
+        const snoozedUntil = Date.UTC(2099, 0, 1);
+        const existing = {
+            id: 'default_web_group1_app',
+            name: 'default_web_group1_app',
+            watcher: 'nomad_test',
+            image: {
+                id: 'nginx:1.27.0',
+                name: 'nginx',
+                tag: { value: '1.27.0', semver: true },
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+            },
+            snoozedVersion: '1.28.0',
+            snoozedUntil,
+            result: { tag: '1.28.0' },
+            error: undefined,
+        };
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(existing);
+
+        const containers = await watcher.getContainers();
+        expect(containers).toHaveLength(1);
+        expect(containers[0].image.tag.value).toBe('1.27.1');
+        expect(containers[0].snoozedVersion).toBe('1.28.0');
+        expect(containers[0].snoozedUntil).toBe(snoozedUntil);
+        expect(containers[0].result).toEqual({ tag: '1.28.0' });
+    });
+
+    test('should reuse store entry when task image is unchanged', async () => {
+        mockClient.get.mockImplementation((url: string) => {
+            if (url === '/v1/nodes') return Promise.resolve({ data: [] });
+            if (url.startsWith('/v1/jobs')) {
+                return Promise.resolve({
+                    data: [
+                        {
+                            ID: 'web',
+                            Name: 'web',
+                            Namespace: 'default',
+                            Status: 'running',
+                            Stop: false,
+                        },
+                    ],
+                });
+            }
+            if (url.startsWith('/v1/job/web')) {
+                return Promise.resolve({
+                    data: {
+                        ID: 'web',
+                        Name: 'web',
+                        Namespace: 'default',
+                        TaskGroups: [
+                            {
+                                Name: 'group1',
+                                Tasks: [
+                                    {
+                                        Name: 'app',
+                                        Driver: 'docker',
+                                        Config: { image: 'nginx:1.27.0' },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+            }
+            return Promise.reject(new Error('Unknown URL'));
+        });
+
+        const existing = {
+            id: 'default_web_group1_app',
+            name: 'default_web_group1_app',
+            watcher: 'nomad_test',
+            image: {
+                id: 'nginx:1.27.0',
+                name: 'nginx',
+                tag: { value: '1.27.0', semver: true },
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+            },
+            result: { tag: '1.27.0' },
+            error: undefined,
+        };
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(existing);
+
+        const containers = await watcher.getContainers();
+        expect(containers).toHaveLength(1);
+        expect(containers[0]).toBe(existing);
+    });
+
+    test('watch cycle updates container and store when task image changes', async () => {
+        let currentImage = 'nginx:1.27.0@sha256:old';
+        mockClient.get.mockImplementation((url: string) => {
+            if (url === '/v1/nodes') return Promise.resolve({ data: [] });
+            if (url.startsWith('/v1/jobs')) {
+                return Promise.resolve({
+                    data: [
+                        {
+                            ID: 'web',
+                            Name: 'web',
+                            Namespace: 'default',
+                            Status: 'running',
+                            Stop: false,
+                        },
+                    ],
+                });
+            }
+            if (url.startsWith('/v1/job/web')) {
+                return Promise.resolve({
+                    data: {
+                        ID: 'web',
+                        Name: 'web',
+                        Namespace: 'default',
+                        TaskGroups: [
+                            {
+                                Name: 'group1',
+                                Tasks: [
+                                    {
+                                        Name: 'app',
+                                        Driver: 'docker',
+                                        Config: { image: currentImage },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+            }
+            return Promise.reject(new Error('Unknown URL'));
+        });
+
+        const mockStore = new Map<string, any>();
+        (storeContainer.getContainer as jest.Mock).mockImplementation(
+            (id: string) => {
+                const c = mockStore.get(id);
+                return c ? { ...c, resultChanged: () => false } : undefined;
+            },
+        );
+        (storeContainer.insertContainer as jest.Mock).mockImplementation(
+            (c: any) => {
+                mockStore.set(c.id, JSON.parse(JSON.stringify(c)));
+                return c;
+            },
+        );
+        (storeContainer.updateContainer as jest.Mock).mockImplementation(
+            (c: any) => {
+                mockStore.set(c.id, JSON.parse(JSON.stringify(c)));
+                return c;
+            },
+        );
+
+        (registry.getState as jest.Mock).mockReturnValue({
+            registry: {
+                hub: {
+                    getId: () => 'hub',
+                    match: () => true,
+                    normalizeImage: (img: any) => img,
+                    shouldWatchDigest: () => false,
+                    getTags: jest.fn().mockResolvedValue(['1.27.0', '1.27.1']),
+                },
+            },
+        });
+
+        // First watch cycle: discovers 1.27.0
+        let reports = await watcher.watch();
+        expect(reports).toHaveLength(1);
+        expect(reports[0].container.image.tag.value).toBe('1.27.0');
+
+        // Task updated to 1.27.1
+        currentImage = 'nginx:1.27.1@sha256:new';
+        reports = await watcher.watch();
+        expect(reports).toHaveLength(1);
+        expect(reports[0].container.image.tag.value).toBe('1.27.1');
+        expect(reports[0].container.image.id).toBe('nginx:1.27.1@sha256:new');
+    });
+
+    describe('getTagCandidates with dynamic tag filters', () => {
+        let watcher: Nomad;
+
+        beforeEach(() => {
+            watcher = new Nomad();
+        });
+
+        test('should interpolate dynamic variables in includeTags and excludeTags', () => {
+            const container = {
+                image: {
+                    tag: { value: '1.2.3-alpine3.20', semver: true },
+                },
+                includeTags: '^${major}\\.${minor}\\.\\d+-${flavor}$',
+                excludeTags: '.*-rc.*',
+            };
+            const tags = [
+                '1.2.0-alpine3.20',
+                '1.2.4-alpine3.20',
+                '1.2.4-alpine3.20-rc1',
+                '1.3.0-alpine3.20',
+                '1.2.4-bookworm',
+            ];
+            const logMock = { warn: jest.fn() };
+            const candidates = watcher['getTagCandidates'](
+                container as any,
+                tags,
+                logMock,
+            );
+            expect(candidates).toEqual(['1.2.4-alpine3.20']);
+        });
+
+        test('should reject tags when semver variable referenced on non-semver container', () => {
+            const container = {
+                image: {
+                    tag: { value: 'latest', semver: false },
+                },
+                includeTags: '^${major}\\.',
+            };
+            const tags = ['1.0.0', 'latest', '2.0.0'];
+            const logMock = { warn: jest.fn() };
+            const candidates = watcher['getTagCandidates'](
+                container as any,
+                tags,
+                logMock,
+            );
+            expect(candidates).toEqual([]);
+        });
+
+        test('should allow candidate tags with different number of version parts when includeTags is defined (fixes #1465)', () => {
+            const containerWithInclude = {
+                image: {
+                    tag: { value: '10.11.11-ls123', semver: true },
+                },
+                includeTags: '^(10\\.\\d+\\.\\d+|12\\.\\d+)-ls\\d+$',
+            };
+            const tags = [
+                '10.11.10-ls123',
+                '10.11.12-ls123',
+                '12.0-ls123',
+                '13.0.0-ls123',
+            ];
+            const logMock = { warn: jest.fn() };
+            const candidates = watcher['getTagCandidates'](
+                containerWithInclude as any,
+                tags,
+                logMock,
+            );
+            expect(candidates).toEqual(['12.0-ls123', '10.11.12-ls123']);
+
+            const containerWithoutInclude = {
+                image: {
+                    tag: { value: '10.11.11-ls123', semver: true },
+                },
+            };
+            const candidatesWithoutInclude = watcher['getTagCandidates'](
+                containerWithoutInclude as any,
+                ['10.11.12-ls123', '12.0-ls123'],
+                logMock,
+            );
+            expect(candidatesWithoutInclude).toEqual(['10.11.12-ls123']);
+        });
+    });
+
+    test('initApiClient should configure apiClient and attach setupAxiosProxy', () => {
+        const dummyClient = {
+            interceptors: {
+                request: {
+                    use: jest.fn(),
+                },
+            },
+            defaults: {
+                baseURL: 'http://nomad.example.com:4646',
+                headers: { 'X-Nomad-Token': 'test-token' },
+            },
+        };
+        mockedAxios.create.mockReturnValue(
+            dummyClient as unknown as ReturnType<typeof axios.create>,
+        );
+
+        const testWatcher = new Nomad();
+        testWatcher.name = 'nomad_proxy_test';
+        testWatcher.type = 'nomad';
+        testWatcher.configuration = testWatcher.validateConfiguration({
+            url: 'http://nomad.example.com:4646',
+            token: 'test-token',
+        }) as unknown as typeof testWatcher.configuration;
+        testWatcher.initApiClient();
+
+        expect(mockedAxios.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                baseURL: 'http://nomad.example.com:4646',
+                headers: { 'X-Nomad-Token': 'test-token' },
+                timeout: 10000,
+            }),
+        );
+        expect(dummyClient.interceptors.request.use).toHaveBeenCalled();
+    });
+
+    describe('mapContainerToContainerReport (#1445)', () => {
+        test('should evaluate changed to true when container in DB was in cooldown and watcher runs after cooldown expired', () => {
+            const actualContainer = jest.requireActual(
+                '../../../model/container',
+            );
+            const now = Date.now();
+            const resultCreated = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            const lastChecked = new Date(
+                now - 2.5 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const containerInDb = actualContainer.validate({
+                id: 'nomad-cool-id',
+                name: 'test',
+                watcher: 'nomad',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: lastChecked,
+            });
+
+            const containerWithResult = actualContainer.validate({
+                id: 'nomad-cool-id',
+                name: 'test',
+                watcher: 'nomad',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                containerInDb,
+            );
+            (storeContainer.updateContainer as jest.Mock).mockImplementation(
+                (c) => c,
+            );
+
+            const report =
+                watcher.mapContainerToContainerReport(containerWithResult);
+            expect(report.changed).toBe(true);
+        });
+
+        test('should evaluate changed to false on subsequent run after cooldown expired', () => {
+            const actualContainer = jest.requireActual(
+                '../../../model/container',
+            );
+            const now = Date.now();
+            const resultCreated = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            const lastChecked = new Date(
+                now - 0.5 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const containerInDb = actualContainer.validate({
+                id: 'nomad-cool-id',
+                name: 'test',
+                watcher: 'nomad',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: lastChecked,
+                persistedUpdateAvailable: true,
+            });
+
+            const containerWithResult = actualContainer.validate({
+                id: 'nomad-cool-id',
+                name: 'test',
+                watcher: 'nomad',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                containerInDb,
+            );
+            (storeContainer.updateContainer as jest.Mock).mockImplementation(
+                (c) => c,
+            );
+
+            const report =
+                watcher.mapContainerToContainerReport(containerWithResult);
+            expect(report.changed).toBe(false);
+        });
     });
 });

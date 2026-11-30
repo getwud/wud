@@ -1,0 +1,69 @@
+---
+id: run-trigger-for-containers
+title: "Run a trigger once for a batch of containers"
+description: "Runs the trigger a single time with all the given containers that have a pending, non-snoozed update. Batch-capable triggers such as dockercompose rewrite and recreate each compose stack only once. Triggers without batch support (`supportsBatch` is false, e.g. mqtt) are rejected with 400."
+sidebar_label: "Run a trigger once for a batch of containers"
+hide_title: true
+hide_table_of_contents: true
+api: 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
+sidebar_class_name: "post api-method"
+info_path: docs/api/reference/wud-rest-api
+custom_edit_url: null
+---
+
+import MethodEndpoint from "@theme/ApiExplorer/MethodEndpoint";
+import ParamsDetails from "@theme/ParamsDetails";
+import RequestSchema from "@theme/RequestSchema";
+import StatusCodes from "@theme/StatusCodes";
+import OperationTabs from "@theme/OperationTabs";
+import TabItem from "@theme/TabItem";
+import Heading from "@theme/Heading";
+import Translate from "@docusaurus/Translate";
+
+<Heading
+  as={"h1"}
+  className={"openapi__heading"}
+  children={"Run a trigger once for a batch of containers"}
+>
+</Heading>
+
+<MethodEndpoint
+  method={"post"}
+  path={"/api/containers/triggers/{triggerType}/{triggerName}"}
+  context={"endpoint"}
+>
+  
+</MethodEndpoint>
+
+
+
+Runs the trigger a single time with all the given containers that have a pending, non-snoozed update. Batch-capable triggers such as dockercompose rewrite and recreate each compose stack only once. Triggers without batch support (`supportsBatch` is false, e.g. mqtt) are rejected with 400.
+
+<Heading
+  id={"request"}
+  as={"h2"}
+  className={"openapi-tabs__heading"}
+>
+  <Translate id="theme.openapi.request.title">Request</Translate>
+</Heading>
+
+<ParamsDetails
+  {...require("./run-trigger-for-containers.ParamsDetails.json")}
+>
+  
+</ParamsDetails>
+
+<RequestSchema
+  {...require("./run-trigger-for-containers.RequestSchema.json")}
+>
+  
+</RequestSchema>
+
+<StatusCodes
+  {...require("./run-trigger-for-containers.StatusCodes.json")}
+>
+  
+</StatusCodes>
+
+
+      

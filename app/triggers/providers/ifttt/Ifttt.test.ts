@@ -5,6 +5,7 @@ import axios from 'axios';
 jest.mock('axios');
 
 import Ifttt from './Ifttt';
+import Trigger from '../Trigger';
 
 const ifttt = new Ifttt();
 
@@ -31,21 +32,43 @@ beforeEach(async () => {
 test('validateConfiguration should return validated configuration when valid', async () => {
     const validatedConfiguration =
         ifttt.validateConfiguration(configurationValid);
-    expect(validatedConfiguration).toStrictEqual(configurationValid);
+    expect(validatedConfiguration).toStrictEqual({
+        ...configurationValid,
+        preload: false,
+        rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
+        events: ['available'],
+        successtitle: 'Update SUCCESS for ${container.name}',
+        successbody:
+            'Container ${container.name} has been successfully updated.',
+        failuretitle: 'Update FAILED for ${container.name}',
+        failurebody: 'Container ${container.name} update failed: ${error}',
+        rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+    });
 });
 
 test('validateConfiguration should apply_default_configuration', async () => {
     const validatedConfiguration = ifttt.validateConfiguration({
         key: configurationValid.key,
     });
-    expect(validatedConfiguration).toStrictEqual(configurationValid);
+    expect(validatedConfiguration).toStrictEqual({
+        ...configurationValid,
+        preload: false,
+        rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
+        events: ['available'],
+        successtitle: 'Update SUCCESS for ${container.name}',
+        successbody:
+            'Container ${container.name} has been successfully updated.',
+        failuretitle: 'Update FAILED for ${container.name}',
+        failurebody: 'Container ${container.name} update failed: ${error}',
+        rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+    });
 });
 
 test('validateConfiguration should throw error when invalid', async () => {
     const configuration = {};
     expect(() => {
         ifttt.validateConfiguration(configuration);
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('maskConfiguration should mask sensitive data', async () => {
@@ -85,4 +108,32 @@ test('trigger should send http request to IFTTT', async () => {
 
         url: 'https://maker.ifttt.com/trigger/event/with/key/key',
     });
+});
+
+test('trigger should default value2 to empty string when container.result is missing', async () => {
+    ifttt.configuration = {
+        key: 'key',
+        event: 'event',
+    };
+    const container = {
+        name: 'container1',
+    };
+    axios.mockResolvedValue({ data: {} });
+    await ifttt.trigger(container);
+    expect(axios).toHaveBeenCalledWith({
+        data: {
+            value1: 'container1',
+            value2: '',
+            value3: '{"name":"container1"}',
+        },
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        method: 'POST',
+        url: 'https://maker.ifttt.com/trigger/event/with/key/key',
+    });
+});
+
+test('supportsSimulation should return true', () => {
+    expect(ifttt.supportsSimulation()).toBe(true);
 });

@@ -43,11 +43,14 @@ export function init() {
     // Mount app router
     router.use('/app', appRouter.init());
 
-    // Mount events router
-    router.use('/events', eventRouter.init());
+    // Registry notifications authenticate independently with their receiver secret.
+    router.use('/registries', registryRouter.initEvents());
 
     // Routes to protect after this line
     router.use(requireAuthentication);
+
+    // Mount events router
+    router.use('/events', eventRouter.init());
 
     // Mount user router (Admin only)
     router.use('/users', userRouter.init());
@@ -83,4 +86,12 @@ export function init() {
     router.use('/*', (req, res) => res.sendStatus(404));
 
     return router;
+}
+
+/**
+ * Close all long-lived API streaming connections (SSE).
+ */
+export function close(): void {
+    eventRouter.close();
+    logRouter.close();
 }

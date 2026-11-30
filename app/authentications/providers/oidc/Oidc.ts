@@ -2,9 +2,14 @@ import * as client from 'openid-client';
 import { createRemoteJWKSet, jwtVerify, JWTPayload } from 'jose';
 import Authentication from '../Authentication';
 import OidcStrategy from './OidcStrategy';
-import { getPublicUrl } from '../../../configuration';
+import {
+    getAuthenticationConfigurations,
+    getPublicUrl,
+} from '../../../configuration';
+import * as registry from '../../../registry';
 import { Express, Request, Response } from 'express';
 import {
+    getUserByOidcIdentity,
     getUserByUsername,
     createUser,
     updateUser,
@@ -29,15 +34,165 @@ export interface OidcUser {
     token?: ApiToken;
 }
 
+function isSingleOidcProviderConfigured(): boolean {
+    const authState = registry.getState().authentication || {};
+    const registeredOidcCount = Object.values(authState).filter(
+        (auth) => auth?.type === 'oidc',
+    ).length;
+    if (registeredOidcCount > 1) {
+        return false;
+    }
+
+    const authConfigs = (getAuthenticationConfigurations() || {}) as Record<
+        string,
+        unknown
+    >;
+    const oidcConfig = authConfigs.oidc;
+    if (oidcConfig && typeof oidcConfig === 'object') {
+        const oidcObj = oidcConfig as Record<string, unknown>;
+        if (!oidcObj.discovery) {
+            const namedProviders = Object.values(oidcObj).filter(
+                (entry) => entry && typeof entry === 'object',
+            );
+            if (namedProviders.length > 1) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+export interface OidcPendingCheck {
+    codeVerifier: string;
+    state: string;
+    next?: string;
+    createdAt: number;
+}
+
 // Extend express-session to store OIDC data in session
 declare module 'express-session' {
     interface SessionData {
-        oidc: {
-            codeVerifier: string;
+        oidc?: {
+            codeVerifier?: string;
             state?: string;
             next?: string;
+            pending?: Record<string, OidcPendingCheck>;
         };
     }
+}
+
+export const OIDC_CHECKS_TTL_MS = 10 * 60 * 1000;
+export const OIDC_MAX_PENDING_CHECKS = 10;
+export const OIDC_SESSION_LOCK_WAIT_TIMEOUT_MS = 10 * 1000;
+export const OIDC_SESSION_LOCK_STALE_TTL_MS = 60 * 1000;
+
+export const oidcSessionLocks = new Map<string, Promise<void>>();
+
+export async function withOidcSessionLock<T>(
+    sessionId: string | undefined,
+    operation: () => Promise<T>,
+): Promise<T> {
+    if (!sessionId) {
+        return operation();
+    }
+    const previousLock = oidcSessionLocks.get(sessionId) || Promise.resolve();
+    let releaseLock: (() => void) | undefined;
+    const currentLock = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+    });
+    const nextLock = previousLock
+        .catch(() => undefined)
+        .then(() => currentLock);
+    oidcSessionLocks.set(sessionId, nextLock);
+
+    const staleLockCleanupTimer = setTimeout(() => {
+        if (oidcSessionLocks.get(sessionId) === nextLock) {
+            oidcSessionLocks.delete(sessionId);
+        }
+    }, OIDC_SESSION_LOCK_STALE_TTL_MS);
+    if (typeof staleLockCleanupTimer.unref === 'function') {
+        staleLockCleanupTimer.unref();
+    }
+
+    let previousLockWaitTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            previousLock.catch(() => undefined),
+            new Promise<void>((resolve) => {
+                previousLockWaitTimer = setTimeout(
+                    resolve,
+                    OIDC_SESSION_LOCK_WAIT_TIMEOUT_MS,
+                );
+                if (typeof previousLockWaitTimer.unref === 'function') {
+                    previousLockWaitTimer.unref();
+                }
+            }),
+        ]);
+        return await operation();
+    } finally {
+        if (previousLockWaitTimer !== undefined) {
+            clearTimeout(previousLockWaitTimer);
+        }
+        clearTimeout(staleLockCleanupTimer);
+        releaseLock?.();
+        if (oidcSessionLocks.get(sessionId) === nextLock) {
+            oidcSessionLocks.delete(sessionId);
+        }
+    }
+}
+
+export async function reloadSession(req: Request): Promise<void> {
+    if (req.session && typeof req.session.reload === 'function') {
+        await new Promise<void>((resolve) => {
+            req.session.reload(() => {
+                resolve();
+            });
+        });
+    }
+}
+
+export async function saveSession(req: Request): Promise<void> {
+    if (req.session && typeof req.session.save === 'function') {
+        await new Promise<void>((resolve, reject) => {
+            req.session.save((err) => {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            });
+        });
+    }
+}
+
+export function prunePendingChecks(
+    pending: Record<string, OidcPendingCheck> | undefined,
+    now = Date.now(),
+): Record<string, OidcPendingCheck> {
+    if (!pending || typeof pending !== 'object') {
+        return {};
+    }
+    const result: Record<string, OidcPendingCheck> = {};
+    const validEntries = Object.entries(pending).filter(([, check]) => {
+        return (
+            check &&
+            typeof check === 'object' &&
+            typeof check.state === 'string' &&
+            typeof check.codeVerifier === 'string' &&
+            typeof check.createdAt === 'number' &&
+            now - check.createdAt <= OIDC_CHECKS_TTL_MS
+        );
+    });
+
+    validEntries.sort(([, a], [, b]) => b.createdAt - a.createdAt);
+    for (const [state, check] of validEntries.slice(
+        0,
+        OIDC_MAX_PENDING_CHECKS,
+    )) {
+        result[state] = check;
+    }
+    return result;
 }
 
 /**
@@ -65,7 +220,41 @@ class Oidc extends Authentication {
             audience: this.joi.string().optional(),
             allowedclients: this.joi.string().optional(),
             algorithms: this.joi.string().optional(),
+            idtokensignedresponsealg: this.joi.string().optional(),
+            idTokenSignedResponseAlg: this.joi.string().optional(),
+            client: this.joi
+                .object()
+                .keys({
+                    idtokensignedresponsealg: this.joi.string().optional(),
+                    idTokenSignedResponseAlg: this.joi.string().optional(),
+                })
+                .optional(),
         });
+    }
+
+    /**
+     * Get the configured ID token signed response algorithm.
+     */
+    getIdTokenSignedResponseAlg(): string | undefined {
+        const alg =
+            this.configuration.idtokensignedresponsealg ||
+            this.configuration.idTokenSignedResponseAlg ||
+            this.configuration.client?.idtokensignedresponsealg ||
+            this.configuration.client?.idTokenSignedResponseAlg;
+        if (!alg || typeof alg !== 'string') {
+            return undefined;
+        }
+        const trimmed = alg.trim();
+        if (!trimmed) {
+            return undefined;
+        }
+        if (/^(rs|es|ps)(256|384|512)$/i.test(trimmed)) {
+            return trimmed.toUpperCase();
+        }
+        if (/^eddsa$/i.test(trimmed)) {
+            return 'EdDSA';
+        }
+        return trimmed;
     }
 
     /**
@@ -95,10 +284,25 @@ class Oidc extends Authentication {
         const isHttp = discoveryUrl.protocol === 'http:';
         const execute = isHttp ? [client.allowInsecureRequests] : undefined;
 
+        const idTokenSignedResponseAlg = this.getIdTokenSignedResponseAlg();
+        if (idTokenSignedResponseAlg) {
+            this.log.debug(
+                `Using configured ID token signature algorithm: ${idTokenSignedResponseAlg}`,
+            );
+        }
+
+        const clientMetadata: client.ClientMetadata = {
+            client_id: this.configuration.clientid,
+            client_secret: this.configuration.clientsecret,
+            ...(idTokenSignedResponseAlg && {
+                id_token_signed_response_alg: idTokenSignedResponseAlg,
+            }),
+        };
+
         this.cachedConfig = await client.discovery(
             discoveryUrl,
             this.configuration.clientid,
-            this.configuration.clientsecret,
+            clientMetadata,
             undefined,
             {
                 timeout: this.configuration.timeout,
@@ -229,7 +433,10 @@ class Oidc extends Authentication {
                 await this.callback(req, res);
             } catch (e: any) {
                 this.log.warn(`Error during OIDC callback (${e.message})`);
-                res.status(500).send(e.message);
+                const publicUrl = getPublicUrl(req).replace(/\/$/, '');
+                res.redirect(
+                    `${publicUrl}/#/login?error=${encodeURIComponent(e.message)}`,
+                );
             }
         });
         const strategy = new OidcStrategy();
@@ -269,11 +476,34 @@ class Oidc extends Authentication {
                 ? rawNext
                 : undefined;
 
-        req.session.oidc = {
-            codeVerifier,
-            state,
-            next,
-        };
+        await withOidcSessionLock(req.sessionID, async () => {
+            await reloadSession(req);
+
+            if (!req.session) {
+                throw new Error(
+                    'Unable to initialize OIDC checks because no session is available',
+                );
+            }
+
+            const currentPending = prunePendingChecks(
+                req.session.oidc?.pending,
+            );
+            currentPending[state] = {
+                codeVerifier,
+                state,
+                next,
+                createdAt: Date.now(),
+            };
+
+            req.session.oidc = {
+                codeVerifier,
+                state,
+                next,
+                pending: currentPending,
+            };
+
+            await saveSession(req);
+        });
 
         const authUrl = client.buildAuthorizationUrl(config, parameters);
         this.log.debug(`Build redirection url [${authUrl}]`);
@@ -287,22 +517,83 @@ class Oidc extends Authentication {
             const config = await this.ensureDiscovered();
             this.log.debug('Validate callback data');
 
-            const oidcChecks = req.session?.oidc;
-            if (!oidcChecks) {
+            const callbackState =
+                typeof req.query.state === 'string'
+                    ? req.query.state
+                    : undefined;
+
+            let matchedCheck: OidcPendingCheck | undefined;
+
+            await withOidcSessionLock(req.sessionID, async () => {
+                await reloadSession(req);
+
+                const oidcSession = req.session?.oidc;
+                if (!oidcSession) {
+                    throw new Error('OIDC session state not found');
+                }
+
+                const pending = prunePendingChecks(oidcSession.pending);
+
+                if (callbackState && pending[callbackState]) {
+                    matchedCheck = pending[callbackState];
+                    delete pending[callbackState];
+                } else if (
+                    oidcSession.state &&
+                    oidcSession.codeVerifier &&
+                    (!callbackState || oidcSession.state === callbackState)
+                ) {
+                    matchedCheck = {
+                        codeVerifier: oidcSession.codeVerifier,
+                        state: oidcSession.state,
+                        next: oidcSession.next,
+                        createdAt: Date.now(),
+                    };
+                } else if (
+                    !callbackState &&
+                    req.query.state === '' &&
+                    oidcSession.codeVerifier
+                ) {
+                    matchedCheck = {
+                        codeVerifier: oidcSession.codeVerifier,
+                        state: '',
+                        next: oidcSession.next,
+                        createdAt: Date.now(),
+                    };
+                }
+
+                if (!matchedCheck) {
+                    this.log.warn(
+                        `OIDC callback state [${callbackState || 'none'}] does not match any pending session checks (pending: ${Object.keys(pending).length})`,
+                    );
+                    throw new Error('OIDC session state mismatch or expired');
+                }
+
+                if (req.session && req.session.oidc) {
+                    req.session.oidc.pending = pending;
+                    if (req.session.oidc.state === matchedCheck.state) {
+                        delete req.session.oidc.state;
+                        delete req.session.oidc.codeVerifier;
+                        delete req.session.oidc.next;
+                    }
+                }
+
+                await saveSession(req);
+            });
+
+            if (!matchedCheck) {
                 throw new Error('OIDC session state not found');
             }
-            const nextUrl = oidcChecks.next;
-            delete req.session.oidc.next;
 
+            const nextUrl = matchedCheck.next;
             const currentUrl = new URL(
                 `${getPublicUrl(req)}${req.originalUrl}`,
             );
 
             // Authentik sends an empty state back instead of not sending it at all when PKCE is not supported, so in that case we skip the state check
             const check: client.AuthorizationCodeGrantChecks = {
-                pkceCodeVerifier: oidcChecks.codeVerifier,
-                expectedState: oidcChecks.state
-                    ? oidcChecks.state
+                pkceCodeVerifier: matchedCheck.codeVerifier,
+                expectedState: matchedCheck.state
+                    ? matchedCheck.state
                     : req.query.state === ''
                       ? client.skipStateCheck
                       : undefined,
@@ -409,7 +700,7 @@ class Oidc extends Authentication {
         }
 
         const username = this.getUsernameFromClaims(payload);
-        if (!username) {
+        if (!username?.trim()) {
             this.log.warn(
                 'Access token rejected: it carries no username claim',
             );
@@ -418,7 +709,12 @@ class Oidc extends Authentication {
 
         let user: OidcUser;
         try {
-            user = await this.resolveUser(username, payload);
+            user = await this.resolveUser(
+                username.trim(),
+                metadata.issuer,
+                String(payload.sub),
+                payload,
+            );
         } catch {
             return undefined;
         }
@@ -460,22 +756,61 @@ class Oidc extends Authentication {
 
     async getUserFromAccessToken(accessToken: string, claim?: client.IDToken) {
         const config = await this.ensureDiscovered();
+        const issuer = config.serverMetadata()?.issuer?.trim();
+        if (!issuer) {
+            this.log.warn('OIDC provider metadata is missing issuer');
+            throw new Error('OIDC provider metadata is missing issuer');
+        }
+
         const userInfo = await client.fetchUserInfo(
             config,
             accessToken,
             claim?.sub ?? client.skipSubjectCheck,
         );
 
-        // check the usernameclaim, if it doesn't exist, fall back to email then preferred_username
-        let username = userInfo[this.configuration.usernameclaim]?.toString();
-        if (!username) {
+        const claimSub = claim?.sub?.toString().trim();
+        const userInfoSub = userInfo.sub?.toString().trim();
+        if (claimSub && userInfoSub && claimSub !== userInfoSub) {
+            this.log.warn(
+                'OIDC authentication failed: subject claim mismatch between ID token and userinfo',
+            );
+            throw new Error(
+                'OIDC authentication failed: subject claim mismatch',
+            );
+        }
+
+        const subject = claimSub || userInfoSub;
+        if (!subject) {
+            this.log.warn('OIDC authentication failed: missing subject claim');
+            throw new Error(
+                'OIDC authentication failed: missing subject claim',
+            );
+        }
+
+        // Check the usernameclaim; fall back to email (with warning) only if usernameclaim !== 'email'
+        let rawUsername =
+            userInfo[this.configuration.usernameclaim]?.toString();
+        if (
+            !rawUsername?.trim() &&
+            this.configuration.usernameclaim !== 'email'
+        ) {
             this.log.warn(
                 `The claim [${this.configuration.usernameclaim}] does not exist in the user info, using email instead`,
             );
-            username = this.getUsernameFromClaims(userInfo);
+            rawUsername = userInfo.email?.toString();
         }
 
-        return this.resolveUser(username || 'unknown', userInfo, claim);
+        const validUsername = rawUsername?.trim();
+        if (!validUsername) {
+            this.log.warn(
+                `OIDC authentication failed: missing '${this.configuration.usernameclaim}' claim`,
+            );
+            throw new Error(
+                `OIDC authentication failed: missing '${this.configuration.usernameclaim}' claim`,
+            );
+        }
+
+        return this.resolveUser(validUsername, issuer, subject, userInfo, claim);
     }
 
     /**
@@ -484,6 +819,8 @@ class Oidc extends Authentication {
      */
     private async resolveUser(
         validUsername: string,
+        issuer: string,
+        subject: string,
         claims: Record<string, unknown>,
         fallbackClaims?: Record<string, unknown>,
     ): Promise<OidcUser> {
@@ -502,8 +839,8 @@ class Oidc extends Authentication {
         let determinedRole: UserRole | 'none' = this.configuration.defaultrole;
         const hasGroupConfig = Boolean(
             this.configuration.admingroup ||
-                this.configuration.rwgroup ||
-                this.configuration.rogroup,
+            this.configuration.rwgroup ||
+            this.configuration.rogroup,
         );
 
         if (hasGroupConfig) {
@@ -540,19 +877,84 @@ class Oidc extends Authentication {
 
         const role: UserRole = determinedRole;
 
-        // Check if user exists in database
+        // 1. Lookup by immutable OIDC identity (issuer + subject)
+        const existingByIdentity = await getUserByOidcIdentity(issuer, subject);
+        if (existingByIdentity) {
+            if (existingByIdentity.provider !== 'oidc') {
+                this.log.warn(
+                    `OIDC login refused for '${existingByIdentity.username}': account provider is '${existingByIdentity.provider}'`,
+                );
+                throw new Error(
+                    'Authentication failed: account provider mismatch',
+                );
+            }
+            if (hasGroupConfig && existingByIdentity.role !== role) {
+                this.log.info(
+                    `Syncing OIDC user role for '${existingByIdentity.username}' from '${existingByIdentity.role}' to '${role}'`,
+                );
+                await updateUser(existingByIdentity.id, { role });
+                existingByIdentity.role = role;
+            }
+            return {
+                id: existingByIdentity.id,
+                username: existingByIdentity.username,
+                role: existingByIdentity.role,
+                provider: existingByIdentity.provider,
+                preferences: existingByIdentity.preferences,
+            };
+        }
+
+        // 2. Check if username already exists in database
         const existingUser = await getUserByUsername(validUsername);
         if (existingUser) {
-            if (hasGroupConfig) {
-                // If group claims are configured on OIDC, sync role from IDP
-                if (existingUser.role !== role) {
-                    this.log.info(
-                        `Syncing OIDC user role for '${validUsername}' from '${existingUser.role}' to '${role}'`,
-                    );
-                    await updateUser(existingUser.id, { role });
-                    existingUser.role = role;
-                }
+            if (existingUser.provider !== 'oidc') {
+                this.log.warn(
+                    `OIDC login refused for '${validUsername}': username is already associated with '${existingUser.provider}' provider`,
+                );
+                throw new Error(
+                    'Authentication failed: username is already associated with another authentication provider',
+                );
             }
+
+            if (existingUser.oidcIssuer || existingUser.oidcSubject) {
+                this.log.warn(
+                    `OIDC login refused for '${validUsername}': username is already bound to a different OIDC identity`,
+                );
+                throw new Error(
+                    'Authentication failed: username is already bound to a different OIDC identity',
+                );
+            }
+
+            // Legacy unbound OIDC user: bind automatically only when a single OIDC provider is configured
+            if (!isSingleOidcProviderConfigured()) {
+                this.log.warn(
+                    `OIDC login refused for legacy unbound user '${validUsername}': multiple OIDC providers are configured`,
+                );
+                throw new Error(
+                    'Authentication failed: cannot automatically link legacy OIDC user when multiple OIDC providers are configured',
+                );
+            }
+
+            this.log.info(
+                `Binding legacy OIDC user '${validUsername}' to issuer '${issuer}'`,
+            );
+            const updatePayload: {
+                oidcIssuer: string;
+                oidcSubject: string;
+                role?: UserRole;
+            } = {
+                oidcIssuer: issuer,
+                oidcSubject: subject,
+            };
+            if (hasGroupConfig && existingUser.role !== role) {
+                this.log.info(
+                    `Syncing OIDC user role for '${validUsername}' from '${existingUser.role}' to '${role}'`,
+                );
+                updatePayload.role = role;
+                existingUser.role = role;
+            }
+            await updateUser(existingUser.id, updatePayload);
+
             return {
                 id: existingUser.id,
                 username: existingUser.username,
@@ -562,23 +964,46 @@ class Oidc extends Authentication {
             };
         }
 
-        // User onboarding: create new OIDC user in database
+        // 3. User onboarding: create new OIDC user bound to (issuer, subject)
         this.log.info(
             `Onboarding new OIDC user '${validUsername}' with role '${role}'`,
         );
-        const newUser = await createUser({
-            username: validUsername,
-            role,
-            provider: 'oidc',
-        });
+        try {
+            const newUser = await createUser({
+                username: validUsername,
+                role,
+                provider: 'oidc',
+                oidcIssuer: issuer,
+                oidcSubject: subject,
+            });
 
-        return {
-            id: newUser.id,
-            username: newUser.username,
-            role: newUser.role,
-            provider: newUser.provider,
-            preferences: newUser.preferences,
-        };
+            return {
+                id: newUser.id,
+                username: newUser.username,
+                role: newUser.role,
+                provider: newUser.provider,
+                preferences: newUser.preferences,
+            };
+        } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (message.includes('UNIQUE constraint failed')) {
+                const racedUser = await getUserByOidcIdentity(issuer, subject);
+                if (racedUser && racedUser.provider === 'oidc') {
+                    return {
+                        id: racedUser.id,
+                        username: racedUser.username,
+                        role: racedUser.role,
+                        provider: racedUser.provider,
+                        preferences: racedUser.preferences,
+                    };
+                }
+                throw new Error(
+                    'Authentication failed: username is already in use',
+                    { cause: err },
+                );
+            }
+            throw err;
+        }
     }
 }
 

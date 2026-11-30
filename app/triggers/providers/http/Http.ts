@@ -1,7 +1,8 @@
 import axios, { AxiosRequestConfig } from 'axios';
-import Trigger from '../Trigger';
+import Trigger, { RollbackReport } from '../Trigger';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Container } from '../../../model/container';
+import { maskProxy } from '../../../http/proxy';
 
 /**
  * HTTP Trigger implementation
@@ -38,7 +39,7 @@ class Http extends Trigger {
     }
 
     maskConfiguration(): ComponentConfiguration {
-        return {
+        const masked: ComponentConfiguration = {
             ...this.configuration,
             auth: {
                 ...this.configuration.auth,
@@ -46,6 +47,10 @@ class Http extends Trigger {
                 bearer: Http.mask(this.configuration.auth?.bearer),
             },
         };
+        if (masked.proxy) {
+            masked.proxy = maskProxy(masked.proxy);
+        }
+        return masked;
     }
 
     /**
@@ -62,7 +67,21 @@ class Http extends Trigger {
         return this.sendHttpRequest(containers);
     }
 
-    async sendHttpRequest(body: Container | Container[]) {
+    /**
+     * This trigger supports rollback notifications.
+     */
+    supportsRollbackNotifications(): boolean {
+        return true;
+    }
+
+    /**
+     * Send the rollback report as an HTTP request.
+     */
+    async triggerRollback(rollbackReport: RollbackReport) {
+        return this.sendHttpRequest(rollbackReport);
+    }
+
+    async sendHttpRequest(body: Container | Container[] | RollbackReport) {
         const options: AxiosRequestConfig = {
             method: this.configuration.method,
             url: this.configuration.url,

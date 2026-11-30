@@ -185,6 +185,11 @@ const sidebars = {
   registriesSidebar: [
     {
       type: 'doc',
+      id: 'configuration/registries/webhooks',
+      label: 'Registry Webhooks',
+    },
+    {
+      type: 'doc',
       id: 'configuration/registries/README',
       label: 'Overview & Zero-Config',
     },
@@ -439,6 +444,11 @@ const sidebars = {
           type: 'doc',
           id: 'configuration/triggers/whatsapp/README',
           label: 'WhatsApp',
+        },
+        {
+          type: 'doc',
+          id: 'configuration/triggers/xmpp/README',
+          label: 'XMPP',
         },
         {
           type: 'doc',

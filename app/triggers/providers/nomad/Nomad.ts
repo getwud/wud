@@ -2,6 +2,9 @@ import axios from 'axios';
 import Trigger from '../Trigger';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Container, fullName } from '../../../model/container';
+import { getUpstreamRefusalReason } from '../upstream';
+
+const SAFE_ALLOC_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,127}$/;
 
 /**
  * Restart the HashiCorp Nomad allocation/task backing a watched container.
@@ -85,6 +88,19 @@ class Nomad extends Trigger {
     }
 
     /**
+     * Automatic runs skip containers tracking an upstream image with a warning
+     * (restarting the allocation would not rebuild the locally built image).
+     */
+    mustTrigger(container: Container): boolean {
+        const reason = getUpstreamRefusalReason(container, this.type);
+        if (reason) {
+            this.log.warn(`${reason} => skip`);
+            return false;
+        }
+        return super.mustTrigger(container);
+    }
+
+    /**
      * Restart the Nomad allocation (or a single task within it) backing
      * this container.
      */
@@ -93,10 +109,27 @@ class Nomad extends Trigger {
             container: fullName(container),
         });
 
+        // Manual runs (API / UI) must fail explicitly, like the docker and
+        // dockercompose triggers; automatic runs are skipped in mustTrigger.
+        const upstreamRefusalReason = getUpstreamRefusalReason(
+            container,
+            this.type,
+        );
+        if (upstreamRefusalReason) {
+            logContainer.warn(upstreamRefusalReason);
+            throw new Error(upstreamRefusalReason);
+        }
+
         const allocId = container.labels?.[this.configuration.alloclabel];
         if (!allocId) {
             logContainer.warn(
                 `Container has no ${this.configuration.alloclabel} label; not a Nomad-managed container, skipping`,
+            );
+            return;
+        }
+        if (typeof allocId !== 'string' || !SAFE_ALLOC_ID_REGEX.test(allocId)) {
+            logContainer.warn(
+                `Invalid Nomad allocation ID '${allocId}' from label ${this.configuration.alloclabel}; refusing to restart`,
             );
             return;
         }
@@ -127,7 +160,7 @@ class Nomad extends Trigger {
         );
         try {
             await axios.post(
-                `${this.configuration.address}/v1/client/allocation/${allocId}/restart`,
+                `${this.configuration.address}/v1/client/allocation/${encodeURIComponent(allocId)}/restart`,
                 body,
                 { headers },
             );
@@ -143,11 +176,31 @@ class Nomad extends Trigger {
     }
 
     /**
+     * Action trigger: refuses test simulation via POST /api/triggers/:type/:name.
+     */
+    supportsSimulation(): boolean {
+        return false;
+    }
+
+    /**
      * Restart the Nomad allocations backing these containers.
      */
     async triggerBatch(containers: Container[]) {
+        // One container tracking an upstream image must not reject the
+        // whole batch: skip it with a warning and restart the others.
+        const containersToUpdate = containers.filter((container) => {
+            const reason = getUpstreamRefusalReason(
+                container,
+                this.type || 'nomad',
+            );
+            if (reason) {
+                this.log.warn(`${reason} => skip`);
+                return false;
+            }
+            return true;
+        });
         await Promise.all(
-            containers.map((container) => this.trigger(container)),
+            containersToUpdate.map((container) => this.trigger(container)),
         );
     }
 }

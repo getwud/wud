@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { isGreater } from './index';
+import { isGreater, transform } from './index';
 import { getTagCandidates } from '../watchers/providers/docker/Docker';
 
 describe('Exotic Tag Resolution & Hardening Regressions (#1278)', () => {
@@ -148,6 +148,28 @@ describe('Exotic Tag Resolution & Hardening Regressions (#1278)', () => {
             expect(isGreater('20.04.1', '4.6.2')).toBe(false);
         });
 
+        test('2.4.1 vs 20.04.1 -> NOT an upgrade (#1361)', () => {
+            expect(isGreater('20.04.1', '2.4.1')).toBe(false);
+        });
+
+        test('24.04.8-1.1 vs 24.04.9-1.1 -> IS an upgrade (#1361)', () => {
+            expect(isGreater('24.04.9-1.1', '24.04.8-1.1')).toBe(true);
+        });
+
+        test('24.04.8 vs 24.04.9 -> IS an upgrade (#1361)', () => {
+            expect(isGreater('24.04.9', '24.04.8')).toBe(true);
+        });
+
+        test('Collabora CalVer with transform -> IS an upgrade (#1361)', () => {
+            const formula =
+                '^(\\d+).(\\d+).(\\d+).(\\d+).(\\d+)$ => $1.$2.$3-$4.$5';
+            const currentTag = transform(formula, '24.04.8.1.1');
+            const candidateTag = transform(formula, '24.04.9.1.1');
+            expect(currentTag).toBe('24.04.8-1.1');
+            expect(candidateTag).toBe('24.04.9-1.1');
+            expect(isGreater(candidateTag, currentTag)).toBe(true);
+        });
+
         test('4.6.2 vs 4.6.3 -> IS an upgrade', () => {
             expect(isGreater('4.6.3', '4.6.2')).toBe(true);
         });
@@ -210,6 +232,84 @@ describe('Exotic Tag Resolution & Hardening Regressions (#1278)', () => {
             expect(
                 isGreater('1.43.3.10897-abcdef123', '1.43.3.10896-cb3ebc72d'),
             ).toBe(true);
+        });
+    });
+
+    describe('j) Flavor pinning level: bare vs versioned flavor (#1564)', () => {
+        test('python:3-alpine vs 3-alpine3.24 -> NOT an upgrade (same image, pinned variant)', () => {
+            expect(isGreater('3-alpine3.24', '3-alpine')).toBe(false);
+        });
+
+        test('python:3-alpine3.24 vs 3-alpine -> NOT an upgrade (never drift to floating variant)', () => {
+            expect(isGreater('3-alpine', '3-alpine3.24')).toBe(false);
+        });
+
+        test('python:3.14-alpine vs 3.14-alpine3.24 -> NOT an upgrade', () => {
+            expect(isGreater('3.14-alpine3.24', '3.14-alpine')).toBe(false);
+        });
+
+        test('python:3.13-alpine vs 3.14-alpine3.24 -> NOT an upgrade (different base, mixed pinning)', () => {
+            expect(isGreater('3.14-alpine3.24', '3.13-alpine')).toBe(false);
+        });
+
+        test('python:3.13-alpine vs 3.14-alpine -> IS an upgrade', () => {
+            expect(isGreater('3.14-alpine', '3.13-alpine')).toBe(true);
+        });
+
+        test('python:3-alpine3.23 vs 3-alpine3.24 -> IS an upgrade (pinned to newer pinned)', () => {
+            expect(isGreater('3-alpine3.24', '3-alpine3.23')).toBe(true);
+        });
+
+        test('python:3.13-alpine3.20 vs 3.14-alpine3.21 -> IS an upgrade', () => {
+            expect(isGreater('3.14-alpine3.21', '3.13-alpine3.20')).toBe(true);
+        });
+
+        test('node:20-alpine3.19 vs 20-alpine -> NOT an upgrade', () => {
+            expect(isGreater('20-alpine', '20-alpine3.19')).toBe(false);
+        });
+
+        test('python:3.13-alpine3.22 vs 3.14-alpine -> NOT an upgrade (pinned to newer floating)', () => {
+            expect(isGreater('3.14-alpine', '3.13-alpine3.22')).toBe(false);
+        });
+
+        test('python:3-alpine3.9 vs 3-alpine3.24 -> IS an upgrade (numeric ordering)', () => {
+            expect(isGreater('3-alpine3.24', '3-alpine3.9')).toBe(true);
+        });
+
+        test('dot-separated flavor version: 3-alpine vs 3-alpine.3.24 -> NOT an upgrade', () => {
+            expect(isGreater('3-alpine.3.24', '3-alpine')).toBe(false);
+        });
+
+        test('dot-separated flavor version: 3-alpine.3.24 vs 3-alpine -> NOT an upgrade', () => {
+            expect(isGreater('3-alpine', '3-alpine.3.24')).toBe(false);
+        });
+
+        test('dot-separated flavor version: 3-alpine.3.23 vs 3-alpine.3.24 -> IS an upgrade', () => {
+            expect(isGreater('3-alpine.3.24', '3-alpine.3.23')).toBe(true);
+        });
+
+        test('prerelease with flavor: 3.14-rc1-alpine vs 3.14-alpine3.24 -> NOT an upgrade', () => {
+            expect(isGreater('3.14-alpine3.24', '3.14-rc1-alpine')).toBe(false);
+        });
+
+        test('prerelease with flavor: 3.14-rc1-alpine vs 3.14-rc1-alpine3.24 -> NOT an upgrade', () => {
+            expect(isGreater('3.14-rc1-alpine3.24', '3.14-rc1-alpine')).toBe(
+                false,
+            );
+        });
+
+        test('prerelease with flavor: 3.14-rc1-alpine vs 3.14-alpine -> IS an upgrade', () => {
+            expect(isGreater('3.14-alpine', '3.14-rc1-alpine')).toBe(true);
+        });
+
+        test('prerelease with flavor: 3.14-rc1-alpine3.24 vs 3.14-alpine3.24 -> IS an upgrade', () => {
+            expect(isGreater('3.14-alpine3.24', '3.14-rc1-alpine3.24')).toBe(
+                true,
+            );
+        });
+
+        test('prerelease with flavor: 3.14-rc1-alpine3.24 vs 3.14-alpine -> NOT an upgrade', () => {
+            expect(isGreater('3.14-alpine', '3.14-rc1-alpine3.24')).toBe(false);
         });
     });
 
@@ -318,6 +418,57 @@ describe('Exotic Tag Resolution & Hardening Regressions (#1278)', () => {
             const tags = ['5.7.0', 'fix__69', '5.8.0'];
             const candidates = getTagCandidates(container, tags, mockLog);
             expect(candidates).toEqual(['5.8.0']);
+        });
+
+        test('python:3-alpine: rejects pinned alpine variants (#1564)', () => {
+            const container = {
+                image: {
+                    tag: { value: '3-alpine', semver: true },
+                },
+            };
+            const tags = [
+                '3-alpine',
+                '3-alpine3.24',
+                '3-alpine3.23',
+                '3.14-alpine',
+                '3.14-alpine3.24',
+            ];
+            const candidates = getTagCandidates(container, tags, mockLog);
+            expect(candidates).toEqual([]);
+        });
+
+        test('python:3.13-alpine: proposes 3.14-alpine, not 3.14-alpine3.24 (#1564)', () => {
+            const container = {
+                image: {
+                    tag: { value: '3.13-alpine', semver: true },
+                },
+            };
+            const tags = [
+                '3.13-alpine',
+                '3.13-alpine3.24',
+                '3.14-alpine3.24',
+                '3.14-alpine3.23',
+                '3.14-alpine',
+            ];
+            const candidates = getTagCandidates(container, tags, mockLog);
+            expect(candidates).toEqual(['3.14-alpine']);
+        });
+
+        test('python:3.13-alpine3.22: keeps pinned channel, orders newest alpine first (#1564)', () => {
+            const container = {
+                image: {
+                    tag: { value: '3.13-alpine3.22', semver: true },
+                },
+            };
+            const tags = [
+                '3.13-alpine3.22',
+                '3.13-alpine',
+                '3.14-alpine',
+                '3.14-alpine3.24',
+                '3.14-alpine3.23',
+            ];
+            const candidates = getTagCandidates(container, tags, mockLog);
+            expect(candidates).toEqual(['3.14-alpine3.24', '3.14-alpine3.23']);
         });
     });
 });

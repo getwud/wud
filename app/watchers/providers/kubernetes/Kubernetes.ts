@@ -16,6 +16,7 @@ import {
     transform as transformTag,
     extractTagComponents,
     isPrerelease,
+    interpolateTagFilter,
 } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -26,6 +27,9 @@ import {
     KEY_TAG_TRANSFORM,
     KEY_WATCH_DIGEST,
     KEY_LINK_TEMPLATE,
+    KEY_LINK_CHANGELOG,
+    KEY_LINK_UPSTREAM,
+    KEY_LINK_DOC,
     KEY_DISPLAY_NAME,
     KEY_DISPLAY_ICON,
     KEY_TRIGGER_INCLUDE,
@@ -37,20 +41,29 @@ import {
     validate as validateContainer,
     fullName,
     Container,
+    hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
+import {
+    findRegistryProvider,
+    resolveRegistry,
+    isRegistryRegistered,
+} from '../../../registries/registryProvider';
+import {
+    resolveCandidateTag,
+    resolveUpdateCandidatesByKind,
+    isNonContainerArtifactError,
+} from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
+import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import { ComponentConfiguration } from '../../../registry/Component';
 
 // ─── Types & constants ────────────────────────────────────────────────────────
 
 export type WorkloadKind =
-    | 'Deployment'
-    | 'StatefulSet'
-    | 'DaemonSet'
-    | 'CronJob';
+    'Deployment' | 'StatefulSet' | 'DaemonSet' | 'CronJob';
 
 export interface KubernetesWatcherConfiguration extends ComponentConfiguration {
     kubeconfig?: string;
@@ -88,6 +101,14 @@ const START_WATCHER_DELAY_MS = 1000;
  */
 function getRegistries() {
     return registry.getState().registry;
+}
+
+function getRegistry(registryName: string) {
+    return resolveRegistry(registryName, getRegistries());
+}
+
+function hasRegistry(registryName?: string) {
+    return isRegistryRegistered(registryName, getRegistries());
 }
 
 /**
@@ -140,6 +161,26 @@ export function buildContainerId(
     containerName: string,
 ): string {
     return `${namespace}_${kind.toLowerCase()}_${workloadName}_${containerName}`;
+}
+
+/**
+ * Determine if the image of a workload container differs from the image of
+ * its store entry (e.g. after the workload has been updated).
+ * The container id is stable across image updates, so a stale store entry
+ * must be detected by comparing:
+ *   - the image id (Pod imageID, or image name when no Pod status is available)
+ *   - the tag (a new tag can share the digest of the old one, e.g. 16 -> 16.4)
+ */
+export function isWorkloadImageChanged(
+    containerInStore: Container,
+    containerSpec: K8sContainerSpec,
+): boolean {
+    const currentImageId = containerSpec.imageID ?? containerSpec.image;
+    const currentTag = parse(containerSpec.image)?.tag || 'latest';
+    return (
+        containerInStore.image?.id !== currentImageId ||
+        containerInStore.image?.tag?.value !== currentTag
+    );
 }
 
 /**
@@ -370,7 +411,7 @@ export class Kubernetes extends Watcher {
     /**
      * Watch a single WUD Container (find new version, update store).
      */
-    async watchContainer(container: Container) {
+    protected async checkContainer(container: Container) {
         const logContainer = this.log.child({
             container: fullName(container),
         }) as Logger;
@@ -683,6 +724,9 @@ export class Kubernetes extends Watcher {
         const excludeTags = getAnnotation(KEY_TAG_EXCLUDE);
         const transformTags = getAnnotation(KEY_TAG_TRANSFORM);
         const linkTemplate = getAnnotation(KEY_LINK_TEMPLATE);
+        const changelogUrl = getAnnotation(KEY_LINK_CHANGELOG);
+        const upstreamUrl = getAnnotation(KEY_LINK_UPSTREAM);
+        const documentationUrl = getAnnotation(KEY_LINK_DOC);
         const displayName = getAnnotation(KEY_DISPLAY_NAME);
         const displayIcon = getAnnotation(KEY_DISPLAY_ICON);
         const triggerInclude = getAnnotation(KEY_TRIGGER_INCLUDE);
@@ -701,16 +745,88 @@ export class Kubernetes extends Watcher {
         const containerInStore = isOneshot()
             ? undefined
             : storeContainer.getContainer(containerId);
+        const imageChanged =
+            containerInStore !== undefined &&
+            isWorkloadImageChanged(containerInStore, containerSpec);
+        if (imageChanged && this.log && typeof this.log.info === 'function') {
+            this.log.info(
+                `Container ${containerId} image changed, re-evaluating container`,
+            );
+        }
         if (
             containerInStore !== undefined &&
-            containerInStore.error === undefined
+            containerInStore.error === undefined &&
+            !imageChanged
         ) {
-            this.log.debug(`Container ${containerId} already in store`);
-            if (containerInStore.watcher !== this.name) {
-                containerInStore.watcher = this.name;
-                storeContainer.updateContainer(containerInStore);
+            const storeRegistryName = containerInStore.image?.registry?.name;
+            if (storeRegistryName && !hasRegistry(storeRegistryName)) {
+                if (this.log && typeof this.log.info === 'function') {
+                    this.log.info(
+                        `Container ${containerId} registry (${storeRegistryName}) is no longer registered, re-evaluating container`,
+                    );
+                }
+            } else {
+                this.log.debug(`Container ${containerId} already in store`);
+                let isUpdated = false;
+                if (containerInStore.watcher !== this.name) {
+                    containerInStore.watcher = this.name;
+                    isUpdated = true;
+                }
+                if (storeRegistryName) {
+                    const resolvedRegistry = getRegistry(storeRegistryName);
+                    if (
+                        resolvedRegistry?.getId &&
+                        typeof resolvedRegistry.getId === 'function' &&
+                        containerInStore.image.registry.name !==
+                            resolvedRegistry.getId()
+                    ) {
+                        containerInStore.image.registry.name =
+                            resolvedRegistry.getId();
+                        isUpdated = true;
+                    }
+                }
+                const watchDigestAnnotation = getAnnotationValue(
+                    annotations,
+                    KEY_WATCH_DIGEST,
+                    containerInStore.name,
+                );
+                let watchDigest = false;
+                if (
+                    watchDigestAnnotation !== undefined &&
+                    watchDigestAnnotation !== ''
+                ) {
+                    watchDigest =
+                        watchDigestAnnotation.toLowerCase() === 'true';
+                } else if (!containerInStore.image?.tag?.semver) {
+                    const registryProvider = findRegistryProvider(
+                        containerInStore.image?.registry?.url,
+                        getRegistries(),
+                    );
+                    if (registryProvider) {
+                        watchDigest = registryProvider.shouldWatchDigest(
+                            undefined,
+                            containerInStore.image?.name,
+                            this.configuration.watchdigestdefault,
+                        );
+                    } else if (
+                        this.configuration.watchdigestdefault !== undefined
+                    ) {
+                        watchDigest = this.configuration.watchdigestdefault;
+                    }
+                }
+                if (
+                    containerInStore.image?.digest &&
+                    containerInStore.image.digest.watch !== watchDigest
+                ) {
+                    containerInStore.image.digest.watch = watchDigest;
+                    isUpdated = true;
+                }
+
+                if (isUpdated) {
+                    storeContainer.updateContainer(containerInStore);
+                }
+                return containerInStore;
             }
-            return containerInStore;
         }
 
         // Parse image name
@@ -728,7 +844,9 @@ export class Kubernetes extends Watcher {
         }
 
         // Determine if semver
-        const parsedTag = parseSemver(transformTag(transformTags, tagName));
+        const parsedTag = parseSemver(
+            transformTag(transformTags, tagName, containerSpec.name),
+        );
         const isSemver = parsedTag !== null && parsedTag !== undefined;
 
         // Determine digest watching
@@ -739,11 +857,21 @@ export class Kubernetes extends Watcher {
             watchDigestAnnotation !== ''
         ) {
             watchDigest = watchDigestAnnotation.toLowerCase() === 'true';
-        } else if (
-            !isSemver &&
-            this.configuration.watchdigestdefault !== undefined
-        ) {
-            watchDigest = this.configuration.watchdigestdefault;
+        } else if (!isSemver) {
+            const domain = parsedImage.domain || 'registry-1.docker.io';
+            const registryProvider = findRegistryProvider(
+                domain,
+                getRegistries(),
+            );
+            if (registryProvider) {
+                watchDigest = registryProvider.shouldWatchDigest(
+                    undefined,
+                    parsedImage.path,
+                    this.configuration.watchdigestdefault,
+                );
+            } else if (this.configuration.watchdigestdefault !== undefined) {
+                watchDigest = this.configuration.watchdigestdefault;
+            }
         }
 
         // Extract current digest from K8s imageID (from Pod status)
@@ -765,6 +893,9 @@ export class Kubernetes extends Watcher {
             excludeTags,
             transformTags,
             linkTemplate,
+            changelogUrl,
+            upstreamUrl,
+            documentationUrl,
             triggerInclude,
             triggerExclude,
             image: {
@@ -782,6 +913,18 @@ export class Kubernetes extends Watcher {
                 },
                 architecture,
                 os: 'linux',
+                version:
+                    typeof annotations?.['org.opencontainers.image.version'] ===
+                        'string' &&
+                    annotations['org.opencontainers.image.version'].trim() !==
+                        ''
+                        ? annotations['org.opencontainers.image.version'].trim()
+                        : typeof annotations?.['app.kubernetes.io/version'] ===
+                                'string' &&
+                            annotations['app.kubernetes.io/version'].trim() !==
+                                ''
+                          ? annotations['app.kubernetes.io/version'].trim()
+                          : undefined,
             },
             labels: annotations,
             snoozedVersion: containerInStore?.snoozedVersion,
@@ -799,15 +942,15 @@ export class Kubernetes extends Watcher {
      * Mirrors Docker.findNewVersion().
      */
     async findNewVersion(container: Container, logContainer: any) {
-        const registries = getRegistries();
-        const registryProvider = registries[container.image.registry.name];
-        const result: any = { tag: container.image.tag.value };
-
-        if (!registryProvider) {
+        let registryProvider;
+        try {
+            registryProvider = getRegistry(container.image.registry.name);
+        } catch {
             throw new Error(
                 `Unsupported registry (${container.image.registry.name})`,
             );
         }
+        const result: any = { tag: container.image.tag.value };
 
         const watchDigestAnnotation = getAnnotationValue(
             container.labels,
@@ -820,14 +963,17 @@ export class Kubernetes extends Watcher {
             watchDigestAnnotation !== ''
         ) {
             watchDigest = watchDigestAnnotation.toLowerCase() === 'true';
-        } else if (container.image.digest?.watch !== undefined) {
-            watchDigest = container.image.digest.watch;
         } else if (!container.image.tag.semver) {
             watchDigest = registryProvider.shouldWatchDigest(
                 undefined,
                 container.image.name,
                 this.configuration.watchdigestdefault,
             );
+        }
+        if (container.image.digest) {
+            container.image.digest.watch = watchDigest;
+        } else {
+            container.image.digest = { watch: watchDigest };
         }
 
         if (!container.image.tag.semver && !watchDigest) {
@@ -848,34 +994,115 @@ export class Kubernetes extends Watcher {
             logContainer,
         );
 
+        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
+            await resolveCandidateTag(
+                registryProvider,
+                container.image,
+                tagsCandidates,
+                logContainer,
+            );
+
+        // Keep the best candidate per semver kind (major / minor / patch)
+        if (candidateTag && container.image.tag.semver) {
+            const candidatesByKind = await resolveUpdateCandidatesByKind(
+                registryProvider,
+                container,
+                tagsCandidates,
+                candidateTag,
+                logContainer,
+            );
+            if (Object.keys(candidatesByKind).length > 0) {
+                result.candidates = candidatesByKind;
+            }
+        }
+
+        if (candidateTag) {
+            result.tag = candidateTag;
+            if (candidateRemoteDigest?.digest) {
+                result.digest = candidateRemoteDigest.digest;
+                result.created = candidateRemoteDigest.created;
+                if (candidateRemoteDigest.indexDigest) {
+                    result.indexDigest = candidateRemoteDigest.indexDigest;
+                }
+            }
+            await resolveCandidateConfig({
+                registryProvider,
+                container,
+                candidateTag,
+                candidateRemoteDigest,
+                result,
+                logContainer,
+            });
+        }
+
         if (watchDigest && container.image.digest.repo) {
             const imageToGetDigestFrom = JSON.parse(
                 JSON.stringify(container.image),
             );
-            if (tagsCandidates.length > 0) {
-                [imageToGetDigestFrom.tag.value] = tagsCandidates;
+            if (candidateTag) {
+                imageToGetDigestFrom.tag.value = candidateTag;
             }
-            const remoteDigest =
-                await registryProvider.getImageManifestDigest(
-                    imageToGetDigestFrom,
-                );
+            let remoteDigest = candidateRemoteDigest;
+            if (!remoteDigest) {
+                try {
+                    remoteDigest =
+                        await registryProvider.getImageManifestDigest(
+                            imageToGetDigestFrom,
+                        );
+                } catch (e: any) {
+                    if (isNonContainerArtifactError(e)) {
+                        logContainer.warn(
+                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
+                        );
+                        return result;
+                    }
+                    throw e;
+                }
+            }
             result.digest = remoteDigest.digest;
             result.created = remoteDigest.created;
+            if (remoteDigest.indexDigest) {
+                result.indexDigest = remoteDigest.indexDigest;
+            }
 
             if (remoteDigest.version === 2) {
-                const digestV2 = await registryProvider.getImageManifestDigest(
-                    imageToGetDigestFrom,
-                    container.image.digest.repo,
-                );
-                container.image.digest.value = digestV2.digest;
+                if (
+                    remoteDigest.indexDigest &&
+                    container.image.digest.repo === remoteDigest.indexDigest
+                ) {
+                    container.image.digest.value = remoteDigest.digest;
+                } else if (
+                    container.image.digest.repo === remoteDigest.digest
+                ) {
+                    container.image.digest.value = remoteDigest.digest;
+                } else {
+                    try {
+                        const digestV2 =
+                            await registryProvider.getImageManifestDigest(
+                                imageToGetDigestFrom,
+                                container.image.digest.repo,
+                            );
+                        container.image.digest.value =
+                            digestV2?.digest || container.image.digest.repo;
+                    } catch {
+                        container.image.digest.value =
+                            container.image.digest.repo;
+                    }
+                }
             } else {
                 container.image.digest.value = container.image.digest.repo;
             }
+
+            await resolveDigestConfig({
+                registryProvider,
+                container,
+                imageToGetDigestFrom,
+                remoteDigest,
+                result,
+                logContainer,
+            });
         }
 
-        if (tagsCandidates && tagsCandidates.length > 0) {
-            [result.tag] = tagsCandidates;
-        }
         return result;
     }
 
@@ -892,7 +1119,11 @@ export class Kubernetes extends Watcher {
         let filteredTags = tags;
 
         if (container.includeTags) {
-            const includeTagsRegex = new RegExp(container.includeTags);
+            const includePattern = interpolateTagFilter(
+                container.includeTags,
+                container,
+            );
+            const includeTagsRegex = new RegExp(includePattern);
             filteredTags = filteredTags.filter((tag) =>
                 includeTagsRegex.test(tag),
             );
@@ -901,7 +1132,11 @@ export class Kubernetes extends Watcher {
         }
 
         if (container.excludeTags) {
-            const excludeTagsRegex = new RegExp(container.excludeTags);
+            const excludePattern = interpolateTagFilter(
+                container.excludeTags,
+                container,
+            );
+            const excludeTagsRegex = new RegExp(excludePattern);
             filteredTags = filteredTags.filter(
                 (tag) => !excludeTagsRegex.test(tag),
             );
@@ -972,12 +1207,13 @@ export class Kubernetes extends Watcher {
 
             filteredTags = filteredTags.filter(
                 (tag) =>
-                    parseSemver(transformTag(container.transformTags, tag)) !==
-                    null,
+                    parseSemver(
+                        transformTag(container.transformTags, tag, container),
+                    ) !== null,
             );
 
-            // Keep only tags with the same number of numeric segments
-            if (currentComponents.version) {
+            // Keep only tags with the same number of numeric segments (when no custom includeTags regex is specified)
+            if (!container.includeTags && currentComponents.version) {
                 const referenceGroups =
                     currentComponents.version.split('.').length;
 
@@ -993,10 +1229,12 @@ export class Kubernetes extends Watcher {
                 const tagTransformed = transformTag(
                     container.transformTags,
                     tag,
+                    container,
                 );
                 const currentTransformed = transformTag(
                     container.transformTags,
                     container.image.tag.value,
+                    container,
                 );
                 return (
                     tagTransformed !== currentTransformed &&
@@ -1006,8 +1244,8 @@ export class Kubernetes extends Watcher {
 
             filteredTags.sort((t1, t2) => {
                 const greater = isGreaterSemver(
-                    transformTag(container.transformTags, t2),
-                    transformTag(container.transformTags, t1),
+                    transformTag(container.transformTags, t2, container),
+                    transformTag(container.transformTags, t1, container),
                 );
                 return greater ? 1 : -1;
             });
@@ -1026,8 +1264,9 @@ export class Kubernetes extends Watcher {
      */
     private normalizeContainer(container: Container): Container {
         const containerWithNormalizedImage = container;
-        const registryProvider = Object.values(getRegistries()).find(
-            (provider) => provider.match(container.image.registry.url),
+        const registryProvider = findRegistryProvider(
+            container.image.registry.url,
+            getRegistries(),
         );
         if (!registryProvider) {
             this.log.warn(
@@ -1077,9 +1316,20 @@ export class Kubernetes extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            const isUpdateAvailable = Boolean(
+                containerWithResult.updateAvailable,
+            );
+            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
+                containerInDb,
+                containerWithResult,
+            );
+            const resultChanged = Boolean(
+                containerInDb.resultChanged &&
+                containerInDb.resultChanged(containerReport.container),
+            );
             containerReport.changed =
-                containerInDb.resultChanged(containerReport.container) &&
-                containerWithResult.updateAvailable;
+                (resultChanged || transitionedOutOfCooldown) &&
+                isUpdateAvailable;
         }
         return containerReport;
     }

@@ -36,7 +36,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     defaultValue="mdi:docker"
-    supported="Any Iconify icon (mdi, simple-icons, selfhst, logos, fa6, etc.)">
+    supported="Any Iconify icon (mdi, simple-icons, selfhst, logos, fa6, etc.) or image URL (HTTP/HTTPS/data:image/)">
     Custom display icon for the workload in the UI and integrations
   </ConfigOption>
 
@@ -50,18 +50,61 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="image.name"
+    required={false}
+    type="string"
+    defaultValue="The container's own image"
+    supported="Image reference, optionally with registry and tag (e.g. `caddy`, `ghcr.io/org/app:1.2`)">
+    Upstream (base) image to look up in the registry instead of the container's own image. For locally built images that are not pushed anywhere (see [Track the Upstream Image of a Locally Built Container](#10-track-the-upstream-image-of-a-locally-built-container))
+  </ConfigOption>
+
+  <ConfigOption
+    name="image.upstream.oci"
+    required={false}
+    type="boolean"
+    defaultValue="false"
+    supported="Boolean (`true`, `false`)">
+    Read the upstream (base) image from the OCI `org.opencontainers.image.base.name` annotation when `image.name` is not set (see [Using the OCI base image annotation](#using-the-oci-base-image-annotation))
+  </ConfigOption>
+
+  <ConfigOption
+    name="link.changelog"
+    required={false}
+    type="string"
+    supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
+    Link or URL template pointing to container release notes or changelog
+  </ConfigOption>
+
+  <ConfigOption
+    name="link.doc"
+    required={false}
+    type="string"
+    supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
+    Link or URL template pointing to container or application documentation
+  </ConfigOption>
+
+  <ConfigOption
     name="link.template"
     required={false}
-    type="enum"
-    supported="JS string template (${container}, ${original}, ${transformed}, ${major}, ${minor}, ${patch}, ${prerelease})">
-    Browsable URL template for changelogs and release notes
+    deprecated={true}
+    type="string"
+    supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
+    Historical label pointing to container documentation (deprecated in favor of `link.doc` or `link.changelog`, maintained for backward compatibility)
+  </ConfigOption>
+
+  <ConfigOption
+    name="link.upstream"
+    required={false}
+    type="string"
+    supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
+    Link or URL template pointing to upstream source code repository (GitHub, GitLab, etc.)
   </ConfigOption>
 
   <ConfigOption
     name="tag.exclude"
     required={false}
     type="regex"
-    supported="Valid JavaScript RegExp">
+    supported="Valid JavaScript RegExp (supports dynamic variables: ${major}, ${minor}, ${patch}, ${version}, ${flavor}, ${prerelease}, ${prefix}, ${raw}, ${original})">
     Regular expression matching image tags to ignore
   </ConfigOption>
 
@@ -69,7 +112,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     name="tag.include"
     required={false}
     type="regex"
-    supported="Valid JavaScript RegExp">
+    supported="Valid JavaScript RegExp (supports dynamic variables: ${major}, ${minor}, ${patch}, ${version}, ${flavor}, ${prerelease}, ${prefix}, ${raw}, ${original})">
     Regular expression matching image tags to consider as update candidates
   </ConfigOption>
 
@@ -79,6 +122,22 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     type="regex"
     supported="`$regex => $string` with capturing groups">
     Transform rule to extract clean semver versions from non-standard tags
+  </ConfigOption>
+
+  <ConfigOption
+    name="trigger.<type>.<name>.enabled"
+    type="boolean"
+    required={false}
+    supported="Boolean (`true`, `false`)">
+    Enable or disable a specific trigger instance for this container (takes precedence over trigger type, include/exclude lists, and default settings)
+  </ConfigOption>
+
+  <ConfigOption
+    name="trigger.<type>.enabled"
+    type="boolean"
+    required={false}
+    supported="Boolean (`true`, `false`)">
+    Enable or disable all triggers of a specific provider type for this container (takes precedence over include/exclude lists and default settings)
   </ConfigOption>
 
   <ConfigOption
@@ -139,6 +198,10 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
 ### 1. Opt-in Monitoring (Monitor Only Selected Workloads)
 
 When `WATCHBYDEFAULT=false` is configured on the watcher, workloads are ignored unless explicitly marked with `watch=true`:
+
+:::tip[Precedence Rules]
+For a detailed guide on how `wud.watch` takes precedence over watcher-level `INCLUDE` and `EXCLUDE` filters, see [Container Filtering & Precedence Rules](README.md#container-filtering--precedence-rules).
+:::
 
 <Tabs groupId="orchestrator">
 <TabItem value="docker" label="🐳 Docker">
@@ -338,6 +401,126 @@ services:
 </TabItem>
 </Tabs>
 
+#### Dynamic SemVer Variable Interpolation
+
+When configuring `tag.include` or `tag.exclude`, you can dynamically interpolate variables based on the current container's image tag. This allows you to pin updates to the same major version, minor track, or OS flavor automatically without having to update the regex when bumping versions.
+
+##### Supported Variables
+
+| Variable | Description | Example (for `v1.2.3-alpine3.20`) |
+| :--- | :--- | :--- |
+| `${major}` | Major version number | `1` |
+| `${minor}` | Minor version number | `2` |
+| `${patch}` | Patch version number | `3` |
+| `${version}` | Full SemVer version (`${major}.${minor}.${patch}`) | `1.2.3` |
+| `${flavor}` | Operating system or distribution flavor | `alpine3.20` |
+| `${prerelease}` | Prerelease identifier (e.g. `rc.1`, `beta1`) | `""` |
+| `${prefix}` | Tag prefix (e.g. `v`, `release-`) | `v` |
+| `${raw}` / `${original}` | Original, untouched image tag value | `v1.2.3-alpine3.20` |
+
+:::warning[Non-SemVer Image Tags]
+If the container's tag is **not** a valid SemVer (e.g. `latest`, `stable`) and a SemVer variable (`${major}`, `${minor}`, `${patch}`, `${version}`) is referenced, WUD replaces the variable with `(?!)` (a negative lookahead that never matches any tag) and logs a warning. This safely prevents unwanted or uncontrolled updates on non-SemVer containers.
+:::
+
+:::tip[Docker Compose `$$` Escaping]
+In Docker Compose files, Docker Compose uses `$` for its own environment variable interpolation. To prevent Compose from evaluating WUD variables locally at startup, escape the dollar sign with a double dollar sign `$$`:
+
+```yaml
+labels:
+  - wud.tag.include=^$${major}\.$${minor}\.\d+$$
+```
+
+:::
+
+##### Recipes
+
+<Tabs groupId="orchestrator">
+<TabItem value="docker" label="🐳 Docker">
+
+```yaml title="compose.yaml"
+services:
+  # 1. Pin to same minor version track (patch updates only)
+  postgres:
+    image: postgres:16.2-alpine3.20
+    labels:
+      - wud.tag.include=^$${major}\.$${minor}\.\d+-$${flavor}$$
+
+  # 2. Pin to same major version track
+  redis:
+    image: redis:7.2.4-alpine
+    labels:
+      - wud.tag.include=^$${major}\.\d+\.\d+-$${flavor}$$
+
+  # 3. Preserve tag prefix (e.g. v2.4.x)
+  traefik:
+    image: traefik:v2.10.7
+    labels:
+      - wud.tag.include=^$${prefix}$${major}\.$${minor}\.\d+$$
+
+  # 4. Exclude current running tag
+  app:
+    image: myapp:1.2.3
+    labels:
+      - wud.tag.exclude=^$${raw}$$
+```
+
+</TabItem>
+<TabItem value="kubernetes" label="☸️ Kubernetes">
+
+```yaml title="deployment.yaml"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  annotations:
+    # Pin to same minor track with flavor
+    getwud.app/tag.include: "^${major}\\.${minor}\\.\\d+-${flavor}$"
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16.2-alpine3.20
+```
+
+</TabItem>
+<TabItem value="nomad" label="🟢 Nomad">
+
+```hcl title="job.nomad.hcl"
+job "postgres" {
+  group "db" {
+    task "server" {
+      driver = "docker"
+      config {
+        image = "postgres:16.2-alpine3.20"
+      }
+      meta {
+        # Pin to same minor track with flavor
+        "getwud.app/tag.include" = "^${major}\\.${minor}\\.\\d+-${flavor}$"
+      }
+    }
+  }
+}
+```
+
+</TabItem>
+<TabItem value="swarm" label="🐝 Docker Swarm">
+
+```yaml title="stack.yaml"
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16.2-alpine3.20
+    deploy:
+      labels:
+        # Pin to same minor track with flavor
+        - getwud.app/tag.include=^${major}\.${minor}\.\d+-${flavor}$
+```
+
+</TabItem>
+</Tabs>
+
 ---
 
 ### 4. Transform Non-Standard Tags Before Semver Analysis
@@ -462,18 +645,58 @@ services:
 
 ---
 
-### 6. Link Container Versions to Changelogs / Release Notes
+### 6. Container Links & Rich Metadata (Changelog, Documentation, Upstream Source)
 
-Generate a direct clickable link to release notes in notifications and the Web UI using a URL template:
+WUD provides dedicated labels to attach rich metadata links to your containers and workloads. These links appear as direct action buttons in the Web UI and are passed to all notification triggers (Discord, Telegram, Slack, Webhooks, etc.):
 
-Available template variables:
+- **Documentation (`link.doc`)**: Link or URL template pointing to application documentation or guides.
+- **Changelog (`link.changelog`)**: Link or URL template pointing to release notes or changelog entries.
+- **Upstream Source (`link.upstream`)**: Link or URL template pointing to the upstream source code repository (e.g. GitHub, GitLab, Codeberg).
 
-- `${original}`: The original unparsed tag
-- `${transformed}`: The tag after applying `tag.transform`
-- `${major}`: Major version number
-- `${minor}`: Minor version number
-- `${patch}`: Patch version number
-- `${prerelease}`: Prerelease identifier
+#### Dynamic Template Variables & Static URLs
+
+All three labels (`link.doc`, `link.changelog`, and `link.upstream`), as well as the historical `link.template`, support static URLs or dynamic string template variables evaluated against the container update data:
+
+- `${major}`: Major version number (e.g. `16`, or `26` for CalVer)
+- `${minor}`: Minor version number (e.g. `2`, or `04` preserving leading zeros for CalVer)
+- `${patch}`: Patch version number (e.g. `0`)
+- `${version}`: Full semver version string (`${major}.${minor}.${patch}`)
+- `${prerelease}`: Prerelease identifier (e.g. `beta.1`)
+- `${original}` / `${raw}`: The original unparsed tag value (e.g. `10.6.4-alpine`)
+- `${transformed}`: The tag after applying `tag.transform` rules
+- `${image.name}`: Monitored container image name (e.g. `mariadb` or `searx/searx`)
+
+##### CalVer & Leading Zeros Support
+
+For CalVer or date-based versioning schemes (e.g. `26.04.5.1.1` or `2024.01.02`), WUD preserves original leading zeros in version placeholders:
+
+- A tag like `26.04.5.1.1` resolves `${major}` to `26` and `${minor}` to `04` (instead of dropping `0` to `4`).
+
+##### String Padding Modifiers (`.padStart` / `.padEnd`)
+
+Link templates also support secure, bounded `.padStart(len[, 'fill'])` and `.padEnd(len[, 'fill'])` modifier methods:
+
+- `${minor.padStart(2, '0')}`: Pads the minor version with leading zeros to ensure a minimum length of 2 (e.g. `4` becomes `04`).
+- `${minor.padEnd(2, '0')}`: Pads with trailing zeros (e.g. `4` becomes `40`).
+
+#### Automatic Official Docker Hub Detection
+
+For official Docker Hub images (e.g. `postgres`, `redis`, `nginx`, `alpine` or `library/postgres`), WUD automatically detects their official status (`isOfficial = true`).
+
+When no custom documentation link is specified, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
+
+:::warning[Deprecation Notice: wud.link.template]
+The label `wud.link.template` (and its orchestrator aliases `getwud.app/link.template`) is **deprecated** in favor of `wud.link.doc` (for documentation) and `wud.link.changelog` (for version-specific release notes).
+
+**Migration Path:**
+
+- If your template points to version changelogs or release notes, rename it to `wud.link.changelog` (or `getwud.app/link.changelog`).
+- If your template points to general documentation or upstream repositories, migrate to `wud.link.doc` or `wud.link.upstream`.
+
+For backward compatibility, WUD will continue to respect `link.template` as a fallback for `documentationUrl` when `link.doc` is not defined.
+:::
+
+#### Multi-Orchestrator Configuration
 
 <Tabs groupId="orchestrator">
 <TabItem value="docker" label="🐳 Docker">
@@ -483,7 +706,9 @@ services:
   mariadb:
     image: mariadb:10.6.4
     labels:
-      - wud.link.template=https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog
+      - wud.link.doc=https://mariadb.org/documentation/
+      - wud.link.changelog=https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog
+      - wud.link.upstream=https://github.com/MariaDB/server
 ```
 
 </TabItem>
@@ -492,7 +717,9 @@ services:
 ```yaml title="deployment.yaml"
 metadata:
   annotations:
-    getwud.app/link.template: "https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog"
+    getwud.app/link.doc: "https://mariadb.org/documentation/"
+    getwud.app/link.changelog: "https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog"
+    getwud.app/link.upstream: "https://github.com/MariaDB/server"
 ```
 
 </TabItem>
@@ -501,7 +728,9 @@ metadata:
 ```hcl title="job.nomad.hcl"
 job "mariadb" {
   meta {
-    "getwud.app/link.template" = "https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog"
+    "getwud.app/link.doc"       = "https://mariadb.org/documentation/"
+    "getwud.app/link.changelog" = "https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog"
+    "getwud.app/link.upstream"  = "https://github.com/MariaDB/server"
   }
 }
 ```
@@ -517,7 +746,9 @@ services:
     image: mariadb:10.6.4
     deploy:
       labels:
-        - getwud.app/link.template=https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog
+        - getwud.app/link.doc=https://mariadb.org/documentation/
+        - getwud.app/link.changelog=https://mariadb.com/kb/en/mariadb-${major}${minor}${patch}-changelog
+        - getwud.app/link.upstream=https://github.com/MariaDB/server
 ```
 
 </TabItem>
@@ -531,13 +762,15 @@ Customize how workloads appear in the WUD Web UI and smart home integrations (e.
 
 #### Supported Icons
 
-WUD supports the full [Iconify](https://icon-sets.iconify.design/) catalog (over 150,000+ open-source icons across 150+ collections) using the standard `collection:icon-name` format:
+WUD supports the full [Iconify](https://icon-sets.iconify.design/) catalog (over 150,000+ open-source icons across 150+ collections) using the standard `collection:icon-name` format, as well as arbitrary image URLs:
 
 - `mdi:` for [Material Design Icons](https://icon-sets.iconify.design/mdi/) (`mdi:database`, `mdi:docker`)
 - `simple-icons:` (or `si:`) for [Simple Icons](https://icon-sets.iconify.design/simple-icons/) (`simple-icons:mysql`, `si:mariadb`)
 - `selfhst:` (or `sh:`) for [Selfh.st Icons](https://icon-sets.iconify.design/selfhst/) (`selfhst:authentik`, `selfhst:jellyfin`)
 - `logos:` for [SVG Logos](https://icon-sets.iconify.design/logos/) (`logos:redis`, `logos:postgresql`)
 - `fa6-solid:`, `fa6-regular:`, `fa6-brands:` for [Font Awesome](https://icon-sets.iconify.design/fa6-solid/) (`fa6-brands:github`, `fa:heart`)
+- `http://` or `https://` for external image URLs (`https://example.com/icon.png`)
+- `data:image/` for embedded base64/inline image data URIs (`data:image/png;base64,...`)
 
 <Tabs groupId="orchestrator">
 <TabItem value="docker" label="🐳 Docker">
@@ -705,3 +938,75 @@ services:
 
 </TabItem>
 </Tabs>
+
+### 10. Track the Upstream Image of a Locally Built Container
+
+When a container runs an image you build yourself on top of a public base image (for example Caddy with an extra DNS plugin), the resulting image exists only on your host. There is nothing for WUD to look up in a registry, and every check fails with a registry error.
+
+Set the `image.name` label to the upstream image you build from. WUD then looks that image up instead of your local one and reports new upstream releases. Only the image name is needed: the tag defaults to the tag of your own image, so one variable can drive the base image, the local tag and the lookup.
+
+```yaml title="compose.yaml"
+services:
+  caddy:
+    build:
+      context: .
+      args:
+        CADDY_VERSION: ${CADDY_VERSION}
+    image: caddy-porkbun:${CADDY_VERSION}-alpine
+    labels:
+      - wud.image.name=caddy
+```
+
+```dockerfile title="Dockerfile"
+ARG CADDY_VERSION
+FROM caddy:${CADDY_VERSION}-builder-alpine AS builder
+RUN xcaddy build --with github.com/caddy-dns/porkbun
+
+FROM caddy:${CADDY_VERSION}-alpine
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy
+```
+
+With `CADDY_VERSION=2.9.1`, WUD compares `caddy:2.9.1-alpine` against the tags of `library/caddy` on Docker Hub and reports `2.9.2-alpine` when it is published.
+
+:::note[Docker watcher only]
+
+Upstream image tracking is currently implemented by the Docker watcher. The Kubernetes, Nomad and Swarm watchers do not read the `image.name` label or the OCI base image annotation yet.
+
+:::
+
+#### Using the OCI base image annotation
+
+Instead of naming the upstream image in a WUD label, you can let WUD read the standard OCI annotation `org.opencontainers.image.base.name`. Adding it to your Dockerfile makes the image self-describing for any tool, not only WUD:
+
+```dockerfile title="Dockerfile"
+ARG CADDY_VERSION
+FROM caddy:${CADDY_VERSION}-alpine
+LABEL org.opencontainers.image.base.name="docker.io/library/caddy:${CADDY_VERSION}-alpine"
+```
+
+The annotation is only read when the container opts in with the `image.upstream.oci` label:
+
+```yaml title="compose.yaml"
+services:
+  caddy:
+    build: .
+    image: caddy-porkbun:${CADDY_VERSION}-alpine
+    labels:
+      - wud.image.upstream.oci=true
+```
+
+When the annotation carries a tag, that tag is the comparison baseline. A pinned digest (`@sha256:...`) is ignored: lookups are made by tag. BuildKit does not set this annotation on its own, so it has to be added explicitly. When both are set, the `image.name` label wins over the annotation.
+
+:::info[Why an opt-in?]
+
+Many published images (for example `ghcr.io/autobrr/qui`) ship this annotation to document the base image they were built from. WUD 9.10.0 read it on every container, which made those containers track their base image (`alpine`) instead of their own releases. Since the next release, the annotation is ignored unless `image.upstream.oci=true` is set, and containers affected by 9.10.0 go back to tracking their own image on the next watch cycle.
+
+:::
+
+:::warning[What changes for these containers]
+
+- **Digest watching is disabled**, even if `wud.watch.digest=true` is set. A locally built image can never share the digest of its base image, so a digest comparison would always report an update.
+- **Pull-based update triggers refuse these containers.** The `docker`, `dockercompose` and `nomad` triggers would otherwise pull the plain upstream image and recreate the container from it, dropping your local changes. Manual runs fail with an explicit error; automatic runs skip the container with a warning. Use a notification trigger, or the `command` trigger to run your rebuild script.
+- The UI marks these containers with a branch icon in the Containers list and in the container header, shows the tracked upstream image in the **Image** tab, and turns the **Update** button into **Rebuild**: the update dialog only offers `command` triggers and tells you which upstream version to rebuild from. The container keeps displaying its own image name and tag.
+
+:::

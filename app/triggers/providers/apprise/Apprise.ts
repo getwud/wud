@@ -32,9 +32,45 @@ class Apprise extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
-            url: this.configuration.url,
+            url: Apprise.maskUrlPassword(this.configuration.url),
             urls: Apprise.mask(this.configuration.urls),
         };
+    }
+
+    /**
+     * Send an HTTP Request to Apprise.
+     * @param title the title
+     * @param body the body
+     * @param type the notification type ('info' | 'warning' etc.)
+     * @returns {Promise<*>}
+     */
+    async sendNotification(title, body, type = 'info') {
+        let uri = `${this.configuration.url}/notify`;
+        const data = {
+            title,
+            body,
+            format: 'text',
+            type,
+        };
+
+        // Persistent storage usage (target apprise yml config file and tags)
+        if (this.configuration.config) {
+            uri += `/${this.configuration.config}`;
+            if (this.configuration.tag) {
+                data.tag = this.configuration.tag;
+            }
+
+            // Standard usage
+        } else {
+            data.urls = this.configuration.urls;
+        }
+        const options = {
+            method: 'POST',
+            url: uri,
+            data,
+        };
+        const response = await axios(options);
+        return response.data;
     }
 
     /**
@@ -43,32 +79,11 @@ class Apprise extends Trigger {
      * @returns {Promise<void>}
      */
     async trigger(container) {
-        let uri = `${this.configuration.url}/notify`;
-        const body = {
-            title: this.renderSimpleTitle(container),
-            body: this.renderSimpleBody(container),
-            format: 'text',
-            type: 'info',
-        };
-
-        // Persistent storage usage (target apprise yml config file and tags)
-        if (this.configuration.config) {
-            uri += `/${this.configuration.config}`;
-            if (this.configuration.tag) {
-                body.tag = this.configuration.tag;
-            }
-
-            // Standard usage
-        } else {
-            body.urls = this.configuration.urls;
-        }
-        const options = {
-            method: 'POST',
-            url: uri,
-            data: body,
-        };
-        const response = await axios(options);
-        return response.data;
+        return this.sendNotification(
+            this.renderSimpleTitle(container),
+            this.renderSimpleBody(container),
+            'info',
+        );
     }
 
     /**
@@ -77,19 +92,31 @@ class Apprise extends Trigger {
      * @returns {Promise<*>}
      */
     async triggerBatch(containers) {
-        const options = {
-            method: 'POST',
-            url: `${this.configuration.url}/notify`,
-            data: {
-                urls: this.configuration.urls,
-                title: this.renderBatchTitle(containers),
-                body: this.renderBatchBody(containers),
-                format: 'text',
-                type: 'info',
-            },
-        };
-        const response = await axios(options);
-        return response.data;
+        return this.sendNotification(
+            this.renderBatchTitle(containers),
+            this.renderBatchBody(containers),
+            'info',
+        );
+    }
+
+    /**
+     * This trigger supports rollback notifications.
+     */
+    supportsRollbackNotifications(): boolean {
+        return true;
+    }
+
+    /**
+     * Send a rollback notification.
+     * @param rollbackReport the rollback report
+     * @returns {Promise<*>}
+     */
+    async triggerRollback(rollbackReport) {
+        return this.sendNotification(
+            this.renderRollbackTitle(rollbackReport),
+            this.renderRollbackBody(rollbackReport),
+            'warning',
+        );
     }
 }
 

@@ -15,13 +15,17 @@ Refer to [`.agents/README.md`](./.agents/README.md) for full governance details.
 
 ### 🛑 Strict Rule: Root Agent is an Orchestrator ONLY
 When interacting directly with the user, the root agent **MUST NOT** directly implement features, fix bugs, edit codebase files in `app/`, `ui/`, `e2e/`, resolve git conflicts, or execute tests.
+- **The root agent operates on Orchestrator (Neon)** (`gemini-pro-orchestrator-neon`, or **Gemini 4 Neon (High)** directly; fallback: **Gemini 4 Neon (Medium)** / **Gemini 4 Hydrogen (Medium)**) for disciplined delegation and multi-agent orchestration.
 - **The root agent MUST delegate all operational work** to the dedicated subagent personas defined in [`.agents/personas/`](./.agents/personas/) via `invoke_subagent`.
-- **Mandatory Routing**:
-  - `support_triage` for bug qualification and user responses
-  - `dev_fullstack` for implementation, unit tests, git branch/conflict resolution, and PR creation
-  - `qa_tester` for E2E tests, CI pipeline monitoring (`gh pr checks --watch`), and flakiness triage
-  - `doc_specialist` for Docusaurus documentation and linting
-  - `release_manager` for release preparation and announcements
+- **Mandatory Routing & Model Allocation**:
+  - `support_triage` (**Gemini 4 Hydrogen (Medium)**) for bug qualification and user responses
+  - `dev_fullstack` (**Gemini 4 Neon (High)**) for implementation, unit tests, git branch/conflict resolution, and PR creation
+  - `qa_tester` (**Gemini 4 Neon (Medium)**) for E2E tests, CI pipeline monitoring (`gh pr checks --watch`), and flakiness triage
+  - `doc_specialist` (**Gemini 4 Hydrogen (Medium)**) for Docusaurus documentation and linting
+  - `release_manager` (**Gemini 4 Hydrogen (Medium)**) for release preparation and announcements
+  - `architect` (**Gemini 4 Argon (High)**) for architecture blueprints and provider designs
+  - `pm` (**Gemini 4 Argon (Medium)**) for feature scoping and roadmap prioritization
+  - `ux_designer` (**Gemini 4 Neon (Medium)**) for UI/UX design and Vuetify styling
 
 ---
 
@@ -131,15 +135,22 @@ Whenever implementing a feature or bugfix, **strictly adhere to the following wo
 ### 5. Changelog Updates (`website/docs/changelog/next.md`)
 - **Always** document your unreleased change in `website/docs/changelog/next.md`.
 - Use the standard category emoji conventions:
+  - ⚠️ `Breaking / Deprecation` (e.g. `- ⚠️ [CONFIG] Deprecate WUD_OLD_VAR in favor of WUD_NEW_VAR`)
   - 🚀 `Feature` / Enhancement (e.g. `- 🚀 [TRIGGER] Add new XYZ trigger`)
   - 🐛 `Bug Fix` (e.g. `- 🐛 [REGISTRY] Fix token refresh on 401`)
-  - ⚠️ `Breaking / Deprecation` (e.g. `- ⚠️ [CONFIG] Deprecate WUD_OLD_VAR in favor of WUD_NEW_VAR`)
+  - 📚 / 🛠️ `Documentation` (e.g. `- 📚 [DOCS] Document remote TLS configuration`)
+- **Strict Grouping & Sorting by Type**: Changelog entries MUST NEVER mix features and fixes together. Always group and sort lines by category in the following order:
+  1. ⚠️ `Breaking / Deprecation`
+  2. 🚀 `Feature`
+  3. 🐛 `Bug Fix`
+  4. 📚 / 🛠️ `Documentation`
+  Within each category, sort lines alphabetically by `[COMPONENT]` tag (e.g. `[AUTH]`, `[CORE]`, `[REGISTRY]`, `[TRIGGER]`, `[UI]`, `[WATCHER]`).
 ### 6. Release Process
 - Use `./scripts/release.sh <version>` to automate release preparation (package bumps, changelog transfer, Docusaurus docs snapshotting).
 - **Tag & Release Naming Convention**: NEVER prefix versions with `v` in Git tags or GitHub Release titles (e.g. use `9.0.0`, NOT `v9.0.0`).
 - **GitHub Release Publication**: Immediately after pushing the tag to origin, publish the official GitHub Release with the extracted changelog notes (`gh release create <version> --title "<version>" --notes "$NOTES"`). Pushing a Git tag does NOT publish the GitHub Release automatically; omitting this step creates a discrepancy between the tag date and the GitHub release date.
 - **Post-Release Announcements**: Once the CI release workflow finishes, post an announcement in GitHub Discussions under the `Announcements` category on Manfred's behalf.
-- Commit author must strictly be `Manfred Martin <16061231+fmartinou@users.noreply.github.com>`.
+- **Commit Author**: Must strictly inherit the user's configured Git author (`git config user.name` and `git config user.email`). Never attribute commits to an AI or bot identity.
 
 ### 7. Pull Requests & Merging
 - **Explicit Approval Required**: NEVER merge Pull Requests into `main` automatically without Manfred's explicit approval. Always report the status of CI checks and wait for Manfred to validate before merging.
@@ -147,6 +158,7 @@ Whenever implementing a feature or bugfix, **strictly adhere to the following wo
 ### 8. GitHub Issues & Communication Standards
 - **Zero AI Fluff**: Never post verbose, corporate, or robot-like comments on GitHub issues or PRs. Keep all interactions short, direct, and human.
 - **Silent Triage for Bugs**: When an issue is confirmed as a bug, **do NOT post intermediate analysis comments on the issue**. All technical context, root causes, and diff rationale belong on the Pull Request.
+- **No Upstream Response on Fixable Issues**: When an issue is determined to be fixable, **do NOT respond to the user upstream** (no pre-announcements, promises, or intermediate analysis). Formulate a response only **AFTER** a fix has been implemented on a branch and a viable Pull Request with green CI checks exists.
 - **Post-Merge Closure**: Once the PR is merged, close the issue with a single, concise 1-2 sentence acknowledgement (e.g. *"Fix merged via #123. It will be included in the next release. Thanks for reporting!"*).
 - **Approval Required**: Never post comments or close issues directly without Manfred's prior review and approval.
 

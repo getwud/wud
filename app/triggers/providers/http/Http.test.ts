@@ -58,6 +58,16 @@ describe('HTTP Trigger', () => {
         });
     });
 
+    test('should mask proxy password in configuration', async () => {
+        http.configuration = {
+            url: 'https://example.com/webhook',
+            proxy: 'http://user:supersecret@proxy:8080',
+        };
+
+        const masked = http.maskConfiguration();
+        expect(masked.proxy).toBe('http://user:***@proxy:8080/');
+    });
+
     test('should trigger with container', async () => {
         const { default: axios } = await import('axios');
         axios.mockResolvedValue({ data: {} });
@@ -159,5 +169,31 @@ describe('HTTP Trigger', () => {
             data: container,
             proxy: { host: 'proxy', port: 8080 },
         });
+    });
+});
+
+describe('triggerRollback', () => {
+    test('should send the rollback report as the request body', async () => {
+        const axios = require('axios');
+        const http = new Http();
+        http.configuration = {
+            url: 'https://example.com/webhook',
+            method: 'POST',
+        };
+        const report = {
+            scope: 'container',
+            container: { name: 'web' },
+            status: 'succeeded',
+        };
+
+        await http.triggerRollback(report);
+
+        expect(axios).toHaveBeenCalledWith(
+            expect.objectContaining({
+                method: 'POST',
+                url: 'https://example.com/webhook',
+                data: report,
+            }),
+        );
     });
 });

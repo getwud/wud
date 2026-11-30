@@ -5,6 +5,7 @@ import JoiCronExpression from 'joi-cron-expression';
 const joi = JoiCronExpression(Joi);
 import cron from 'node-cron';
 import axios, { AxiosInstance } from 'axios';
+import { setupAxiosProxy } from '../../../http/proxy';
 import parse from 'parse-docker-image-name';
 import { Logger } from 'pino';
 import {
@@ -13,6 +14,7 @@ import {
     transform as transformTag,
     extractTagComponents,
     isPrerelease,
+    interpolateTagFilter,
 } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -28,6 +30,12 @@ import {
     wudWatchDigestCanonical,
     wudLinkTemplate,
     wudLinkTemplateCanonical,
+    wudLinkChangelog,
+    wudLinkChangelogCanonical,
+    wudLinkUpstream,
+    wudLinkUpstreamCanonical,
+    wudLinkDoc,
+    wudLinkDocCanonical,
     wudDisplayName,
     wudDisplayNameCanonical,
     wudDisplayIcon,
@@ -45,10 +53,22 @@ import {
     validate as validateContainer,
     fullName,
     Container,
+    hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
+import {
+    findRegistryProvider,
+    resolveRegistry,
+    isRegistryRegistered,
+} from '../../../registries/registryProvider';
+import {
+    resolveCandidateTag,
+    resolveUpdateCandidatesByKind,
+    isNonContainerArtifactError,
+} from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
+import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import Component, { ComponentConfiguration } from '../../../registry/Component';
 
 // ─── Types & constants ────────────────────────────────────────────────────────
@@ -116,6 +136,14 @@ function getRegistries() {
     return registry.getState().registry;
 }
 
+function getRegistry(registryName: string) {
+    return resolveRegistry(registryName, getRegistries());
+}
+
+function hasRegistry(registryName?: string) {
+    return isRegistryRegistered(registryName, getRegistries());
+}
+
 /**
  * Determine if a task should be watched based on the meta value and watchByDefault.
  */
@@ -154,6 +182,32 @@ export function extractDigestFromImage(image: string): string | undefined {
     const digestPart = image.substring(atIndex + 1);
     if (digestPart.startsWith('sha256:')) return digestPart;
     return undefined;
+}
+
+/**
+ * Determine if the image of a Nomad task differs from the image of
+ * its store entry (e.g. after the task image has been updated).
+ * The container id is stable across task updates, so a stale store entry
+ * must be detected by comparing:
+ *   - the image id (imageName, which includes pinned digest if present)
+ *   - the tag (a new tag can share the digest of the old one, e.g. 16 -> 16.4)
+ *   - the pinned digest (if present in the image spec)
+ */
+export function isTaskImageChanged(
+    containerInStore: Container,
+    imageName: string,
+    tagName?: string,
+): boolean {
+    const currentTag =
+        tagName ?? (parse(imageName.split('@')[0])?.tag || 'latest');
+    const pinnedDigest = extractDigestFromImage(imageName);
+    return (
+        containerInStore.image?.id !== imageName ||
+        containerInStore.image?.tag?.value !== currentTag ||
+        (pinnedDigest !== undefined &&
+            containerInStore.image?.digest?.repo !== pinnedDigest &&
+            containerInStore.image?.digest?.value !== pinnedDigest)
+    );
 }
 
 /**
@@ -321,6 +375,7 @@ export class Nomad extends Watcher {
             httpsAgent,
             timeout: 10000,
         });
+        setupAxiosProxy(this.apiClient);
     }
 
     async deregisterComponent() {
@@ -383,7 +438,7 @@ export class Nomad extends Watcher {
         }
     }
 
-    async watchContainer(container: Container) {
+    protected async checkContainer(container: Container) {
         const logContainer = this.log.child({
             container: fullName(container),
         }) as Logger;
@@ -571,6 +626,12 @@ export class Nomad extends Watcher {
             wudTagTransformCanonical,
         );
         const linkTemplate = getMeta(wudLinkTemplate, wudLinkTemplateCanonical);
+        const changelogUrl = getMeta(
+            wudLinkChangelog,
+            wudLinkChangelogCanonical,
+        );
+        const upstreamUrl = getMeta(wudLinkUpstream, wudLinkUpstreamCanonical);
+        const documentationUrl = getMeta(wudLinkDoc, wudLinkDocCanonical);
         const displayName = getMeta(wudDisplayName, wudDisplayNameCanonical);
         const displayIcon = getMeta(wudDisplayIcon, wudDisplayIconCanonical);
         const triggerInclude = getMeta(
@@ -593,27 +654,101 @@ export class Nomad extends Watcher {
         );
 
         const containerInStore = storeContainer.getContainer(containerId);
+        const imageChanged =
+            containerInStore !== undefined &&
+            isTaskImageChanged(containerInStore, imageName);
+        if (imageChanged && this.log && typeof this.log.info === 'function') {
+            this.log.info(
+                `Container ${containerId} image changed, re-evaluating container`,
+            );
+        }
         if (
             containerInStore !== undefined &&
-            containerInStore.error === undefined
+            containerInStore.error === undefined &&
+            !imageChanged
         ) {
-            this.log.debug(`Container ${containerId} already in store`);
-            if (containerInStore.watcher !== this.name) {
-                containerInStore.watcher = this.name;
-                storeContainer.updateContainer(containerInStore);
+            const storeRegistryName = containerInStore.image?.registry?.name;
+            if (storeRegistryName && !hasRegistry(storeRegistryName)) {
+                if (this.log && typeof this.log.info === 'function') {
+                    this.log.info(
+                        `Container ${containerId} registry (${storeRegistryName}) is no longer registered, re-evaluating container`,
+                    );
+                }
+            } else {
+                this.log.debug(`Container ${containerId} already in store`);
+                let isUpdated = false;
+                if (containerInStore.watcher !== this.name) {
+                    containerInStore.watcher = this.name;
+                    isUpdated = true;
+                }
+                if (storeRegistryName) {
+                    const resolvedRegistry = getRegistry(storeRegistryName);
+                    if (
+                        resolvedRegistry?.getId &&
+                        typeof resolvedRegistry.getId === 'function' &&
+                        containerInStore.image.registry.name !==
+                            resolvedRegistry.getId()
+                    ) {
+                        containerInStore.image.registry.name =
+                            resolvedRegistry.getId();
+                        isUpdated = true;
+                    }
+                }
+                const watchDigestMeta = getMeta(
+                    wudWatchDigest,
+                    wudWatchDigestCanonical,
+                );
+                let watchDigest = false;
+                if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
+                    watchDigest = watchDigestMeta.toLowerCase() === 'true';
+                } else if (!containerInStore.image?.tag?.semver) {
+                    const registryProvider = findRegistryProvider(
+                        containerInStore.image?.registry?.url,
+                        getRegistries(),
+                    );
+                    if (registryProvider) {
+                        watchDigest = registryProvider.shouldWatchDigest(
+                            undefined,
+                            containerInStore.image?.name,
+                            this.configuration.watchdigestdefault,
+                        );
+                    } else if (
+                        this.configuration.watchdigestdefault !== undefined
+                    ) {
+                        watchDigest = this.configuration.watchdigestdefault;
+                    }
+                }
+                if (
+                    containerInStore.image?.digest &&
+                    containerInStore.image.digest.watch !== watchDigest
+                ) {
+                    containerInStore.image.digest.watch = watchDigest;
+                    isUpdated = true;
+                }
+
+                if (isUpdated) {
+                    storeContainer.updateContainer(containerInStore);
+                }
+                return containerInStore;
             }
-            return containerInStore;
         }
 
-        let parsedImage = parse(imageName);
+        const imageWithoutDigest = imageName.split('@')[0];
+        let parsedImage = parse(imageWithoutDigest);
         const tagName =
             parsedImage && parsedImage.tag ? parsedImage.tag : 'latest';
 
-        if (!parsedImage) {
-            parsedImage = { domain: '', path: imageName, tag: tagName };
+        if (!parsedImage || !parsedImage.path) {
+            parsedImage = {
+                domain: '',
+                path: imageWithoutDigest,
+                tag: tagName,
+            };
         }
 
-        const parsedTag = parseSemver(transformTag(transformTags, tagName));
+        const parsedTag = parseSemver(
+            transformTag(transformTags, tagName, task.Name),
+        );
         const isSemver = parsedTag !== null && parsedTag !== undefined;
 
         const watchDigestMeta = getMeta(
@@ -623,11 +758,21 @@ export class Nomad extends Watcher {
         let watchDigest = false;
         if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
             watchDigest = watchDigestMeta.toLowerCase() === 'true';
-        } else if (
-            !isSemver &&
-            this.configuration.watchdigestdefault !== undefined
-        ) {
-            watchDigest = this.configuration.watchdigestdefault;
+        } else if (!isSemver) {
+            const domain = parsedImage.domain || 'registry-1.docker.io';
+            const registryProvider = findRegistryProvider(
+                domain,
+                getRegistries(),
+            );
+            if (registryProvider) {
+                watchDigest = registryProvider.shouldWatchDigest(
+                    undefined,
+                    parsedImage.path,
+                    this.configuration.watchdigestdefault,
+                );
+            } else if (this.configuration.watchdigestdefault !== undefined) {
+                watchDigest = this.configuration.watchdigestdefault;
+            }
         }
 
         const currentDigest = extractDigestFromImage(imageName);
@@ -645,6 +790,9 @@ export class Nomad extends Watcher {
             excludeTags,
             transformTags,
             linkTemplate,
+            changelogUrl,
+            upstreamUrl,
+            documentationUrl,
             triggerInclude,
             triggerExclude,
             image: {
@@ -662,6 +810,12 @@ export class Nomad extends Watcher {
                 },
                 architecture,
                 os: 'linux',
+                version:
+                    typeof mergedMeta?.['org.opencontainers.image.version'] ===
+                        'string' &&
+                    mergedMeta['org.opencontainers.image.version'].trim() !== ''
+                        ? mergedMeta['org.opencontainers.image.version'].trim()
+                        : undefined,
             },
             labels: mergedMeta,
             snoozedVersion: containerInStore?.snoozedVersion,
@@ -675,15 +829,15 @@ export class Nomad extends Watcher {
     // ─── Version lookup & Tag filtering ───────────────────────────────────────
 
     async findNewVersion(container: Container, logContainer: any) {
-        const registries = getRegistries();
-        const registryProvider = registries[container.image.registry.name];
-        const result: any = { tag: container.image.tag.value };
-
-        if (!registryProvider) {
+        let registryProvider;
+        try {
+            registryProvider = getRegistry(container.image.registry.name);
+        } catch {
             throw new Error(
                 `Unsupported registry (${container.image.registry.name})`,
             );
         }
+        const result: any = { tag: container.image.tag.value };
 
         const watchDigestMeta =
             container.labels?.[wudWatchDigest] ??
@@ -691,14 +845,17 @@ export class Nomad extends Watcher {
         let watchDigest = false;
         if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
             watchDigest = watchDigestMeta.toLowerCase() === 'true';
-        } else if (container.image.digest?.watch !== undefined) {
-            watchDigest = container.image.digest.watch;
         } else if (!container.image.tag.semver) {
             watchDigest = registryProvider.shouldWatchDigest(
                 undefined,
                 container.image.name,
                 this.configuration.watchdigestdefault,
             );
+        }
+        if (container.image.digest) {
+            container.image.digest.watch = watchDigest;
+        } else {
+            container.image.digest = { watch: watchDigest };
         }
 
         if (!container.image.tag.semver && !watchDigest) {
@@ -719,34 +876,115 @@ export class Nomad extends Watcher {
             logContainer,
         );
 
+        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
+            await resolveCandidateTag(
+                registryProvider,
+                container.image,
+                tagsCandidates,
+                logContainer,
+            );
+
+        // Keep the best candidate per semver kind (major / minor / patch)
+        if (candidateTag && container.image.tag.semver) {
+            const candidatesByKind = await resolveUpdateCandidatesByKind(
+                registryProvider,
+                container,
+                tagsCandidates,
+                candidateTag,
+                logContainer,
+            );
+            if (Object.keys(candidatesByKind).length > 0) {
+                result.candidates = candidatesByKind;
+            }
+        }
+
+        if (candidateTag) {
+            result.tag = candidateTag;
+            if (candidateRemoteDigest?.digest) {
+                result.digest = candidateRemoteDigest.digest;
+                result.created = candidateRemoteDigest.created;
+                if (candidateRemoteDigest.indexDigest) {
+                    result.indexDigest = candidateRemoteDigest.indexDigest;
+                }
+            }
+            await resolveCandidateConfig({
+                registryProvider,
+                container,
+                candidateTag,
+                candidateRemoteDigest,
+                result,
+                logContainer,
+            });
+        }
+
         if (watchDigest && container.image.digest.repo) {
             const imageToGetDigestFrom = JSON.parse(
                 JSON.stringify(container.image),
             );
-            if (tagsCandidates.length > 0) {
-                [imageToGetDigestFrom.tag.value] = tagsCandidates;
+            if (candidateTag) {
+                imageToGetDigestFrom.tag.value = candidateTag;
             }
-            const remoteDigest =
-                await registryProvider.getImageManifestDigest(
-                    imageToGetDigestFrom,
-                );
+            let remoteDigest = candidateRemoteDigest;
+            if (!remoteDigest) {
+                try {
+                    remoteDigest =
+                        await registryProvider.getImageManifestDigest(
+                            imageToGetDigestFrom,
+                        );
+                } catch (e: any) {
+                    if (isNonContainerArtifactError(e)) {
+                        logContainer.warn(
+                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
+                        );
+                        return result;
+                    }
+                    throw e;
+                }
+            }
             result.digest = remoteDigest.digest;
             result.created = remoteDigest.created;
+            if (remoteDigest.indexDigest) {
+                result.indexDigest = remoteDigest.indexDigest;
+            }
 
             if (remoteDigest.version === 2) {
-                const digestV2 = await registryProvider.getImageManifestDigest(
-                    imageToGetDigestFrom,
-                    container.image.digest.repo,
-                );
-                container.image.digest.value = digestV2.digest;
+                if (
+                    remoteDigest.indexDigest &&
+                    container.image.digest.repo === remoteDigest.indexDigest
+                ) {
+                    container.image.digest.value = remoteDigest.digest;
+                } else if (
+                    container.image.digest.repo === remoteDigest.digest
+                ) {
+                    container.image.digest.value = remoteDigest.digest;
+                } else {
+                    try {
+                        const digestV2 =
+                            await registryProvider.getImageManifestDigest(
+                                imageToGetDigestFrom,
+                                container.image.digest.repo,
+                            );
+                        container.image.digest.value =
+                            digestV2?.digest || container.image.digest.repo;
+                    } catch {
+                        container.image.digest.value =
+                            container.image.digest.repo;
+                    }
+                }
             } else {
                 container.image.digest.value = container.image.digest.repo;
             }
+
+            await resolveDigestConfig({
+                registryProvider,
+                container,
+                imageToGetDigestFrom,
+                remoteDigest,
+                result,
+                logContainer,
+            });
         }
 
-        if (tagsCandidates && tagsCandidates.length > 0) {
-            [result.tag] = tagsCandidates;
-        }
         return result;
     }
 
@@ -758,14 +996,22 @@ export class Nomad extends Watcher {
         let filteredTags = tags;
 
         if (container.includeTags) {
-            const includeTagsRegex = new RegExp(container.includeTags);
+            const includePattern = interpolateTagFilter(
+                container.includeTags,
+                container,
+            );
+            const includeTagsRegex = new RegExp(includePattern);
             filteredTags = filteredTags.filter((tag) =>
                 includeTagsRegex.test(tag),
             );
         }
 
         if (container.excludeTags) {
-            const excludeTagsRegex = new RegExp(container.excludeTags);
+            const excludePattern = interpolateTagFilter(
+                container.excludeTags,
+                container,
+            );
+            const excludeTagsRegex = new RegExp(excludePattern);
             filteredTags = filteredTags.filter(
                 (tag) => !excludeTagsRegex.test(tag),
             );
@@ -834,12 +1080,13 @@ export class Nomad extends Watcher {
 
             filteredTags = filteredTags.filter(
                 (tag) =>
-                    parseSemver(transformTag(container.transformTags, tag)) !==
-                    null,
+                    parseSemver(
+                        transformTag(container.transformTags, tag, container),
+                    ) !== null,
             );
 
-            // Keep only tags with the same number of numeric segments
-            if (currentComponents.version) {
+            // Keep only tags with the same number of numeric segments (when no custom includeTags regex is specified)
+            if (!container.includeTags && currentComponents.version) {
                 const referenceGroups =
                     currentComponents.version.split('.').length;
 
@@ -855,10 +1102,12 @@ export class Nomad extends Watcher {
                 const tagTransformed = transformTag(
                     container.transformTags,
                     tag,
+                    container,
                 );
                 const currentTransformed = transformTag(
                     container.transformTags,
                     container.image.tag.value,
+                    container,
                 );
                 return (
                     tagTransformed !== currentTransformed &&
@@ -868,8 +1117,8 @@ export class Nomad extends Watcher {
 
             filteredTags.sort((t1, t2) => {
                 const greater = isGreaterSemver(
-                    transformTag(container.transformTags, t2),
-                    transformTag(container.transformTags, t1),
+                    transformTag(container.transformTags, t2, container),
+                    transformTag(container.transformTags, t1, container),
                 );
                 return greater ? 1 : -1;
             });
@@ -882,8 +1131,9 @@ export class Nomad extends Watcher {
 
     private normalizeContainer(container: Container): Container {
         const containerWithNormalizedImage = container;
-        const registryProvider = Object.values(getRegistries()).find(
-            (provider) => provider.match(container.image.registry.url),
+        const registryProvider = findRegistryProvider(
+            container.image.registry.url,
+            getRegistries(),
         );
         if (!registryProvider) {
             this.log.warn(
@@ -920,9 +1170,20 @@ export class Nomad extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            const isUpdateAvailable = Boolean(
+                containerWithResult.updateAvailable,
+            );
+            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
+                containerInDb,
+                containerWithResult,
+            );
+            const resultChanged = Boolean(
+                containerInDb.resultChanged &&
+                containerInDb.resultChanged(containerReport.container),
+            );
             containerReport.changed =
-                containerInDb.resultChanged(containerReport.container) &&
-                containerWithResult.updateAvailable;
+                (resultChanged || transitionedOutOfCooldown) &&
+                isUpdateAvailable;
         }
         return containerReport;
     }

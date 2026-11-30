@@ -8,10 +8,82 @@ import {
     getUserByUsername,
     createUser,
     updateUser,
+    deleteSessionsByUserId,
+    verifyPassword,
 } from './user';
 import logger from '../log';
 
 const log = logger.child({ component: 'auth-bootstrap' });
+
+async function bootstrapLocalAdmin(
+    username: string,
+    password: string | undefined,
+    hash: string | undefined,
+    sourceLabel: string,
+): Promise<void> {
+    const existing = await getUserByUsername(username);
+    if (!existing) {
+        log.info(
+            `Bootstrapping administrator user '${username}' from ${sourceLabel}`,
+        );
+        await createUser({
+            username,
+            password,
+            passwordHash: hash,
+            role: 'admin',
+            provider: 'local',
+        });
+        return;
+    }
+
+    if (existing.provider !== 'local') {
+        const errorMessage = `Cannot bootstrap local administrator '${username}': username is already occupied by a '${existing.provider}' account`;
+        log.error(errorMessage);
+        throw new Error(errorMessage);
+    }
+
+    const credentialChanged = password
+        ? !(existing.passwordHash
+              ? await verifyPassword(password, existing.passwordHash)
+              : false)
+        : existing.passwordHash !== hash;
+    const roleChanged = existing.role !== 'admin';
+
+    if (!credentialChanged && !roleChanged) {
+        log.debug(
+            `Bootstrap administrator '${username}' is already up to date`,
+        );
+        return;
+    }
+
+    const updateData: {
+        role?: 'admin';
+        password?: string;
+        passwordHash?: string;
+    } = {};
+    if (roleChanged) {
+        updateData.role = 'admin';
+    }
+    if (credentialChanged) {
+        if (password) {
+            updateData.password = password;
+        } else if (hash) {
+            updateData.passwordHash = hash;
+        }
+    }
+
+    log.info(
+        `Ensuring administrator role and updating credentials for '${username}'`,
+    );
+    await updateUser(existing.id, updateData);
+
+    if (credentialChanged) {
+        const revokedCount = await deleteSessionsByUserId(existing.id);
+        log.info(
+            `Invalidated ${revokedCount} active session(s) for '${username}' after bootstrap credential update`,
+        );
+    }
+}
 
 /**
  * Bootstrap authentication state on startup.
@@ -27,28 +99,12 @@ export async function bootstrapAuth(): Promise<void> {
     // 1. Check for dedicated Admin env vars
     const adminConfig = get('wud.auth.admin', wudEnvVars) as any;
     if (adminConfig?.user && (adminConfig?.password || adminConfig?.hash)) {
-        const existing = await getUserByUsername(adminConfig.user);
-        if (!existing) {
-            log.info(
-                `Bootstrapping administrator user '${adminConfig.user}' from environment`,
-            );
-            await createUser({
-                username: adminConfig.user,
-                password: adminConfig.password,
-                passwordHash: adminConfig.hash,
-                role: 'admin',
-                provider: 'local',
-            });
-        } else {
-            log.info(
-                `Ensuring administrator role and updating credentials for '${adminConfig.user}'`,
-            );
-            await updateUser(existing.id, {
-                role: 'admin',
-                password: adminConfig.password,
-                passwordHash: adminConfig.hash,
-            });
-        }
+        await bootstrapLocalAdmin(
+            adminConfig.user,
+            adminConfig.password,
+            adminConfig.hash,
+            'environment',
+        );
     }
 
     // 2. Check for legacy basic authentication configs (single or multi-user: WUD_AUTH_BASIC_{name}_USER / HASH)
@@ -68,7 +124,7 @@ export async function bootstrapAuth(): Promise<void> {
                 hash: authConfigs.basic.hash,
             });
         }
-        for (const [key, val] of Object.entries(authConfigs.basic)) {
+        for (const [, val] of Object.entries(authConfigs.basic)) {
             if (val && typeof val === 'object' && (val as any).user) {
                 entries.push({
                     user: (val as any).user,
@@ -79,28 +135,12 @@ export async function bootstrapAuth(): Promise<void> {
         }
         for (const entry of entries) {
             if (entry.user && (entry.password || entry.hash)) {
-                const existing = await getUserByUsername(entry.user);
-                if (!existing) {
-                    log.info(
-                        `Bootstrapping administrator user '${entry.user}' from basic auth configuration`,
-                    );
-                    await createUser({
-                        username: entry.user,
-                        password: entry.password,
-                        passwordHash: entry.hash,
-                        role: 'admin',
-                        provider: 'local',
-                    });
-                } else {
-                    log.info(
-                        `Ensuring administrator role and updating credentials for '${entry.user}'`,
-                    );
-                    await updateUser(existing.id, {
-                        role: 'admin',
-                        password: entry.password,
-                        passwordHash: entry.hash,
-                    });
-                }
+                await bootstrapLocalAdmin(
+                    entry.user,
+                    entry.password,
+                    entry.hash,
+                    'basic auth configuration',
+                );
             }
         }
     }

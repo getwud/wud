@@ -63,14 +63,43 @@
           <span>
             :
             <v-chip label variant="outlined" color="info" disabled>
-              {{ container.image.tag.value }}
+              {{ currentVersion }}
             </v-chip>
           </span>
-        </div>
-        
-        <v-spacer />
-        
-        <div class="d-flex align-center" style="gap: 8px">
+          <v-tooltip v-if="container.isOfficial" bottom>
+            <template v-slot:activator="{ props }">
+              <v-chip
+                label
+                variant="outlined"
+                color="info"
+                class="ml-1"
+                v-bind="props"
+              >
+                <v-icon start size="small">mdi-check-decagram</v-icon>
+                Official
+              </v-chip>
+            </template>
+            <span class="text-caption">Official Docker Image</span>
+          </v-tooltip>
+          <v-tooltip v-if="container.image.upstream" bottom>
+            <template v-slot:activator="{ props }">
+              <v-chip
+                label
+                variant="outlined"
+                color="info"
+                class="ml-1"
+                v-bind="props"
+              >
+                <v-icon start size="small">mdi-source-branch</v-icon>
+                <span v-if="smAndUp">Tracks {{ container.image.upstream.name }}</span>
+              </v-chip>
+            </template>
+            <span class="text-caption">
+              Locally built image tracking upstream
+              {{ container.image.upstream.name }}:{{ container.image.upstream.tag }}.
+              Updates require a rebuild.
+            </span>
+          </v-tooltip>
           <span v-if="smAndUp && container.updateAvailable" class="d-flex align-center" style="gap: 4px">
             <v-icon>mdi-arrow-right</v-icon>
             <v-tooltip bottom>
@@ -81,7 +110,7 @@
                   :color="newVersionClass"
                   v-bind="props"
                   @click="
-                    copyToClipboard('container new version', newVersion);
+                    copyToClipboard('container new version', formattedNewVersion.copyValue);
                     $event.stopImmediatePropagation();
                   "
                 >
@@ -89,10 +118,14 @@
                   <v-icon end size="small">mdi-clipboard-outline</v-icon>
                 </v-chip>
               </template>
-              <span class="text-caption">Copy to clipboard</span>
+              <span class="text-caption">{{ newVersionTooltip }}</span>
             </v-tooltip>
           </span>
-
+        </div>
+        
+        <v-spacer />
+        
+        <div class="d-flex align-center" style="gap: 8px">
           <span
             v-if="smAndUp && oldestFirst"
             class="text-caption"
@@ -148,6 +181,9 @@
                 :update-available="container.updateAvailable"
                 :is-cooling-down="container.isCoolingDown"
                 :cooling-down-until="container.coolingDownUntil"
+                :upstream="container.image.upstream"
+                :can-write="canWrite"
+                @override-cooldown="dialogUpdate = true"
               />
             </v-window-item>
             <v-window-item>
@@ -168,16 +204,58 @@
             <v-row>
               <v-col class="text-center">
                 <v-btn
-                  v-if="container.updateAvailable && canWrite"
+                  v-if="(container.updateAvailable || container.isCoolingDown) && canWrite"
                   small
                   color="primary"
                   variant="flat"
                   class="mr-2"
-                  title="Update container"
+                  :title="container.isCoolingDown ? (container.image.upstream ? 'Override cooldown and rebuild' : 'Override cooldown and update') : container.image.upstream ? 'Rebuild from the new upstream version' : 'Update container'"
                   @click="dialogUpdate = true"
                 >
-                  Update
-                  <v-icon right>mdi-package-down</v-icon>
+                  {{ container.isCoolingDown ? (container.image.upstream ? 'Rebuild now' : 'Update now') : container.image.upstream ? 'Rebuild' : 'Update' }}
+                  <v-icon right>{{ container.isCoolingDown ? 'mdi-lightning-bolt' : container.image.upstream ? 'mdi-source-branch' : 'mdi-package-down' }}</v-icon>
+                </v-btn>
+
+                <v-btn
+                  v-if="docUrl"
+                  small
+                  color="secondary"
+                  variant="outlined"
+                  class="mr-2"
+                  title="Documentation"
+                  :href="docUrl"
+                  target="_blank"
+                >
+                  Docs
+                  <v-icon right>mdi-book-open-page-variant</v-icon>
+                </v-btn>
+
+                <v-btn
+                  v-if="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl"
+                  small
+                  color="secondary"
+                  variant="outlined"
+                  class="mr-2"
+                  :title="container.updateAvailable ? ('Release notes' + (container.result?.tag ? ' (' + container.result.tag + ')' : '')) : 'Changelog'"
+                  :href="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl"
+                  target="_blank"
+                >
+                  {{ container.updateAvailable ? 'Release notes' : 'Changelog' }}
+                  <v-icon right>mdi-history</v-icon>
+                </v-btn>
+
+                <v-btn
+                  v-if="container.upstreamUrl"
+                  small
+                  color="secondary"
+                  variant="outlined"
+                  class="mr-2"
+                  title="Source Code"
+                  :href="container.upstreamUrl"
+                  target="_blank"
+                >
+                  Source
+                  <v-icon right>mdi-code-tags</v-icon>
                 </v-btn>
 
                 <v-dialog
@@ -240,7 +318,7 @@
                 </v-dialog>
 
                 <container-update-dialog
-                  v-if="container.updateAvailable && canWrite"
+                  v-if="(container.updateAvailable || container.isCoolingDown) && canWrite"
                   v-model="dialogUpdate"
                   :container="container"
                   :new-version="newVersion"
@@ -258,6 +336,13 @@
 import { useDisplay } from "vuetify";
 import { getRegistryProviderIcon } from "@/services/registry";
 import { getUser } from "@/services/auth";
+import { copyToClipboard } from "@/services/clipboard";
+import {
+  formatCurrentVersion,
+  formatNewVersion,
+  FormattedNewVersion,
+  VersionFilters,
+} from "@/services/version";
 import ContainerDetail from "@/components/ContainerDetail.vue";
 import ContainerError from "@/components/ContainerError.vue";
 import ContainerImage from "@/components/ContainerImage.vue";
@@ -341,31 +426,34 @@ export default defineComponent({
       return icon;
     },
 
-    newVersion() {
-      let newVersion = "unknown";
-      if (
-        this.container.result.created &&
-        this.container.image.created !== this.container.result.created
-      ) {
-        newVersion = (this as any).$filters.dateTime(
-          this.container.result.created,
-        );
+    currentVersion(): string {
+      return (
+        formatCurrentVersion(this.container).inlineLabel ||
+        this.container.image?.tag?.value ||
+        ""
+      );
+    },
+
+    formattedNewVersion(): FormattedNewVersion {
+      const filters =
+        (this as unknown as { $filters?: VersionFilters }).$filters || {};
+      return formatNewVersion(this.container, 15, filters);
+    },
+
+    newVersion(): string {
+      return this.formattedNewVersion.inlineLabel;
+    },
+
+    newVersionTooltip(): string {
+      if (this.formattedNewVersion.tooltip) {
+        return `${this.formattedNewVersion.tooltip} — click to copy`;
       }
-      if (this.container.updateKind) {
-        newVersion = this.container.updateKind.remoteValue;
-      }
-      if (this.container.updateKind.kind === "digest") {
-        newVersion = (this as any).$filters.short(newVersion, 15);
-      }
-      return newVersion;
+      return "Copy to clipboard";
     },
 
     newVersionClass() {
       let color = "warning";
-      if (
-        this.container.updateKind &&
-        this.container.updateKind.kind === "tag"
-      ) {
+      if (this.container.updateKind?.semverDiff) {
         switch (this.container.updateKind.semverDiff) {
           case "major":
             color = "error";
@@ -376,9 +464,19 @@ export default defineComponent({
           case "patch":
             color = "success";
             break;
+          case "rebuild":
+          case "same":
+            color = "info";
+            break;
         }
       }
       return color;
+    },
+
+    docUrl(): string | undefined {
+      return (
+        this.container.documentationUrl || this.container.link || undefined
+      );
     },
   },
 
@@ -387,9 +485,17 @@ export default defineComponent({
       this.$emit("delete-container");
     },
 
-    copyToClipboard(kind: string, value: string) {
-      navigator.clipboard.writeText(value);
-      (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+    async copyToClipboard(kind: string, value: string) {
+      const copied = await copyToClipboard(value);
+      if (copied) {
+        (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+      } else {
+        (this as any).$eventBus.emit(
+          "notify",
+          `Unable to copy ${kind} to clipboard`,
+          "warning"
+        );
+      }
     },
 
     collapseDetail() {

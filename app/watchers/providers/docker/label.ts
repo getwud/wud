@@ -34,6 +34,21 @@ export const wudWatchDigest = 'wud.watch.digest';
 export const wudLinkTemplate = 'wud.link.template';
 
 /**
+ * Optional link pointing to container changelog / release notes.
+ */
+export const wudLinkChangelog = 'wud.link.changelog';
+
+/**
+ * Optional link pointing to upstream source code repository.
+ */
+export const wudLinkUpstream = 'wud.link.upstream';
+
+/**
+ * Optional link pointing to documentation.
+ */
+export const wudLinkDoc = 'wud.link.doc';
+
+/**
  * Optional friendly name to display.
  */
 export const wudDisplayName = 'wud.display.name';
@@ -68,3 +83,24 @@ export const wudStack = 'wud.stack';
  */
 export const wudWatchDelay = 'wud.watch.delay';
 export const wudTagDelay = 'wud.tag.delay';
+
+/**
+ * Enable automatic rollback when the replacement container fails its health
+ * gate. (true | false).
+ */
+export const wudRollbackEnable = 'wud.rollback.enable';
+
+/**
+ * Health-check deadline (ms) for containers that declare a HEALTHCHECK.
+ */
+export const wudRollbackWindow = 'wud.rollback.window';
+
+/**
+ * Health-check poll interval (ms).
+ */
+export const wudRollbackInterval = 'wud.rollback.interval';
+
+/**
+ * Smoke-test duration (ms) for containers without a HEALTHCHECK.
+ */
+export const wudRollbackGrace = 'wud.rollback.grace';

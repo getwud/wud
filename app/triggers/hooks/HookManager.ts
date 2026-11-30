@@ -4,10 +4,13 @@ import Joi from 'joi';
 import { Logger } from 'pino';
 import { Container } from '../../model/container';
 import { getState } from '../../registry';
+import { getSelfContainerId, isSelfContainer } from '../providers/docker/self';
+
+const HEX_ID_REGEX = /^[0-9a-f]{12,64}$/i;
 
 export interface Hook {
     type: 'exec' | 'trigger';
-    phase: 'pre' | 'post';
+    phase: 'pre' | 'post' | 'failure' | 'rollback';
     command?: string;
     target?: string;
     trigger?: string;
@@ -18,11 +21,12 @@ export interface HookContext {
     triggerName: string;
     dockerApi?: Dockerode;
     log: Logger;
+    selfContainerId?: string;
 }
 
 export const hookSchema = Joi.object({
     type: Joi.string().valid('exec', 'trigger').required(),
-    phase: Joi.string().valid('pre', 'post').required(),
+    phase: Joi.string().valid('pre', 'post', 'failure', 'rollback').required(),
     command: Joi.string().when('type', {
         is: 'exec',
         then: Joi.required(),
@@ -60,8 +64,10 @@ export function parseContainerHooks(labels?: Record<string, string>): Hook[] {
             const hook = hookMap.get(index)!;
             if (prop === 'phase') {
                 const normalized = value.toLowerCase();
-                if (normalized === 'pre' || normalized === 'post') {
-                    hook.phase = normalized;
+                if (
+                    ['pre', 'post', 'failure', 'rollback'].includes(normalized)
+                ) {
+                    hook.phase = normalized as any;
                 }
             } else if (prop === 'type') {
                 const normalized = value.toLowerCase();
@@ -113,7 +119,7 @@ export function parseContainerHooks(labels?: Record<string, string>): Hook[] {
  * Get all hooks applicable for a given phase, merging trigger global hooks with container labels.
  */
 export function getHooksForPhase(
-    phase: 'pre' | 'post',
+    phase: 'pre' | 'post' | 'failure' | 'rollback',
     container: Container,
     globalHooks?: Hook[],
 ): Hook[] {
@@ -136,6 +142,7 @@ async function executeExecHook(
     dockerApi: Dockerode,
     triggerName: string,
     log: Logger,
+    selfContainerId?: string,
 ): Promise<void> {
     const isSelfTarget =
         !hook.target ||
@@ -148,6 +155,31 @@ async function executeExecHook(
         : hook.target!;
 
     const targetContainer = dockerApi.getContainer(targetIdOrName);
+
+    const selfId =
+        selfContainerId ?? (await getSelfContainerId(dockerApi, log));
+
+    let resolvedTargetId: string | undefined;
+    if (typeof targetContainer.inspect === 'function') {
+        const targetInspect = await targetContainer.inspect();
+        resolvedTargetId = targetInspect?.Id;
+    }
+
+    const targetsWudSelf =
+        (resolvedTargetId !== undefined &&
+            isSelfContainer(resolvedTargetId, selfId)) ||
+        (HEX_ID_REGEX.test(targetIdOrName) &&
+            isSelfContainer(targetIdOrName, selfId)) ||
+        (isSelfTarget &&
+            Boolean(container.id) &&
+            HEX_ID_REGEX.test(container.id) &&
+            isSelfContainer(container.id, selfId));
+
+    if (targetsWudSelf) {
+        throw new Error(
+            `Refusing to execute ${hook.phase}-update exec hook targeting WUD's own container (${targetIdOrName})`,
+        );
+    }
 
     const imageName = container.image?.name || '';
     const imageRegistry = container.image?.registry?.name || '';
@@ -387,10 +419,32 @@ export class HookManager {
     }
 
     /**
+     * Run all failure hooks. Throws an Error if any hook fails.
+     */
+    static async runFailureHooks(
+        container: Container,
+        globalHooks: Hook[] | undefined,
+        context: HookContext,
+    ): Promise<void> {
+        return this.runHooks('failure', container, globalHooks, context);
+    }
+
+    /**
+     * Run all rollback hooks. Throws an Error if any hook fails.
+     */
+    static async runRollbackHooks(
+        container: Container,
+        globalHooks: Hook[] | undefined,
+        context: HookContext,
+    ): Promise<void> {
+        return this.runHooks('rollback', container, globalHooks, context);
+    }
+
+    /**
      * Run hooks for a specific phase in sequential order.
      */
     static async runHooks(
-        phase: 'pre' | 'post',
+        phase: 'pre' | 'post' | 'failure' | 'rollback',
         container: Container,
         globalHooks: Hook[] | undefined,
         context: HookContext,
@@ -417,6 +471,7 @@ export class HookManager {
                     context.dockerApi,
                     context.triggerName,
                     context.log,
+                    context.selfContainerId,
                 );
             } else if (hook.type === 'trigger') {
                 await executeTriggerHook(

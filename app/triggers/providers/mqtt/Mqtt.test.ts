@@ -1,7 +1,9 @@
 //@ts-nocheck
 import mqttClient from 'mqtt';
 import log from '../../../log';
+import { get } from '../../../configuration';
 import { flatten } from '../../../model/container';
+import { emitContainerAdded, emitContainerUpdated } from '../../../event';
 
 jest.mock('mqtt');
 import Mqtt from './Mqtt';
@@ -16,6 +18,8 @@ const configurationValid = {
     clientid: 'wud',
     hass: {
         discovery: false,
+        entities: 'all',
+        discovery_entities: 'all',
         enabled: false,
         prefix: 'homeassistant',
         deviceid: 'wud',
@@ -62,8 +66,14 @@ const containerData = [
 beforeEach(async () => {
     jest.resetAllMocks();
     const mockClient = {
+        connected: true,
         on: jest.fn(),
-        publish: jest.fn(),
+        publish: jest.fn((topic, message, options, callback) => {
+            const cb = typeof options === 'function' ? options : callback;
+            if (cb) {
+                cb();
+            }
+        }),
         subscribe: jest.fn(),
         unsubscribe: jest.fn(),
         end: jest.fn(),
@@ -71,6 +81,10 @@ beforeEach(async () => {
     };
     mqtt.client = mockClient;
     mqttClient.connect = jest.fn(() => mockClient);
+});
+
+afterEach(async () => {
+    await mqtt.deregisterComponent();
 });
 
 // generic tests removed in favor of testTriggerProvider
@@ -165,9 +179,91 @@ test.each(containerData)(
             data.topic,
             JSON.stringify(flatten(container)),
             { retain: true },
+            expect.any(Function),
         );
     },
 );
+
+test('trigger should throw error when client is not connected', async () => {
+    mqtt.client.connected = false;
+    const container = {
+        name: 'test',
+        watcher: 'local',
+    };
+    await expect(mqtt.trigger(container)).rejects.toThrow(
+        'MQTT client is not connected',
+    );
+});
+
+test('trigger should throw error when client is undefined', async () => {
+    mqtt.client = undefined;
+    const container = {
+        name: 'test',
+        watcher: 'local',
+    };
+    await expect(mqtt.trigger(container)).rejects.toThrow(
+        'MQTT client is not connected',
+    );
+});
+
+test('trigger should reject when publish yields an error', async () => {
+    mqtt.configuration = {
+        topic: 'wud/container',
+    };
+    mqtt.client = {
+        connected: true,
+        publish: jest.fn((topic, message, options, callback) => {
+            const cb = typeof options === 'function' ? options : callback;
+            if (cb) {
+                cb(new Error('Publish failed'));
+            }
+        }),
+    };
+    const container = {
+        name: 'test',
+        watcher: 'local',
+    };
+    await expect(mqtt.trigger(container)).rejects.toThrow('Publish failed');
+});
+
+test('error event should log error message and code', async () => {
+    mqtt.configuration = {
+        ...configurationValid,
+    };
+    const errorSpy = jest.spyOn(mqtt.log, 'error').mockImplementation(() => {});
+    await mqtt.initTrigger();
+    const errorHandler = mqtt.client.on.mock.calls.find(
+        ([event]) => event === 'error',
+    )[1];
+
+    errorHandler({
+        name: 'Error',
+        message: 'getaddrinfo ENOTFOUND mosquitto',
+        code: 'ENOTFOUND',
+    });
+    expect(errorSpy).toHaveBeenCalledWith(
+        'MQTT client error (getaddrinfo ENOTFOUND mosquitto)',
+    );
+
+    errorHandler({
+        name: 'Error',
+        message: 'certificate verify failed',
+        code: 'SELF_SIGNED_CERT_IN_CHAIN',
+    });
+    expect(errorSpy).toHaveBeenCalledWith(
+        'MQTT client error (certificate verify failed (SELF_SIGNED_CERT_IN_CHAIN))',
+    );
+
+    errorHandler({
+        code: 'ECONNREFUSED',
+    });
+    expect(errorSpy).toHaveBeenCalledWith('MQTT client error (ECONNREFUSED)');
+
+    errorHandler(new Error('Generic failure'));
+    expect(errorSpy).toHaveBeenCalledWith(
+        'MQTT client error (Generic failure)',
+    );
+});
 
 test('initTrigger in oneshot mode should not configure will or update connection sensor', async () => {
     const originalEnv = process.env.WUD_RUN_MODE;
@@ -257,4 +353,166 @@ test('connect event and deregisterComponent in server mode should update connect
             process.env.WUD_RUN_MODE = originalEnv;
         }
     }
+});
+
+test('triggerRollback should publish the rollback report on the rollback topic', async () => {
+    mqtt.configuration = configurationValid;
+    mqtt.client = { publish: jest.fn() };
+
+    const report = {
+        scope: 'container',
+        container: { name: 'web' },
+        status: 'succeeded',
+    };
+
+    await mqtt.triggerRollback(report);
+
+    expect(mqtt.client.publish).toHaveBeenCalledWith(
+        'wud/container/rollback',
+        JSON.stringify(report),
+    );
+});
+
+test('validateConfiguration should accept entities = summary', () => {
+    const validated = mqtt.validateConfiguration({
+        ...configurationValid,
+        hass: {
+            ...configurationValid.hass,
+            entities: 'summary',
+        },
+    });
+    expect(validated.hass.entities).toEqual('summary');
+});
+
+test('validateConfiguration should reject invalid entities', () => {
+    expect(() => {
+        mqtt.validateConfiguration({
+            ...configurationValid,
+            hass: {
+                ...configurationValid.hass,
+                entities: 'invalid',
+            },
+        });
+    }).toThrow();
+});
+
+test('validateConfiguration should accept discovery_entities = summary and map to entities = summary', () => {
+    const { entities: _, ...hassWithoutEntities } = configurationValid.hass;
+    const validated = mqtt.validateConfiguration({
+        ...configurationValid,
+        hass: {
+            ...hassWithoutEntities,
+            discovery_entities: 'summary',
+        },
+    });
+    expect(validated.hass.entities).toEqual('summary');
+    expect(validated.hass.discovery_entities).toEqual('summary');
+});
+
+test('validateConfiguration should reject invalid discovery_entities', () => {
+    expect(() => {
+        mqtt.validateConfiguration({
+            ...configurationValid,
+            hass: {
+                ...configurationValid.hass,
+                discovery_entities: 'invalid',
+            },
+        });
+    }).toThrow();
+});
+
+test('configuration parsed from env vars with HASS_ENTITIES=summary should pass validation without collision', () => {
+    const env = {
+        WUD_TRIGGER_MQTT_TEST_URL: 'mqtt://host:1883',
+        WUD_TRIGGER_MQTT_TEST_HASS_ENABLED: 'true',
+        WUD_TRIGGER_MQTT_TEST_HASS_DISCOVERY: 'true',
+        WUD_TRIGGER_MQTT_TEST_HASS_ENTITIES: 'summary',
+    };
+    const triggerConfigs = get('wud.trigger', env) as any;
+    const testConfig = triggerConfigs.mqtt.test;
+    const validated = mqtt.validateConfiguration(testConfig);
+    expect(validated.hass.enabled).toBe(true);
+    expect(validated.hass.discovery).toBe(true);
+    expect(validated.hass.entities).toEqual('summary');
+});
+
+test('containerAdded event handler should handle disconnection gracefully without crashing', async () => {
+    const trigger = new Mqtt();
+    trigger.log = log;
+    trigger.configuration = { ...configurationValid };
+    const warnSpy = jest
+        .spyOn(trigger.log, 'warn')
+        .mockImplementation(() => {});
+    await trigger.initTrigger();
+
+    trigger.client.connected = false;
+    const container = {
+        name: 'test-added',
+        watcher: 'local',
+    };
+
+    expect(() => emitContainerAdded(container)).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(warnSpy).toHaveBeenCalledWith(
+        'Cannot publish container added to MQTT (MQTT client is not connected)',
+    );
+    await trigger.deregisterComponent();
+});
+
+test('containerUpdated event handler should handle disconnection gracefully without crashing', async () => {
+    const trigger = new Mqtt();
+    trigger.log = log;
+    trigger.configuration = { ...configurationValid };
+    const warnSpy = jest
+        .spyOn(trigger.log, 'warn')
+        .mockImplementation(() => {});
+    await trigger.initTrigger();
+
+    trigger.client.connected = false;
+    const container = {
+        name: 'test-updated',
+        watcher: 'local',
+    };
+
+    expect(() => emitContainerUpdated(container)).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(warnSpy).toHaveBeenCalledWith(
+        'Cannot publish container updated to MQTT (MQTT client is not connected)',
+    );
+    await trigger.deregisterComponent();
+});
+
+test('deregisterComponent should unregister containerAdded and containerUpdated event listeners', async () => {
+    const trigger = new Mqtt();
+    trigger.log = log;
+    trigger.configuration = { ...configurationValid };
+    const customClient = {
+        connected: true,
+        on: jest.fn(),
+        publish: jest.fn(),
+        subscribe: jest.fn(),
+        unsubscribe: jest.fn(),
+        end: jest.fn(),
+        connect: jest.fn(),
+    };
+    mqttClient.connect = jest.fn(() => customClient);
+    await trigger.initTrigger();
+
+    await trigger.deregisterComponent();
+
+    const container = {
+        name: 'test-deregistered',
+        watcher: 'local',
+    };
+    emitContainerAdded(container);
+    emitContainerUpdated(container);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(customClient.publish).not.toHaveBeenCalled();
+});
+
+test('supportsBatch should be false: MQTT publishes per container, not per batch', () => {
+    expect(mqtt.supportsBatch()).toBe(false);
 });

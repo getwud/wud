@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from './db';
 import { apiTokens } from './db/schema';
@@ -161,4 +161,18 @@ export async function deleteToken(id: string, userId?: string): Promise<void> {
         db.delete(apiTokens).where(eq(apiTokens.id, id)).run();
     }
     log.info(`Revoked API token ${id}`);
+}
+
+/**
+ * Delete / revoke all API tokens belonging to a user.
+ */
+export async function deleteTokensByUserId(userId: string): Promise<number> {
+    const db = getDb();
+    const result = db
+        .delete(apiTokens)
+        .where(eq(apiTokens.userId, userId))
+        .run();
+    const revokedCount = result.changes ?? 0;
+    log.info(`Revoked ${revokedCount} API token(s) for user ${userId}`);
+    return revokedCount;
 }

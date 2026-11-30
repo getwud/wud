@@ -32,12 +32,63 @@
       
       <v-divider />
 
+      <v-sheet
+        v-if="canWrite && selectedContainers.length > 0"
+        class="d-flex align-center flex-wrap px-4 py-2 selection-bar"
+        data-testid="selection-bar"
+      >
+        <v-chip label color="primary" variant="flat" size="small" class="font-weight-bold mr-3">
+          <v-icon start size="small">mdi-checkbox-marked-outline</v-icon>
+          {{ selectedContainers.length }} selected
+        </v-chip>
+        <v-btn
+          color="primary"
+          variant="flat"
+          size="small"
+          prepend-icon="mdi-package-down"
+          class="mr-2"
+          data-testid="update-selected"
+          @click="openBatchUpdateDialog"
+        >
+          Update selected
+        </v-btn>
+        <v-btn
+          v-if="stackCompletionCandidates.length > 0"
+          color="secondary"
+          variant="tonal"
+          size="small"
+          prepend-icon="mdi-layers-plus"
+          class="mr-2"
+          data-testid="add-stacks"
+          :title="'Also select the other ' + stackCompletionCandidates.length + ' updatable container(s) of the same stack(s)'"
+          @click="addStacksToSelection"
+        >
+          Add rest of {{ selectedStacks.length === 1 ? 'stack' : 'stacks' }}
+          <span class="ml-1 text-caption">(+{{ stackCompletionCandidates.length }})</span>
+        </v-btn>
+        <v-spacer />
+        <v-btn
+          variant="text"
+          size="small"
+          prepend-icon="mdi-close"
+          data-testid="clear-selection"
+          @click="clearSelection"
+        >
+          Clear
+        </v-btn>
+      </v-sheet>
+
       <v-data-table
+        :key="groupByLabel || 'flat'"
         v-model:items-per-page="itemsPerPage"
+        v-model="selectedIds"
+        :show-select="canWrite"
+        :item-selectable="isSelectable"
         :headers="headers"
         :items="containersFiltered"
         item-value="id"
         :group-by="groupBy"
+        page-by="auto"
         hover
         class="bg-surface"
         @click:row="onRowClick"
@@ -128,34 +179,131 @@
                   :margin-right="8"
                 />
                 <span>{{ item.raw ? item.raw.displayName : item.displayName }}</span>
+                <v-tooltip bottom v-if="item.raw ? item.raw.isOfficial : item.isOfficial">
+                  <template v-slot:activator="{ props }">
+                    <v-icon
+                      size="small"
+                      color="primary"
+                      class="ml-1"
+                      v-bind="props"
+                    >
+                      mdi-check-decagram
+                    </v-icon>
+                  </template>
+                  <span>Official Docker Image</span>
+                </v-tooltip>
+                <v-tooltip bottom v-if="(item.raw || item).image?.upstream">
+                  <template v-slot:activator="{ props }">
+                    <v-icon
+                      size="small"
+                      color="info"
+                      class="ml-1"
+                      v-bind="props"
+                    >
+                      mdi-source-branch
+                    </v-icon>
+                  </template>
+                  <span>
+                    Locally built image tracking upstream
+                    {{ (item.raw || item).image.upstream.name }}:{{ (item.raw || item).image.upstream.tag }}.
+                    Updates require a rebuild.
+                  </span>
+                </v-tooltip>
               </div>
             </template>
 
             <template #[`item.currentVersion`]="{ item }">
-              <v-chip label variant="tonal" size="small" class="font-weight-medium">
-                {{ item.raw ? item.raw.image.tag.value : item.image.tag.value }}
-              </v-chip>
+              <div class="d-flex flex-column align-start py-1">
+                <v-chip label variant="tonal" size="small" class="font-weight-medium">
+                  {{ getCurrentVersion(item.raw || item).primary }}
+                </v-chip>
+                <v-tooltip v-if="getCurrentVersion(item.raw || item).secondary" bottom>
+                  <template v-slot:activator="{ props }">
+                    <span
+                      v-bind="props"
+                      class="text-caption text-medium-emphasis text-truncate version-subtext mt-0.5"
+                      data-testid="current-version-subtext"
+                    >
+                      {{ getCurrentVersion(item.raw || item).secondary }}
+                    </span>
+                  </template>
+                  <span class="text-caption">Version: {{ getCurrentVersion(item.raw || item).secondary }}</span>
+                </v-tooltip>
+              </div>
             </template>
 
             <template #[`item.update`]="{ item }">
               <template v-if="item.raw ? item.raw.updateAvailable : item.updateAvailable">
-                <v-tooltip bottom>
-                  <template v-slot:activator="{ props }">
-                    <v-chip
-                      label
-                      variant="flat"
-                      :color="getNewVersionClass(item.raw || item)"
-                      size="small"
-                      v-bind="props"
-                      @click.stop="copyToClipboard('container new version', getNewVersion(item.raw || item))"
-                      class="cursor-pointer font-weight-bold"
+                <div class="d-flex flex-column align-start py-1">
+                  <div class="d-inline-flex align-center">
+                    <v-tooltip bottom>
+                      <template v-slot:activator="{ props }">
+                        <v-chip
+                          label
+                          variant="flat"
+                          :color="getNewVersionClass(item.raw || item)"
+                          size="small"
+                          v-bind="props"
+                          @click.stop="copyToClipboard('container new version', getFormattedNewVersion(item.raw || item).copyValue)"
+                          class="cursor-pointer font-weight-bold"
+                        >
+                          <v-icon start size="small">mdi-arrow-up-bold</v-icon>
+                          {{ getFormattedNewVersion(item.raw || item).primary }}
+                        </v-chip>
+                      </template>
+                      <span class="text-caption">{{ getNewVersionTooltip(item.raw || item) }}</span>
+                    </v-tooltip>
+                    <v-tooltip
+                      bottom
+                      v-for="candidate in getOtherUpdateCandidates(item.raw || item)"
+                      :key="candidate.kind"
                     >
-                      <v-icon start size="small">mdi-arrow-up-bold</v-icon>
-                      {{ getNewVersion(item.raw || item) }}
-                    </v-chip>
-                  </template>
-                  <span class="text-caption">Copy to clipboard</span>
-                </v-tooltip>
+                      <template v-slot:activator="{ props }">
+                        <v-chip
+                          label
+                          variant="tonal"
+                          :color="getSemverDiffColor(candidate.kind)"
+                          size="small"
+                          v-bind="props"
+                          @click.stop="copyToClipboard(`container ${candidate.kind} version`, candidate.tag)"
+                          class="cursor-pointer font-weight-bold ml-1"
+                        >
+                          {{ candidate.tag }}
+                        </v-chip>
+                      </template>
+                      <span class="text-caption">{{ candidate.kind }} update &ndash; copy to clipboard</span>
+                    </v-tooltip>
+                    <v-tooltip bottom v-if="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)">
+                      <template v-slot:activator="{ props }">
+                        <v-btn
+                          icon="mdi-history"
+                          variant="text"
+                          color="secondary"
+                          size="small"
+                          class="ml-1"
+                          :href="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                          target="_blank"
+                          v-bind="props"
+                          @click.stop
+                          :aria-label="`View release notes for ${getNewVersion(item.raw || item)}`"
+                        />
+                      </template>
+                      <span>View release notes for {{ getNewVersion(item.raw || item) }}</span>
+                    </v-tooltip>
+                  </div>
+                  <v-tooltip v-if="getFormattedNewVersion(item.raw || item).secondary" bottom>
+                    <template v-slot:activator="{ props }">
+                      <span
+                        v-bind="props"
+                        class="text-caption text-medium-emphasis text-truncate version-subtext mt-0.5"
+                        data-testid="update-version-subtext"
+                      >
+                        {{ getFormattedNewVersion(item.raw || item).secondary }}
+                      </span>
+                    </template>
+                    <span class="text-caption">{{ getFormattedNewVersion(item.raw || item).fullDigest || getFormattedNewVersion(item.raw || item).secondary }}</span>
+                  </v-tooltip>
+                </div>
               </template>
               <template v-else-if="(item.raw ? item.raw.isSnoozed : item.isSnoozed) || (item.raw ? item.raw.snoozedVersion : item.snoozedVersion)">
                 <v-tooltip bottom>
@@ -169,11 +317,11 @@
                       class="font-weight-medium"
                     >
                       <v-icon start size="small">mdi-bell-sleep</v-icon>
-                      Snoozed ({{ (item.raw ? item.raw.snoozedVersion : item.snoozedVersion) }})
+                      Snoozed ({{ getSnoozedVersion(item.raw || item).label }})
                     </v-chip>
                   </template>
                   <span>
-                    Update snoozed{{ (item.raw ? item.raw.snoozedUntil : item.snoozedUntil) ? ` until ${new Date(item.raw ? item.raw.snoozedUntil : item.snoozedUntil).toLocaleString()}` : ' indefinitely' }}
+                    Update snoozed{{ getSnoozedVersion(item.raw || item).isShortened ? ` (${getSnoozedVersion(item.raw || item).fullValue})` : '' }}{{ (item.raw ? item.raw.snoozedUntil : item.snoozedUntil) ? ` until ${new Date(item.raw ? item.raw.snoozedUntil : item.snoozedUntil).toLocaleString()}` : ' indefinitely' }}
                   </span>
                 </v-tooltip>
               </template>
@@ -214,9 +362,9 @@
                 </template>
                 <v-list density="compact">
                   <v-list-item
-                    v-if="(item.raw ? item.raw.updateAvailable : item.updateAvailable) && canWrite"
-                    prepend-icon="mdi-package-down"
-                    title="Update container"
+                    v-if="((item.raw ? item.raw.updateAvailable : item.updateAvailable) || (item.raw ? item.raw.isCoolingDown : item.isCoolingDown)) && canWrite"
+                    :prepend-icon="(item.raw || item).image?.upstream ? 'mdi-source-branch' : 'mdi-package-down'"
+                    :title="(item.raw || item).image?.upstream ? ((item.raw || item).isCoolingDown ? 'Override cooldown & rebuild' : 'Rebuild container') : ((item.raw || item).isCoolingDown ? 'Override cooldown & update' : 'Update container')"
                     class="text-primary"
                     @click.stop="openUpdateDialog(item.raw || item)"
                   />
@@ -231,6 +379,38 @@
                     prepend-icon="mdi-bell-ring"
                     title="Unsnooze update"
                     @click.stop="executeUnsnooze(item.raw || item)"
+                  />
+                  <v-list-item
+                    v-if="(item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link)"
+                    prepend-icon="mdi-book-open-page-variant"
+                    title="Documentation"
+                    :href="(item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link)"
+                    target="_blank"
+                    @click.stop
+                  />
+                  <v-list-item
+                    v-if="(item.raw ? item.raw.updateAvailable : item.updateAvailable) && ((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
+                    prepend-icon="mdi-history"
+                    :title="'Release notes (' + getNewVersion(item.raw || item) + ')'"
+                    :href="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                    target="_blank"
+                    @click.stop
+                  />
+                  <v-list-item
+                    v-else-if="item.raw ? item.raw.changelogUrl : item.changelogUrl"
+                    prepend-icon="mdi-history"
+                    title="Changelog"
+                    :href="item.raw ? item.raw.changelogUrl : item.changelogUrl"
+                    target="_blank"
+                    @click.stop
+                  />
+                  <v-list-item
+                    v-if="item.raw ? item.raw.upstreamUrl : item.upstreamUrl"
+                    prepend-icon="mdi-code-tags"
+                    title="Source code"
+                    :href="item.raw ? item.raw.upstreamUrl : item.upstreamUrl"
+                    target="_blank"
+                    @click.stop
                   />
                   <v-list-item
                     v-if="deleteEnabled && canWrite"
@@ -284,14 +464,14 @@
             </div>
           </div>
           <v-btn
-            v-if="selectedContainer.updateAvailable && canWrite"
-            icon="mdi-package-down"
-            color="primary"
+            v-if="(selectedContainer.updateAvailable || selectedContainer.isCoolingDown) && canWrite"
+            :icon="selectedContainer.image?.upstream ? 'mdi-source-branch' : 'mdi-package-down'"
+            :color="selectedContainer.isCoolingDown ? 'warning' : 'primary'"
             variant="text"
             size="small"
             class="mr-1"
             @click="openUpdateDialog(selectedContainer)"
-            title="Update container"
+            :title="selectedContainer.isCoolingDown ? (selectedContainer.image?.upstream ? 'Override cooldown and rebuild' : 'Override cooldown and update') : selectedContainer.image?.upstream ? 'Rebuild from the new upstream version' : 'Update container'"
           ></v-btn>
           <v-btn
             v-if="selectedContainer.updateAvailable && canWrite"
@@ -359,10 +539,16 @@
                 :is-snoozed="selectedContainer.isSnoozed"
                 :snoozed-version="selectedContainer.snoozedVersion"
                 :snoozed-until="selectedContainer.snoozedUntil"
+                :upstream="selectedContainer.image?.upstream"
+                :can-write="canWrite"
+                @override-cooldown="openUpdateDialog(selectedContainer)"
               />
             </v-window-item>
             <v-window-item value="triggers">
-              <container-triggers :container="selectedContainer" />
+              <container-triggers
+                :key="selectedContainer.id"
+                :container="selectedContainer"
+              />
             </v-window-item>
             <v-window-item value="image">
               <container-image :image="selectedContainer.image" />
@@ -430,6 +616,14 @@
       :container="containerToUpdate"
       @updated="onContainerUpdated"
     />
+
+    <!-- Batch Update Dialog -->
+    <container-batch-update-dialog
+      v-if="dialogBatchUpdate"
+      v-model="dialogBatchUpdate"
+      :containers="selectedContainers"
+      @updated="onBatchUpdated"
+    />
   </v-container>
 </template>
 
@@ -441,6 +635,7 @@ import ContainerImage from "@/components/ContainerImage.vue";
 import ContainerTriggers from "@/components/ContainerTriggers.vue";
 import ContainerUpdate from "@/components/ContainerUpdate.vue";
 import ContainerUpdateDialog from "@/components/ContainerUpdateDialog.vue";
+import ContainerBatchUpdateDialog from "@/components/ContainerBatchUpdateDialog.vue";
 import IconRenderer from "@/components/IconRenderer.vue";
 import {
   deleteContainer,
@@ -451,6 +646,17 @@ import {
 import { getRegistryProviderIcon } from "@/services/registry";
 import { getUser } from "@/services/auth";
 import { eventService } from "@/services/event";
+import { copyToClipboard } from "@/services/clipboard";
+import {
+  formatCurrentVersion,
+  formatNewVersion,
+  formatSnoozedVersion,
+  FormattedCurrentVersion,
+  FormattedNewVersion,
+  FormattedSnoozedVersion,
+  VersionContainerLike,
+  VersionFilters,
+} from "@/services/version";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -462,6 +668,7 @@ export default defineComponent({
     ContainerTriggers,
     ContainerUpdate,
     ContainerUpdateDialog,
+    ContainerBatchUpdateDialog,
     IconRenderer,
   },
 
@@ -485,7 +692,7 @@ export default defineComponent({
       watcherSelected: "",
       stackSelected: "",
       searchQuery: "",
-      updateKindSelected: "",
+      updateKindSelected: [] as string[],
       updateAvailableSelected: false,
       groupByLabel: "",
       oldestFirst: false,
@@ -508,10 +715,19 @@ export default defineComponent({
       dialogUpdate: false,
       containerToUpdate: null as any,
       animatedRows: new Set<string>(),
+
+      selectedIds: [] as string[],
+      dialogBatchUpdate: false,
     };
   },
 
   watch: {
+    containers() {
+      // The list was replaced (initial load, refresh, removal): drop selected
+      // containers that disappeared or no longer have an update. In-place SSE
+      // updates do not reach this shallow watcher and prune explicitly.
+      this.pruneSelection();
+    },
     itemsPerPage(val: number) {
       try {
         localStorage.setItem("itemsPerPage", String(val));
@@ -586,9 +802,13 @@ export default defineComponent({
           key: "currentVersion",
           value: (item: any) => item.image?.tag?.value || "",
           sortRaw: (a: any, b: any) => {
-            const aTag = a.image?.tag?.value || "";
-            const bTag = b.image?.tag?.value || "";
-            return aTag.localeCompare(bTag, undefined, { numeric: true });
+            const aVer = this.getCurrentVersion(a);
+            const bVer = this.getCurrentVersion(b);
+            const cmp = aVer.primary.localeCompare(bVer.primary, undefined, { numeric: true });
+            if (cmp !== 0) return cmp;
+            return (aVer.secondary || "").localeCompare(bVer.secondary || "", undefined, {
+              numeric: true,
+            });
           },
           sortable: true,
         },
@@ -597,8 +817,8 @@ export default defineComponent({
           key: "update",
           value: (item: any) => (item.updateAvailable ? this.getNewVersion(item) : ""),
           sortRaw: (a: any, b: any) => {
-            const aVal = a.updateAvailable ? (this.getNewVersion(a) || "1") : "";
-            const bVal = b.updateAvailable ? (this.getNewVersion(b) || "1") : "";
+            const aVal = a.updateAvailable ? (this.getFormattedNewVersion(a).primary || "1") : "";
+            const bVal = b.updateAvailable ? (this.getFormattedNewVersion(b).primary || "1") : "";
             if (!aVal && !bVal) return 0;
             if (!aVal) return 1;
             if (!bVal) return -1;
@@ -639,21 +859,56 @@ export default defineComponent({
       return [...new Set(allStacks)].sort();
     },
     updateKinds() {
-      return [
-        ...new Set(
-          this.containers
-            .filter((c) => c.updateAvailable && c.updateKind?.kind === "tag" && c.updateKind?.semverDiff)
-            .map((c) => c.updateKind.semverDiff)
-            .sort()
-        ),
-      ];
+      const kinds: string[] = [];
+      this.containers
+        .filter((c) => c.updateAvailable)
+        .forEach((c) => {
+          if (c.updateKind?.kind === "digest") {
+            kinds.push("digest");
+          }
+          if (
+            c.updateKind?.semverDiff &&
+            c.updateKind.semverDiff !== "unknown"
+          ) {
+            kinds.push(c.updateKind.semverDiff);
+          }
+          kinds.push(...Object.keys(c.result?.candidates || {}));
+        });
+      return [...new Set(kinds)].sort();
+    },
+    selectedContainers(): any[] {
+      const selected = new Set(this.selectedIds);
+      return this.containers.filter((c: any) => selected.has(c.id) && this.isSelectable(c));
+    },
+    selectedStacks(): string[] {
+      return [...new Set(this.selectedContainers.map((c: any) => c.stack).filter(Boolean))] as string[];
+    },
+    // Stacks are scoped per watcher: two watchers may each run a stack with
+    // the same name, and those must not cross-select each other's containers.
+    stackCompletionCandidates(): any[] {
+      const stackKeys = new Set(
+        this.selectedContainers.filter((c: any) => c.stack).map((c: any) => this.stackKey(c)),
+      );
+      if (stackKeys.size === 0) return [];
+      const selected = new Set(this.selectedIds);
+      return this.containers.filter(
+        (c: any) =>
+          c.stack && stackKeys.has(this.stackKey(c)) && !selected.has(c.id) && this.isSelectable(c),
+      );
     },
     containersFiltered() {
       return this.containers
         .filter((c) => (this.registrySelected ? this.registrySelected === c.image?.registry?.name : true))
         .filter((c) => (this.watcherSelected ? this.watcherSelected === c.watcher : true))
         .filter((c) => (this.stackSelected ? this.stackSelected === c.stack : true))
-        .filter((c) => (this.updateKindSelected ? this.updateKindSelected === c.updateKind?.semverDiff : true))
+        .filter((c) => {
+          if (!this.updateKindSelected.length) return true;
+          return this.updateKindSelected.some((kind: string) =>
+            kind === "digest"
+              ? c.updateKind?.kind === "digest"
+              : c.updateKind?.semverDiff === kind || Boolean(c.result?.candidates?.[kind]),
+          );
+        })
         .filter((c) => (this.updateAvailableSelected ? c.updateAvailable : true))
         .filter((c) => {
           if (!this.searchQuery) return true;
@@ -663,6 +918,11 @@ export default defineComponent({
             (c.name && c.name.toLowerCase().includes(q)) ||
             (c.stack && c.stack.toLowerCase().includes(q)) ||
             (c.image?.name && c.image.name.toLowerCase().includes(q)) ||
+            (c.image?.tag?.value && c.image.tag.value.toLowerCase().includes(q)) ||
+            (c.image?.version && c.image.version.toLowerCase().includes(q)) ||
+            (c.result?.version && c.result.version.toLowerCase().includes(q)) ||
+            (c.image?.upstream?.name && c.image.upstream.name.toLowerCase().includes(q)) ||
+            (c.image?.upstream?.ref && c.image.upstream.ref.toLowerCase().includes(q)) ||
             (c.watcher && c.watcher.toLowerCase().includes(q))
           );
         })
@@ -699,40 +959,136 @@ export default defineComponent({
     },
 
     onRowClick(event: any, row: any) {
+      // Clicking the selection checkbox must not open the drawer
+      if (event?.target?.closest?.(".v-selection-control")) {
+        return;
+      }
       const item = row?.item?.raw || row?.item || row;
       if (item) {
         this.openContainerDrawer(item);
       }
     },
+
+    // Batch updates are for plain available updates: cool-down overrides and
+    // snoozed versions stay on the single-container update dialog.
+    isSelectable(container: any): boolean {
+      return Boolean(
+        container?.updateAvailable && !container.isCoolingDown && !container.isSnoozed,
+      );
+    },
+
+    stackKey(container: any): string {
+      return `${container.watcher ?? ""}/${container.stack}`;
+    },
+
+    pruneSelection() {
+      if (this.selectedIds.length === 0) return;
+      const selectable = new Set(
+        this.containers.filter((c: any) => this.isSelectable(c)).map((c: any) => c.id),
+      );
+      const pruned = this.selectedIds.filter((id) => selectable.has(id));
+      if (pruned.length !== this.selectedIds.length) {
+        this.selectedIds = pruned;
+      }
+    },
+
+    addStacksToSelection() {
+      const ids = this.stackCompletionCandidates.map((c: any) => c.id);
+      this.selectedIds = [...new Set([...this.selectedIds, ...ids])];
+    },
+
+    clearSelection() {
+      this.selectedIds = [];
+    },
+
+    openBatchUpdateDialog() {
+      if (this.selectedContainers.length === 0) return;
+      this.dialogBatchUpdate = true;
+    },
+
+    async onBatchUpdated() {
+      this.clearSelection();
+      await this.refreshContainers();
+    },
     
-    getNewVersion(container: any) {
-      let newVersion = "unknown";
-      if (container.result?.created && container.image.created !== container.result.created) {
-        newVersion = (this as any).$filters.dateTime(container.result.created);
+    getVersionFilters(): VersionFilters {
+      return ((this as unknown as { $filters?: VersionFilters }).$filters) || {};
+    },
+
+    getCurrentVersion(container: VersionContainerLike): FormattedCurrentVersion {
+      return formatCurrentVersion(container);
+    },
+
+    getFormattedNewVersion(container: VersionContainerLike): FormattedNewVersion {
+      return formatNewVersion(container, 15, this.getVersionFilters());
+    },
+
+    getNewVersion(container: VersionContainerLike): string {
+      return this.getFormattedNewVersion(container).primary;
+    },
+
+    getNewVersionTooltip(container: VersionContainerLike): string {
+      const formatted = this.getFormattedNewVersion(container);
+      if (formatted.isDigest) {
+        if (formatted.isRebuild) {
+          return formatted.fullDigest
+            ? `Same version rebuilt (${formatted.fullDigest}) — click to copy`
+            : "Same version rebuilt — click to copy";
+        }
+        if (formatted.secondary) {
+          return formatted.fullDigest
+            ? `${formatted.primary} (${formatted.fullDigest}) — click to copy`
+            : `${formatted.primary} — click to copy`;
+        }
+        return formatted.fullDigest
+          ? `${formatted.fullDigest} — click to copy`
+          : "Copy to clipboard";
       }
-      if (container.updateKind) {
-        newVersion = container.updateKind.remoteValue;
+      if (formatted.versionTooltip) {
+        return `${formatted.versionTooltip} — click to copy`;
       }
-      if (container.updateKind?.kind === "digest") {
-        newVersion = (this as any).$filters.short(newVersion, 15);
+      return "Copy to clipboard";
+    },
+
+    getSnoozedVersion(container: VersionContainerLike): FormattedSnoozedVersion {
+      return formatSnoozedVersion(container, 15, this.getVersionFilters());
+    },
+
+    getSemverDiffColor(semverDiff?: string) {
+      switch (semverDiff) {
+        case "major":
+          return "error";
+        case "minor":
+          return "warning";
+        case "patch":
+          return "success";
+        default:
+          return "info";
       }
-      return newVersion;
     },
 
     getNewVersionClass(container: any) {
-      if (container.updateKind?.kind === "tag") {
-        switch (container.updateKind.semverDiff) {
-          case "major": return "error";
-          case "minor": return "warning";
-          case "patch": return "success";
-        }
-      }
-      return "info";
+      return this.getSemverDiffColor(container.updateKind?.semverDiff);
     },
 
-    copyToClipboard(kind: string, value: string) {
-      navigator.clipboard.writeText(value);
-      (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+    getOtherUpdateCandidates(container: any) {
+      const candidates = container.result?.candidates || {};
+      return ["major", "minor", "patch"]
+        .filter((kind) => candidates[kind] && candidates[kind] !== container.result?.tag)
+        .map((kind) => ({ kind, tag: candidates[kind] }));
+    },
+
+    async copyToClipboard(kind: string, value: string) {
+      const copied = await copyToClipboard(value);
+      if (copied) {
+        (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+      } else {
+        (this as any).$eventBus.emit(
+          "notify",
+          `Unable to copy ${kind} to clipboard`,
+          "warning"
+        );
+      }
     },
 
     confirmDelete(container: any) {
@@ -764,6 +1120,8 @@ export default defineComponent({
       } else {
         this.containers.push(container);
       }
+      // In-place mutation: the shallow `containers` watcher does not fire
+      this.pruneSelection();
       if (this.selectedContainer && this.selectedContainer.id === container.id) {
         this.selectedContainer = { ...this.selectedContainer, ...container };
       }
@@ -781,6 +1139,8 @@ export default defineComponent({
       } else {
         this.containers.push(container);
       }
+      // In-place mutation: the shallow `containers` watcher does not fire
+      this.pruneSelection();
       if (this.selectedContainer && this.selectedContainer.id === container.id) {
         this.selectedContainer = { ...this.selectedContainer, ...container };
       }
@@ -914,14 +1274,14 @@ export default defineComponent({
     onUpdateAvailableChanged() { this.updateAvailableSelected = !this.updateAvailableSelected; this.updateQueryParams(); },
     onOldestFirstChanged() { this.oldestFirst = !this.oldestFirst; this.updateQueryParams(); },
     onGroupByLabelChanged(val: string) { this.groupByLabel = val; this.updateQueryParams(); },
-    onUpdateKindChanged(val: string) { this.updateKindSelected = val; this.updateQueryParams(); },
+    onUpdateKindChanged(val: string[]) { this.updateKindSelected = val ?? []; this.updateQueryParams(); },
     
     onResetFilters() {
       this.registrySelected = "";
       this.watcherSelected = "";
       this.stackSelected = "";
       this.searchQuery = "";
-      this.updateKindSelected = "";
+      this.updateKindSelected = [];
       this.groupByLabel = "";
       this.updateAvailableSelected = false;
       this.oldestFirst = false;
@@ -936,7 +1296,7 @@ export default defineComponent({
       if (this.registrySelected) query["registry"] = this.registrySelected;
       if (this.watcherSelected) query["watcher"] = this.watcherSelected;
       if (this.stackSelected) query["stack"] = this.stackSelected;
-      if (this.updateKindSelected) query["update-kind"] = this.updateKindSelected;
+      if (this.updateKindSelected.length) query["update-kind"] = this.updateKindSelected.join(",");
       if (this.updateAvailableSelected) query["update-available"] = String(this.updateAvailableSelected);
       if (this.oldestFirst) query["oldest-first"] = String(this.oldestFirst);
       if (this.groupByLabel) query["group-by-label"] = this.groupByLabel;
@@ -961,7 +1321,7 @@ export default defineComponent({
         if (rs) vm.registrySelected = rs;
         if (ws) vm.watcherSelected = ws;
         if (ss) vm.stackSelected = ss;
-        if (uk) vm.updateKindSelected = uk;
+        if (uk) vm.updateKindSelected = String(uk).split(",").filter(Boolean);
         if (ua) vm.updateAvailableSelected = String(ua).toLowerCase() === "true";
         if (of) vm.oldestFirst = String(of).toLowerCase() === "true";
         if (gl) vm.groupByLabel = gl;
@@ -979,6 +1339,18 @@ export default defineComponent({
 <style scoped>
 .cursor-pointer {
   cursor: pointer;
+}
+
+.version-subtext {
+  max-width: 160px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.selection-bar {
+  background: linear-gradient(90deg, rgba(var(--v-theme-primary), 0.1) 0%, rgba(var(--v-theme-primary), 0.03) 100%);
+  border-bottom: 1px solid rgba(var(--v-theme-primary), 0.12);
+  gap: 4px;
 }
 
 /* Group header styling with theme-aware accent and gradient */

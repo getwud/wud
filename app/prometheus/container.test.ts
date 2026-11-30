@@ -46,6 +46,7 @@ const sampleContainers = [
 beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    container.testable_reset();
     store.getContainers = jest.fn(() => sampleContainers);
 });
 
@@ -67,7 +68,7 @@ test('gauge must be populated on init when containers are in the store', async (
     spySet.mockClear();
 
     onAdded(sampleContainers[0]);
-    jest.advanceTimersByTime(5000);
+    container.populateGauge();
 
     expect(spySet).toHaveBeenCalledWith(
         {
@@ -114,7 +115,7 @@ test('gauge must accept snoozed container properties without warning', async () 
     spySet.mockClear();
 
     onAdded(snoozedContainer);
-    jest.advanceTimersByTime(5000);
+    container.populateGauge();
 
     expect(spyLog).not.toHaveBeenCalled();
     expect(spySet).toHaveBeenCalledWith(
@@ -158,7 +159,7 @@ test('gauge must accept a container carrying a remote version and build date', a
     spyLog.mockClear();
 
     onAdded(withRemoteConfig);
-    jest.advanceTimersByTime(5000);
+    container.populateGauge();
 
     expect(spyLog).not.toHaveBeenCalled();
     expect(spySet).toHaveBeenCalledWith(
@@ -170,21 +171,97 @@ test('gauge must accept a container carrying a remote version and build date', a
     );
 });
 
-test("gauge must warn when data don't match expected labels", async () => {
-    event.registerContainerAdded.mockImplementation(() => jest.fn());
+test('gauge must accept a container carrying a local image version and semverDiff rebuild', async () => {
+    let onAdded;
+    event.registerContainerAdded.mockImplementation((handler) => {
+        onAdded = handler;
+        return jest.fn();
+    });
     event.registerContainerUpdated.mockImplementation(() => jest.fn());
     event.registerContainerRemoved.mockImplementation(() => jest.fn());
-    store.getContainers = jest.fn(() => [
-        {
-            extra: 'extra',
+
+    const withImageVersion = {
+        ...sampleContainers[0],
+        image: {
+            ...sampleContainers[0].image,
+            version: '2.3.7',
         },
-    ]);
+        updateKind: {
+            kind: 'digest',
+            localValue: 'sha256:1111',
+            remoteValue: 'sha256:2222',
+            semverDiff: 'rebuild',
+        },
+    };
+    store.getContainers = jest.fn(() => [withImageVersion]);
+
     const spyLog = jest.spyOn(log, 'warn');
-    container.init();
-    expect(spyLog).toHaveBeenCalled();
+    const gauge = container.init();
+    const spySet = jest.spyOn(gauge, 'set');
+    spySet.mockClear();
+    spyLog.mockClear();
+
+    onAdded(withImageVersion);
+    container.populateGauge();
+
+    expect(spyLog).not.toHaveBeenCalled();
+    expect(spySet).toHaveBeenCalledWith(
+        expect.objectContaining({
+            image_version: '2.3.7',
+            update_kind_semver_diff: 'rebuild',
+        }),
+        1,
+    );
 });
 
-test('interval tick should skip full rebuild when metrics are clean', async () => {
+test('gauge must filter out undeclared labels without crashing or dropping container', async () => {
+    let onAdded;
+    event.registerContainerAdded.mockImplementation((handler) => {
+        onAdded = handler;
+        return jest.fn();
+    });
+    event.registerContainerUpdated.mockImplementation(() => jest.fn());
+    event.registerContainerRemoved.mockImplementation(() => jest.fn());
+    const containerWithExtra = {
+        ...sampleContainers[0],
+        extra: 'extra',
+    };
+    store.getContainers = jest.fn(() => [containerWithExtra]);
+    const spyLog = jest.spyOn(log, 'warn');
+    const gauge = container.init();
+    const spySet = jest.spyOn(gauge, 'set');
+    spySet.mockClear();
+    onAdded(containerWithExtra);
+    container.populateGauge();
+    expect(spyLog).not.toHaveBeenCalled();
+    expect(spySet).toHaveBeenCalledTimes(1);
+    expect(spySet.mock.calls[0][0]).not.toHaveProperty('extra');
+});
+
+test('gauge must catch and warn when gauge.set throws an error', async () => {
+    let onAdded;
+    event.registerContainerAdded.mockImplementation((handler) => {
+        onAdded = handler;
+        return jest.fn();
+    });
+    event.registerContainerUpdated.mockImplementation(() => jest.fn());
+    event.registerContainerRemoved.mockImplementation(() => jest.fn());
+    store.getContainers = jest.fn(() => [sampleContainers[0]]);
+    const gauge = container.init();
+    jest.spyOn(gauge, 'set').mockImplementation(() => {
+        throw new Error('gauge error');
+    });
+    const spyLog = jest.spyOn(log, 'warn');
+    onAdded(sampleContainers[0]);
+    container.populateGauge();
+    expect(spyLog).toHaveBeenCalledWith(
+        expect.stringContaining(
+            'Error when adding container to the metrics (gauge error)',
+        ),
+    );
+});
+
+test('collect should skip full rebuild when metrics are clean', async () => {
     event.registerContainerAdded.mockImplementation(() => jest.fn());
     event.registerContainerUpdated.mockImplementation(() => jest.fn());
     event.registerContainerRemoved.mockImplementation(() => jest.fn());
@@ -195,13 +272,13 @@ test('interval tick should skip full rebuild when metrics are clean', async () =
 
     spyReset.mockClear();
     spySet.mockClear();
-    jest.advanceTimersByTime(5000);
+    container.populateGauge();
 
     expect(spyReset).not.toHaveBeenCalled();
     expect(spySet).not.toHaveBeenCalled();
 });
 
-test('container event should mark metrics dirty and rebuild on next interval', async () => {
+test('container event should mark metrics dirty and rebuild on next collect', async () => {
     let onAdded;
     event.registerContainerAdded.mockImplementation((handler) => {
         onAdded = handler;
@@ -215,7 +292,7 @@ test('container event should mark metrics dirty and rebuild on next interval', a
     spySet.mockClear();
 
     onAdded(sampleContainers[0]);
-    jest.advanceTimersByTime(5000);
+    container.populateGauge();
 
     expect(spySet).toHaveBeenCalledTimes(1);
 });
@@ -254,7 +331,7 @@ test('gauge should register container with delay and cool-down labels without wa
     spySet.mockClear();
 
     onAdded(coolContainer);
-    jest.advanceTimersByTime(5000);
+    container.populateGauge();
 
     expect(spyWarn).not.toHaveBeenCalled();
     expect(spySet).toHaveBeenCalledWith(
@@ -262,6 +339,61 @@ test('gauge should register container with delay and cool-down labels without wa
             delay: '24h',
             is_cooling_down: true,
             cooling_down_until: 1700000000000,
+        }),
+        1,
+    );
+});
+
+test('gauge should register container with rich metadata labels without warning', async () => {
+    let onAdded;
+    event.registerContainerAdded.mockImplementation((handler) => {
+        onAdded = handler;
+        return jest.fn();
+    });
+    event.registerContainerUpdated.mockImplementation(() => jest.fn());
+    event.registerContainerRemoved.mockImplementation(() => jest.fn());
+
+    const richContainer = {
+        id: 'c-rich',
+        name: 'app',
+        watcher: 'test',
+        isOfficial: true,
+        documentationUrl: 'https://docs.example.com',
+        changelogUrl: 'https://github.com/example/app/releases',
+        upstreamUrl: 'https://github.com/example/app',
+        image: {
+            id: 'img1',
+            registry: { name: 'reg', url: 'https://hub' },
+            name: 'img',
+            tag: { value: '1.0', semver: false },
+            digest: { watch: false },
+            architecture: 'amd64',
+            os: 'linux',
+        },
+        result: {
+            tag: '2.0.0',
+            changelogUrl: 'https://github.com/example/app/releases/tag/2.0.0',
+        },
+    };
+    store.getContainers = jest.fn(() => [richContainer]);
+
+    const spyWarn = jest.spyOn(log, 'warn');
+    const gauge = container.init();
+    const spySet = jest.spyOn(gauge, 'set');
+    spySet.mockClear();
+
+    onAdded(richContainer);
+    container.populateGauge();
+
+    expect(spyWarn).not.toHaveBeenCalled();
+    expect(spySet).toHaveBeenCalledWith(
+        expect.objectContaining({
+            is_official: true,
+            documentation_url: 'https://docs.example.com',
+            changelog_url: 'https://github.com/example/app/releases',
+            upstream_url: 'https://github.com/example/app',
+            result_changelog_url:
+                'https://github.com/example/app/releases/tag/2.0.0',
         }),
         1,
     );

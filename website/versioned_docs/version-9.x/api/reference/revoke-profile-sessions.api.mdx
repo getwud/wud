@@ -1,0 +1,59 @@
+---
+id: revoke-profile-sessions
+title: "Revoke active sessions for the current user"
+description: "When called with a browser session cookie, rotates the current session and revokes all other active sessions. When called with an API token, revokes all active browser sessions for the user."
+sidebar_label: "Revoke active sessions for the current user"
+hide_title: true
+hide_table_of_contents: true
+api: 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
+sidebar_class_name: "post api-method"
+info_path: docs/api/reference/wud-rest-api
+custom_edit_url: null
+---
+
+import MethodEndpoint from "@theme/ApiExplorer/MethodEndpoint";
+import ParamsDetails from "@theme/ParamsDetails";
+import RequestSchema from "@theme/RequestSchema";
+import StatusCodes from "@theme/StatusCodes";
+import OperationTabs from "@theme/OperationTabs";
+import TabItem from "@theme/TabItem";
+import Heading from "@theme/Heading";
+import Translate from "@docusaurus/Translate";
+
+<Heading
+  as={"h1"}
+  className={"openapi__heading"}
+  children={"Revoke active sessions for the current user"}
+>
+</Heading>
+
+<MethodEndpoint
+  method={"post"}
+  path={"/api/profile/sessions/revoke"}
+  context={"endpoint"}
+>
+  
+</MethodEndpoint>
+
+
+
+When called with a browser session cookie, rotates the current session and revokes all other active sessions. When called with an API token, revokes all active browser sessions for the user.
+
+<ParamsDetails>
+  
+</ParamsDetails>
+
+<RequestSchema
+  {...require("./revoke-profile-sessions.RequestSchema.json")}
+>
+  
+</RequestSchema>
+
+<StatusCodes
+  {...require("./revoke-profile-sessions.StatusCodes.json")}
+>
+  
+</StatusCodes>
+
+
+      

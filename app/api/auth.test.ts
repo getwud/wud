@@ -2,7 +2,8 @@ import express from 'express';
 import request from 'supertest';
 import * as auth from './auth';
 import * as registry from '../registry';
-import { countLocalUsers } from '../store/user';
+import * as configuration from '../configuration';
+import { countLocalUsers, getUserById } from '../store/user';
 
 jest.mock('./SqliteSessionStore', () => {
     const session = require('express-session');
@@ -10,6 +11,7 @@ jest.mock('./SqliteSessionStore', () => {
 });
 
 jest.mock('../store/user', () => ({
+    ...jest.requireActual('../store/user'),
     getUserById: jest.fn(),
     countLocalUsers: jest.fn(),
 }));
@@ -47,13 +49,28 @@ jest.mock('uuid', () => ({
 jest.mock('../configuration', () => ({
     getVersion: jest.fn(() => '1.0.0'),
     getLogLevel: jest.fn(() => 'info'),
+    wudEnvVars: {},
 }));
+
+const wudEnvVars = configuration.wudEnvVars as Record<
+    string,
+    string | undefined
+>;
 
 describe('API Auth', () => {
     let app: express.Express;
+    let serializeUserFn: (
+        user: unknown,
+        done: (err: unknown, serialized?: unknown) => void,
+    ) => void;
+    let deserializeUserFn: (
+        serialized: unknown,
+        done: (err: unknown, user?: unknown) => void,
+    ) => Promise<void>;
 
     beforeEach(() => {
         jest.clearAllMocks();
+        delete wudEnvVars.WUD_AUTH_SESSION_SECRET;
         (registry.getState as jest.Mock).mockReturnValue({
             authentication: {
                 mockAuth: {
@@ -92,6 +109,22 @@ describe('API Auth', () => {
         );
         jest.spyOn(passport, 'session').mockImplementation(
             () => (req: any, res: any, next: any) => next(),
+        );
+        jest.spyOn(passport, 'serializeUser').mockImplementation(
+            (fn: unknown) => {
+                serializeUserFn = fn as (
+                    user: unknown,
+                    done: (err: unknown, serialized?: unknown) => void,
+                ) => void;
+            },
+        );
+        jest.spyOn(passport, 'deserializeUser').mockImplementation(
+            (fn: unknown) => {
+                deserializeUserFn = fn as (
+                    serialized: unknown,
+                    done: (err: unknown, user?: unknown) => void,
+                ) => Promise<void>;
+            },
         );
 
         auth.init(app);
@@ -341,5 +374,258 @@ describe('API Auth', () => {
     test('getAllIds should return registered strategy ids', () => {
         const ids = auth.getAllIds();
         expect(ids).toContain('mockAuth');
+    });
+
+    describe('session secret', () => {
+        test('should use the configured session secret', () => {
+            wudEnvVars.WUD_AUTH_SESSION_SECRET = 'a'.repeat(32);
+
+            expect(auth.getSessionSecretKey()).toBe('a'.repeat(32));
+        });
+
+        test('should reject an empty configured session secret', () => {
+            wudEnvVars.WUD_AUTH_SESSION_SECRET = '   ';
+
+            expect(() => auth.getSessionSecretKey()).toThrow(
+                'WUD_AUTH_SESSION_SECRET must be a non-empty value',
+            );
+        });
+
+        test('should reject a configured session secret shorter than 32 characters', () => {
+            wudEnvVars.WUD_AUTH_SESSION_SECRET = 'a'.repeat(31);
+
+            expect(() => auth.getSessionSecretKey()).toThrow(
+                'WUD_AUTH_SESSION_SECRET must be a non-empty value of at least 32 characters',
+            );
+        });
+
+        test('should reject a short configured session secret padded with whitespace', () => {
+            wudEnvVars.WUD_AUTH_SESSION_SECRET = `${'a'.repeat(31)} `;
+
+            expect(() => auth.getSessionSecretKey()).toThrow(
+                'WUD_AUTH_SESSION_SECRET must be a non-empty value of at least 32 characters',
+            );
+        });
+
+        test('should fall back to the version and MAC-bound secret when unset', () => {
+            expect(auth.getSessionSecretKey()).toBe(
+                '12345678-1234-5678-1234-567812345678',
+            );
+            expect(configuration.getVersion).toHaveBeenCalled();
+        });
+    });
+
+    describe('passport serializeUser and deserializeUser', () => {
+        test('serializeUser should serialize user to JSON string', () => {
+            const done = jest.fn();
+            serializeUserFn({ id: 'u1', username: 'alice' }, done);
+            expect(done).toHaveBeenCalledWith(
+                null,
+                JSON.stringify({ id: 'u1', username: 'alice' }),
+            );
+        });
+
+        test('deserializeUser should return user when found in database', async () => {
+            (getUserById as jest.Mock).mockResolvedValue({
+                id: 'u1',
+                username: 'alice',
+                role: 'admin',
+                provider: 'local',
+                preferences: { theme: 'dark' },
+            });
+
+            const done = jest.fn();
+            await deserializeUserFn(
+                JSON.stringify({ id: 'u1', username: 'stale-name' }),
+                done,
+            );
+
+            expect(getUserById).toHaveBeenCalledWith('u1');
+            expect(done).toHaveBeenCalledWith(null, {
+                id: 'u1',
+                username: 'alice',
+                role: 'admin',
+                provider: 'local',
+                preferences: { theme: 'dark' },
+            });
+        });
+
+        test('deserializeUser should reject with false when user was deleted (GHSA-gwmj-qqhx-pr5c)', async () => {
+            (getUserById as jest.Mock).mockResolvedValue(undefined);
+
+            const done = jest.fn();
+            await deserializeUserFn(
+                JSON.stringify({
+                    id: 'u-deleted',
+                    username: 'deleted',
+                    role: 'admin',
+                }),
+                done,
+            );
+
+            expect(getUserById).toHaveBeenCalledWith('u-deleted');
+            expect(done).toHaveBeenCalledWith(null, false);
+        });
+
+        test('deserializeUser should reject with false when id is missing', async () => {
+            const done = jest.fn();
+            await deserializeUserFn(
+                JSON.stringify({ username: 'missing-id', role: 'admin' }),
+                done,
+            );
+
+            expect(getUserById).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(null, false);
+        });
+
+        test('deserializeUser should reject with false when serialized object is empty', async () => {
+            const done = jest.fn();
+            await deserializeUserFn(JSON.stringify({}), done);
+
+            expect(getUserById).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(null, false);
+        });
+
+        test('deserializeUser should reject with false when serialized value is null', async () => {
+            const done = jest.fn();
+            await deserializeUserFn(JSON.stringify(null), done);
+
+            expect(getUserById).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(null, false);
+        });
+
+        test('deserializeUser should accept object input if not stringified', async () => {
+            (getUserById as jest.Mock).mockResolvedValue({
+                id: 'u2',
+                username: 'bob',
+                role: 'ro',
+                provider: 'oidc',
+                preferences: null,
+            });
+
+            const done = jest.fn();
+            await deserializeUserFn({ id: 'u2' }, done);
+
+            expect(getUserById).toHaveBeenCalledWith('u2');
+            expect(done).toHaveBeenCalledWith(null, {
+                id: 'u2',
+                username: 'bob',
+                role: 'ro',
+                provider: 'oidc',
+                preferences: null,
+            });
+        });
+
+        test('deserializeUser should pass syntax error when JSON is invalid', async () => {
+            const done = jest.fn();
+            await deserializeUserFn('not-valid-json-{', done);
+
+            expect(done).toHaveBeenCalledWith(expect.any(SyntaxError));
+        });
+
+        test('deserializeUser should pass error when getUserById throws', async () => {
+            (getUserById as jest.Mock).mockRejectedValue(
+                new Error('DB failure'),
+            );
+
+            const done = jest.fn();
+            await deserializeUserFn(JSON.stringify({ id: 'u1' }), done);
+
+            expect(done).toHaveBeenCalledWith(expect.any(Error));
+        });
+    });
+
+    describe('rotateSession', () => {
+        const sessionUser: auth.SessionUser = {
+            id: 'u1',
+            username: 'alice',
+            role: 'admin',
+            provider: 'local',
+            preferences: { theme: 'dark' },
+        };
+
+        test('should return undefined when request uses API token', async () => {
+            const req = {
+                user: { id: 'u1', token: { id: 'tok1' } },
+                session: {},
+                sessionID: 'sid-1',
+            } as unknown as express.Request;
+
+            expect(await auth.rotateSession(req, sessionUser)).toBeUndefined();
+        });
+
+        test('should return undefined when request has no session', async () => {
+            const req = {
+                user: { id: 'u1' },
+            } as unknown as express.Request;
+
+            expect(await auth.rotateSession(req, sessionUser)).toBeUndefined();
+        });
+
+        test('should rotate session via req.login and return new sessionID', async () => {
+            const req: any = {
+                user: { id: 'u1' },
+                session: {},
+                sessionID: 'sid-old',
+                login: jest.fn((_user, cb) => {
+                    req.sessionID = 'sid-new';
+                    cb(null);
+                }),
+            };
+
+            const newSid = await auth.rotateSession(req, sessionUser);
+            expect(req.login).toHaveBeenCalledWith(
+                sessionUser,
+                expect.any(Function),
+            );
+            expect(newSid).toBe('sid-new');
+        });
+
+        test('should reject when req.login fails', async () => {
+            const req: any = {
+                user: { id: 'u1' },
+                session: {},
+                sessionID: 'sid-old',
+                login: jest.fn((_user, cb) => cb(new Error('login error'))),
+            };
+
+            await expect(auth.rotateSession(req, sessionUser)).rejects.toThrow(
+                'login error',
+            );
+        });
+
+        test('should fall back to session.regenerate and session.save when req.login is absent', async () => {
+            const saveMock = jest.fn((cb) => cb(null));
+            const req: any = {
+                user: { id: 'u1' },
+                sessionID: 'sid-old',
+                session: {
+                    regenerate: jest.fn((cb) => {
+                        req.sessionID = 'sid-regen';
+                        req.session = { save: saveMock };
+                        cb(null);
+                    }),
+                },
+            };
+
+            const newSid = await auth.rotateSession(req, sessionUser);
+            expect(newSid).toBe('sid-regen');
+            expect(req.session.passport).toEqual({
+                user: JSON.stringify(sessionUser),
+            });
+            expect(saveMock).toHaveBeenCalled();
+        });
+
+        test('should return current sessionID if neither req.login nor regenerate exists', async () => {
+            const req: any = {
+                user: { id: 'u1' },
+                sessionID: 'sid-plain',
+                session: {},
+            };
+
+            expect(await auth.rotateSession(req, sessionUser)).toBe(
+                'sid-plain',
+            );
+        });
     });
 });

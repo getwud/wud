@@ -6,7 +6,20 @@ COPY app/package*.json ./
 RUN npm ci --include=dev --omit=optional --no-audit --no-fund --no-update-notifier
 COPY app/ ./
 RUN npm run build
-RUN npm prune --omit=dev
+RUN npm prune --omit=dev \
+    && find node_modules -path 'node_modules/better-sqlite3' -prune -o \
+        -type d \( \
+            -name '__tests__' -o -name '__mocks__' -o -name 'test' -o -name 'tests' \
+            -o -name 'example' -o -name 'examples' -o -name 'docs' \
+            -o -name '.github' -o -name '.vscode' -o -name '.idea' \
+            -o -name 'coverage' -o -name '@types' \
+        \) -prune -exec rm -rf {} + \
+    && find node_modules -path 'node_modules/better-sqlite3' -prune -o \
+        -type f \( \
+            -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \
+            -o -iname '*.md' -o -iname '*.markdown' -o -iname '*.mkd' \
+            -o -name '*.tsbuildinfo' -o -name '.DS_Store' -o -name 'Thumbs.db' \
+        \) -exec rm -f {} +
 
 # UI build stage
 FROM --platform=$BUILDPLATFORM node:24-alpine AS ui-build
@@ -27,7 +40,12 @@ ENV WORKDIR=/home/node/app
 ENV WUD_LOG_FORMAT=text
 ENV WUD_VERSION=$WUD_VERSION
 
-HEALTHCHECK --interval=30s --timeout=5s CMD if [[ -z ${WUD_SERVER_ENABLED} || ${WUD_SERVER_ENABLED} == 'true' ]]; then curl --fail http://localhost:${WUD_SERVER_PORT:-3000}/health || exit 1; else exit 0; fi;
+HEALTHCHECK --interval=30s --timeout=5s CMD \
+    case "${WUD_SERVER_ENABLED:-true}" in [Tt][Rr][Uu][Ee]) ;; *) exit 0 ;; esac; \
+    case "${WUD_SERVER_TLS_ENABLED:-false}" in \
+        [Tt][Rr][Uu][Ee]) curl --fail --silent --show-error --insecure "https://localhost:${WUD_SERVER_PORT:-3000}/health" || exit 1 ;; \
+        *) curl --fail --silent --show-error "http://localhost:${WUD_SERVER_PORT:-3000}/health" || exit 1 ;; \
+    esac
 
 RUN apk add --no-cache tzdata openssl curl bash libstdc++
 

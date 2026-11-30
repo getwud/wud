@@ -10,6 +10,8 @@ import { ConfigList, ConfigOption } from '@site/src/components/ConfigOption';
 
 WUD inspects remote container registries to discover image tags, digest hashes, and semver updates for your monitored containers.
 
+To check matching images immediately after a push, configure [Registry Webhooks](./webhooks.md) on a supported registry instance. Scheduled polling remains available as fallback.
+
 :::tip[How WUD Resolves Registries]
 When WUD monitors a container (e.g. `redis:7-alpine` or `ghcr.io/owner/app:1.2.0`), it parses the image name to detect the target registry domain automatically.
 :::
@@ -29,9 +31,43 @@ WUD limits requests independently for each configured registry instance. Request
     supported="Any integer greater than or equal to 1">
     Maximum number of active requests for this registry instance. An invalid value prevents the registry from registering.
   </ConfigOption>
+  <ConfigOption
+    name="WUD_REGISTRY_{REGISTRY_TYPE}_{REGISTRY_NAME}_PULLCONCURRENCY"
+    required={false}
+    type="integer"
+    defaultValue="1"
+    supported="Any integer greater than or equal to 1">
+    Maximum number of image pulls the Docker trigger runs at once against this registry instance. Pulls are queued in FIFO order. An invalid value prevents the registry from registering.
+  </ConfigOption>
+  <ConfigOption
+    name="WUD_REGISTRY_{REGISTRY_TYPE}_{REGISTRY_NAME}_MAXPAGES"
+    required={false}
+    type="integer"
+    defaultValue="undefined (unlimited)"
+    supported="Any integer greater than or equal to 1">
+    Maximum number of tag pagination pages to fetch when querying repository tags. Acts as a safety ceiling for registries with very large tag catalogs.
+  </ConfigOption>
+  <ConfigOption
+    name="WUD_REGISTRY_{REGISTRY_TYPE}_{REGISTRY_NAME}_PAGETHROTTLE"
+    required={false}
+    type="integer"
+    defaultValue="0"
+    supported="Any integer greater than or equal to 0">
+    Delay in milliseconds between consecutive tag page requests. Useful to pace pagination and avoid triggering registry rate limit thresholds.
+  </ConfigOption>
+  <ConfigOption
+    name="WUD_REGISTRY_{REGISTRY_TYPE}_{REGISTRY_NAME}_TAGCACHETTL"
+    required={false}
+    type="integer"
+    defaultValue="300"
+    supported="Any integer greater than or equal to 0">
+    Duration in seconds to cache fetched tags in memory per repository. Set to 0 to disable caching.
+  </ConfigOption>
 </ConfigList>
 
 When a registry returns HTTP 429, WUD retries twice. It honors `Retry-After` values up to 60 seconds; otherwise it waits for a jittered 1–2 seconds before the first retry and 2–4 seconds before the second. Request slots are released during these delays. Longer retry windows are deferred to the next normal scan, and non-429 failures are not retried.
+
+Image pulls made by the Docker trigger go through the Docker daemon rather than these requests, so they have their own limit (`PULLCONCURRENCY`). When a pull is rate limited (HTTP 429 or `toomanyrequests`), WUD holds back every queued pull from that registry and retries up to three times, waiting a jittered 1–2, 2–4 and 4–8 seconds (or the registry's `retry-after`, when longer and no more than 60 seconds). The pull runs before the container is stopped, so a retry causes no downtime. Other pull failures are not retried.
 
 Retry timing is fixed and is not separately configurable.
 
@@ -41,9 +77,10 @@ Retry timing is fixed and is not separately configurable.
 
 When running in an environment behind a corporate or forward HTTP proxy, WUD automatically routes outgoing registry requests through the proxy using standard environment variables:
 
-- `HTTP_PROXY` / `http_proxy`: Proxy URL for HTTP requests (e.g. `http://proxy.corp.example.com:3128`)
-- `HTTPS_PROXY` / `https_proxy`: Proxy URL for HTTPS requests (e.g. `http://proxy.corp.example.com:3128` or `socks5://proxy.corp.example.com:1080`)
-- `NO_PROXY` / `no_proxy`: Comma-separated list of domain suffixes or IP addresses to bypass the proxy (e.g. `localhost,127.0.0.1,.internal.company.com`)
+- `HTTP_PROXY` / `http_proxy`: Proxy URL for HTTP requests (e.g. `http://proxy.corp.example.com:3128`). Also used as fallback for HTTPS requests via HTTP `CONNECT` tunneling when `HTTPS_PROXY` is not set.
+- `HTTPS_PROXY` / `https_proxy`: Proxy URL for HTTPS requests (e.g. `http://proxy.corp.example.com:3128` or `socks5://proxy.corp.example.com:1080`).
+- `NO_PROXY` / `no_proxy`: Comma-separated list of domain suffixes or IP addresses to bypass the proxy (e.g. `localhost,127.0.0.1,.internal.company.com`).
+- `NODE_EXTRA_CA_CERTS`: Absolute path to a file containing additional trusted root/intermediate certificates (in PEM format) when connecting through TLS-intercepting corporate proxies or private registries.
 
 HTTPS requests through HTTP proxies are established via `CONNECT` tunneling.
 
@@ -106,6 +143,13 @@ You only need to configure environment variables if you want to:
     href="/docs/configuration/registries/hub"
     defaultSupport={true}
     description="Monitors public images anonymously by default. Configure username and PAT/password for private repos or increased rate limits."
+  />
+
+  <RegistryCard
+    title="Elastic Container Registry"
+    href="/docs/configuration/registries/elastic"
+    defaultSupport={true}
+    description="Monitors public images on Elastic Container Registry (docker.elastic.co) anonymously out of the box."
   />
 
   <RegistryCard

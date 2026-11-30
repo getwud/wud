@@ -11,7 +11,14 @@ jest.mock('node-cron');
 jest.mock('../../../event');
 jest.mock('../../../store/container');
 jest.mock('../../../registry');
-jest.mock('../../../model/container');
+jest.mock('../../../model/container', () => {
+    const actual = jest.requireActual('../../../model/container');
+    return {
+        ...actual,
+        validate: jest.fn(),
+        fullName: jest.fn(actual.fullName),
+    };
+});
 jest.mock('../../../tag', () => ({
     ...jest.requireActual('../../../tag'),
     parse: jest.fn(),
@@ -26,6 +33,7 @@ import {
     isWorkloadToWatch,
     extractDigestFromImageID,
     buildContainerId,
+    isWorkloadImageChanged,
 } from './Kubernetes';
 import { getAnnotationValue } from './annotation';
 import * as event from '../../../event';
@@ -46,6 +54,7 @@ import mockCron from 'node-cron';
 import mockParse from 'parse-docker-image-name';
 import * as mockTag from '../../../tag';
 import * as mockPrometheus from '../../../prometheus/watcher';
+import { UnsupportedArtifactError } from '../../../registries/Registry';
 
 // ─── Mock helpers ─────────────────────────────────────────────────────────────
 
@@ -267,6 +276,71 @@ describe('Kubernetes Watcher', () => {
             expect(
                 buildContainerId('prod', 'StatefulSet', 'db', 'postgres'),
             ).toBe('prod_statefulset_db_postgres');
+        });
+    });
+
+    describe('isWorkloadImageChanged()', () => {
+        const stored = (id: string, tag: string) =>
+            ({ image: { id, tag: { value: tag } } }) as any;
+
+        test('returns false when imageID and tag are unchanged', () => {
+            mockParse.mockReturnValue({ path: 'nginx', tag: '1.27' });
+            expect(
+                isWorkloadImageChanged(stored('nginx@sha256:aaa', '1.27'), {
+                    name: 'nginx',
+                    image: 'nginx:1.27',
+                    imageID: 'nginx@sha256:aaa',
+                }),
+            ).toBe(false);
+        });
+
+        test('returns true when imageID changed', () => {
+            mockParse.mockReturnValue({ path: 'nginx', tag: '1.27' });
+            expect(
+                isWorkloadImageChanged(stored('nginx@sha256:aaa', '1.27'), {
+                    name: 'nginx',
+                    image: 'nginx:1.27',
+                    imageID: 'nginx@sha256:bbb',
+                }),
+            ).toBe(true);
+        });
+
+        test('returns true when tag changed but imageID is the same', () => {
+            mockParse.mockReturnValue({ path: 'postgres', tag: '16.4' });
+            expect(
+                isWorkloadImageChanged(stored('postgres@sha256:aaa', '16'), {
+                    name: 'postgres',
+                    image: 'postgres:16.4',
+                    imageID: 'postgres@sha256:aaa',
+                }),
+            ).toBe(true);
+        });
+
+        test('compares against image name when imageID is not available', () => {
+            mockParse.mockReturnValue({ path: 'nginx', tag: '1.27' });
+            expect(
+                isWorkloadImageChanged(stored('nginx:1.27', '1.27'), {
+                    name: 'nginx',
+                    image: 'nginx:1.27',
+                }),
+            ).toBe(false);
+            mockParse.mockReturnValue({ path: 'nginx', tag: '1.28' });
+            expect(
+                isWorkloadImageChanged(stored('nginx:1.27', '1.27'), {
+                    name: 'nginx',
+                    image: 'nginx:1.28',
+                }),
+            ).toBe(true);
+        });
+
+        test('defaults tag to latest when image has no tag', () => {
+            mockParse.mockReturnValue({ path: 'nginx' });
+            expect(
+                isWorkloadImageChanged(stored('nginx', 'latest'), {
+                    name: 'nginx',
+                    image: 'nginx',
+                }),
+            ).toBe(false);
         });
     });
 
@@ -704,6 +778,29 @@ describe('Kubernetes Watcher', () => {
             );
         });
 
+        test('resolves rich link annotations and per-container overrides', () => {
+            const annotations = {
+                'getwud.app/link.changelog':
+                    'https://github.com/my-org/app/releases',
+                'wud/link.upstream': 'https://github.com/my-org/app',
+                'wud.getwud.io/link.doc': 'https://docs.my-app.org',
+                'getwud.app/link.changelog.worker':
+                    'https://github.com/my-org/app/releases/worker',
+            };
+            expect(getAnnotationValue(annotations, 'link.changelog')).toBe(
+                'https://github.com/my-org/app/releases',
+            );
+            expect(
+                getAnnotationValue(annotations, 'link.changelog', 'worker'),
+            ).toBe('https://github.com/my-org/app/releases/worker');
+            expect(getAnnotationValue(annotations, 'link.upstream')).toBe(
+                'https://github.com/my-org/app',
+            );
+            expect(getAnnotationValue(annotations, 'link.doc')).toBe(
+                'https://docs.my-app.org',
+            );
+        });
+
         test('returns undefined when no annotations or key not found', () => {
             expect(getAnnotationValue(undefined, 'watch')).toBeUndefined();
             expect(getAnnotationValue({}, 'watch')).toBeUndefined();
@@ -855,6 +952,469 @@ describe('Kubernetes Watcher', () => {
             ).toHaveBeenCalled();
         });
 
+        test('findNewVersion watches digest for stored non-semver container with digest.watch=false when registry shouldWatchDigest is true (fixes #1337)', async () => {
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(true),
+                getTags: jest.fn().mockResolvedValue(['latest']),
+                getImageManifestDigest: jest.fn().mockResolvedValue({
+                    digest: 'sha256:remote-digest-456',
+                    created: '2023-01-01',
+                    version: 2,
+                }),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+
+            const container: any = {
+                id: 'default_deployment_test_firefly',
+                name: 'default_deployment_test_firefly',
+                watcher: 'test',
+                labels: {},
+                image: {
+                    id: 'sha256:abc',
+                    registry: {
+                        name: 'hub.public',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'fireflyiii/core',
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: false, repo: 'sha256:local-digest-123' },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: { tag: 'latest' },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+            };
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(mockRegistryProvider.shouldWatchDigest).toHaveBeenCalled();
+            expect(
+                mockRegistryProvider.getImageManifestDigest,
+            ).toHaveBeenCalled();
+            expect(result.digest).toBe('sha256:remote-digest-456');
+            expect(container.image.digest.watch).toBe(true);
+        });
+
+        test('findNewVersion respects annotation watch.digest=false over registry shouldWatchDigest=true (fixes #1337)', async () => {
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(true),
+                getTags: jest.fn().mockResolvedValue(['latest']),
+                getImageManifestDigest: jest.fn(),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+
+            const container: any = {
+                id: 'default_deployment_test_firefly',
+                name: 'default_deployment_test_firefly',
+                watcher: 'test',
+                labels: {
+                    'getwud.app/watch.digest': 'false',
+                },
+                image: {
+                    id: 'sha256:abc',
+                    registry: {
+                        name: 'hub.public',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'fireflyiii/core',
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: true, repo: 'sha256:local-digest-123' },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: { tag: 'latest' },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+            };
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(
+                mockRegistryProvider.getImageManifestDigest,
+            ).not.toHaveBeenCalled();
+            expect(result.digest).toBeUndefined();
+            expect(container.image.digest.watch).toBe(false);
+        });
+
+        test('findNewVersion should populate result.digest when resolving a SemVer candidate tag even when digest watching is disabled (fixes #1542)', async () => {
+            mockTag.isGreater.mockImplementation((t1, t2) => t1 > t2);
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(false),
+                getTags: jest.fn().mockResolvedValue(['1.25.0', '1.26.0']),
+                getImageManifestDigest: jest.fn().mockResolvedValue({
+                    digest: 'sha256:remote-digest-126',
+                    version: 2,
+                }),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+
+            const container: any = {
+                id: 'c1',
+                image: {
+                    registry: { name: 'hub.public' },
+                    tag: { value: '1.25.0', semver: true },
+                    digest: { watch: false, repo: 'sha256:local-repo-digest' },
+                },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+            };
+
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(result.tag).toBe('1.26.0');
+            expect(result.digest).toBe('sha256:remote-digest-126');
+            expect(container.image.digest.watch).toBe(false);
+        });
+
+        test('findNewVersion skips Helm chart candidate tags and selects the next container candidate tag', async () => {
+            mockTag.isGreater.mockImplementation((t1, t2) => t1 > t2);
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(false),
+                getTags: jest
+                    .fn()
+                    .mockResolvedValue(['2.0.0', '1.9.0', '1.0.0']),
+                getImageManifestDigest: jest
+                    .fn()
+                    .mockImplementation(async (img) => {
+                        if (img.tag.value === '2.0.0') {
+                            throw new UnsupportedArtifactError(
+                                'Helm chart detected',
+                            );
+                        }
+                        return {
+                            digest: 'sha256:validContainer190',
+                            version: 2,
+                        };
+                    }),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+
+            const container: any = {
+                id: 'c1',
+                image: {
+                    registry: { name: 'hub.public' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+                info: jest.fn(),
+            };
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(
+                mockRegistryProvider.getImageManifestDigest,
+            ).toHaveBeenCalledTimes(2);
+            expect(result.tag).toBe('1.9.0');
+            expect(mockLogChild.info).toHaveBeenCalledWith(
+                'Candidate tag 2.0.0 is a non-container OCI artifact, skipping',
+            );
+        });
+
+        test('findNewVersion keeps current tag when all candidate tags are Helm charts', async () => {
+            mockTag.isGreater.mockImplementation((t1, t2) => t1 > t2);
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(false),
+                getTags: jest.fn().mockResolvedValue(['2.0.0', '1.0.0']),
+                getImageManifestDigest: jest
+                    .fn()
+                    .mockRejectedValue(
+                        new UnsupportedArtifactError('Helm chart detected'),
+                    ),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+
+            const container: any = {
+                id: 'c1',
+                image: {
+                    registry: { name: 'hub.public' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+                info: jest.fn(),
+            };
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(
+                mockRegistryProvider.getImageManifestDigest,
+            ).toHaveBeenCalledTimes(1);
+            expect(result.tag).toBe('1.0.0');
+            expect(mockLogChild.info).toHaveBeenCalledWith(
+                'Candidate tag 2.0.0 is a non-container OCI artifact, skipping',
+            );
+        });
+
+        test('findNewVersion populates result.created and respects cooldown delay when candidate tag is found and watch_digest is false (#1543)', async () => {
+            mockTag.isGreater.mockImplementation((t1, t2) => t1 > t2);
+            const candidateCreated = new Date(
+                Date.now() - 30 * 60 * 1000,
+            ).toISOString();
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(false),
+                getTags: jest.fn().mockResolvedValue(['1.0.0', '1.1.0']),
+                getImageManifestDigest: jest.fn().mockResolvedValue({
+                    digest: 'sha256:remote-digest-110',
+                    configDigest: 'sha256:config-110',
+                    version: 2,
+                }),
+                getImageConfig: jest.fn().mockResolvedValue({
+                    created: candidateCreated,
+                    version: '1.1.0',
+                }),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+
+            const container: any = {
+                id: 'c1',
+                name: 'test-k8s',
+                watcher: 'kubernetes',
+                delay: '2h',
+                image: {
+                    id: 'sha256:abc',
+                    name: 'test/image',
+                    registry: {
+                        name: 'hub.public',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+                info: jest.fn(),
+            };
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(result.tag).toBe('1.1.0');
+            expect(result.digest).toBe('sha256:remote-digest-110');
+            expect(result.created).toBe(candidateCreated);
+            expect(result.version).toBe('1.1.0');
+            expect(mockRegistryProvider.getImageConfig).toHaveBeenCalledTimes(
+                1,
+            );
+
+            const { validate: actualValidate } = jest.requireActual(
+                '../../../model/container',
+            );
+            const validated = actualValidate({
+                ...container,
+                result,
+            });
+            expect(validated.isCoolingDown).toBe(true);
+            expect(validated.coolingDownUntil).toBe(
+                new Date(candidateCreated).getTime() + 2 * 60 * 60 * 1000,
+            );
+            expect(validated.updateAvailable).toBe(false);
+        });
+
+        test('findNewVersion reuses cached result.created for candidate tag when watch_digest is false (#1543)', async () => {
+            mockTag.isGreater.mockImplementation((t1, t2) => t1 > t2);
+            const candidateCreated = '2026-11-08T09:00:00.000Z';
+            const mockRegistryProvider = {
+                shouldWatchDigest: jest.fn().mockReturnValue(false),
+                getTags: jest.fn().mockResolvedValue(['1.0.0', '1.1.0']),
+                getImageManifestDigest: jest.fn().mockResolvedValue({
+                    digest: 'sha256:remote-digest-110',
+                    configDigest: 'sha256:config-110',
+                    version: 2,
+                }),
+                getImageConfig: jest.fn(),
+            };
+            registry.getState.mockReturnValue({
+                registry: { 'hub.public': mockRegistryProvider },
+            });
+            storeContainer.getContainer.mockReturnValueOnce({
+                id: 'c1',
+                result: {
+                    tag: '1.1.0',
+                    created: candidateCreated,
+                    version: '1.1.0',
+                },
+            });
+
+            const container: any = {
+                id: 'c1',
+                name: 'test-k8s',
+                watcher: 'kubernetes',
+                delay: '2h',
+                image: {
+                    id: 'sha256:abc',
+                    name: 'test/image',
+                    registry: {
+                        name: 'hub.public',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+            };
+
+            const mockLogChild = {
+                error: jest.fn(),
+                debug: jest.fn(),
+                warn: jest.fn(),
+                info: jest.fn(),
+            };
+            const result = await kubernetes.findNewVersion(
+                container,
+                mockLogChild,
+            );
+
+            expect(mockRegistryProvider.getImageConfig).not.toHaveBeenCalled();
+            expect(result.tag).toBe('1.1.0');
+            expect(result.created).toBe(candidateCreated);
+            expect(result.version).toBe('1.1.0');
+        });
+
+        test('getTagCandidates interpolates dynamic variables in includeTags and excludeTags', () => {
+            mockTag.parse.mockImplementation(
+                jest.requireActual('../../../tag').parse,
+            );
+            mockTag.isGreater.mockImplementation(
+                jest.requireActual('../../../tag').isGreater,
+            );
+            const container = {
+                image: {
+                    tag: { value: '1.2.3-alpine3.20', semver: true },
+                },
+                includeTags: '^${major}\\.${minor}\\.\\d+-${flavor}$',
+                excludeTags: '.*-rc.*',
+            };
+            const tags = [
+                '1.2.0-alpine3.20',
+                '1.2.4-alpine3.20',
+                '1.2.4-alpine3.20-rc1',
+                '1.3.0-alpine3.20',
+                '1.2.4-bookworm',
+            ];
+            const logMock = { warn: jest.fn() };
+            const candidates = kubernetes['getTagCandidates'](
+                container,
+                tags,
+                logMock,
+            );
+            expect(candidates).toEqual(['1.2.4-alpine3.20']);
+        });
+
+        test('getTagCandidates rejects tags when semver variable referenced on non-semver container', () => {
+            mockTag.parse.mockImplementation(
+                jest.requireActual('../../../tag').parse,
+            );
+            const container = {
+                image: {
+                    tag: { value: 'latest', semver: false },
+                },
+                includeTags: '^${major}\\.',
+            };
+            const tags = ['1.0.0', 'latest', '2.0.0'];
+            const logMock = { warn: jest.fn() };
+            const candidates = kubernetes['getTagCandidates'](
+                container,
+                tags,
+                logMock,
+            );
+            expect(candidates).toEqual([]);
+        });
+
+        test('getTagCandidates allows tags with different number of version parts when includeTags is defined (fixes #1465)', () => {
+            mockTag.parse.mockImplementation(
+                jest.requireActual('../../../tag').parse,
+            );
+            mockTag.isGreater.mockImplementation(
+                jest.requireActual('../../../tag').isGreater,
+            );
+            const containerWithInclude = {
+                image: {
+                    tag: { value: '10.11.11-ls123', semver: true },
+                },
+                includeTags: '^(10\\.\\d+\\.\\d+|12\\.\\d+)-ls\\d+$',
+            };
+            const tags = [
+                '10.11.10-ls123',
+                '10.11.12-ls123',
+                '12.0-ls123',
+                '13.0.0-ls123',
+            ];
+            const logMock = { warn: jest.fn() };
+            const candidates = kubernetes['getTagCandidates'](
+                containerWithInclude,
+                tags,
+                logMock,
+            );
+            expect(candidates).toEqual(['12.0-ls123', '10.11.12-ls123']);
+
+            const containerWithoutInclude = {
+                image: {
+                    tag: { value: '10.11.11-ls123', semver: true },
+                },
+            };
+            const candidatesWithoutInclude = kubernetes['getTagCandidates'](
+                containerWithoutInclude,
+                ['10.11.12-ls123', '12.0-ls123'],
+                logMock,
+            );
+            expect(candidatesWithoutInclude).toEqual(['10.11.12-ls123']);
+        });
+
         test('handles error and attaches it to container', async () => {
             registry.getState.mockReturnValue({ registry: {} });
             storeContainer.getContainer.mockReturnValue(undefined);
@@ -923,11 +1483,135 @@ describe('Kubernetes Watcher', () => {
             expect(report.changed).toBe(false);
         });
 
+        test('mapContainerToContainerReport should evaluate changed to true when container in DB was in cooldown and watcher runs after cooldown expired (#1445)', () => {
+            const actualContainer = jest.requireActual(
+                '../../../model/container',
+            );
+            const now = Date.now();
+            const resultCreated = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            const lastChecked = new Date(
+                now - 2.5 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const containerInDb = actualContainer.validate({
+                id: 'k8s-cool-id',
+                name: 'test',
+                watcher: 'kubernetes',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: lastChecked,
+            });
+
+            const containerWithResult = actualContainer.validate({
+                id: 'k8s-cool-id',
+                name: 'test',
+                watcher: 'kubernetes',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            storeContainer.getContainer.mockReturnValue(containerInDb);
+            storeContainer.updateContainer.mockImplementation((c) => c);
+
+            const report =
+                kubernetes.mapContainerToContainerReport(containerWithResult);
+            expect(report.changed).toBe(true);
+        });
+
+        test('mapContainerToContainerReport should evaluate changed to false on subsequent run after cooldown expired (#1445)', () => {
+            const actualContainer = jest.requireActual(
+                '../../../model/container',
+            );
+            const now = Date.now();
+            const resultCreated = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            const lastChecked = new Date(
+                now - 0.5 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const containerInDb = actualContainer.validate({
+                id: 'k8s-cool-id',
+                name: 'test',
+                watcher: 'kubernetes',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: lastChecked,
+                persistedUpdateAvailable: true,
+            });
+
+            const containerWithResult = actualContainer.validate({
+                id: 'k8s-cool-id',
+                name: 'test',
+                watcher: 'kubernetes',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            storeContainer.getContainer.mockReturnValue(containerInDb);
+            storeContainer.updateContainer.mockImplementation((c) => c);
+
+            const report =
+                kubernetes.mapContainerToContainerReport(containerWithResult);
+            expect(report.changed).toBe(false);
+        });
+
         test('should update container watcher in store when watcher name changed in mapWorkloadContainerToWudContainer', async () => {
             const existing = {
                 id: 'k8s_default_Deployment_web_nginx',
                 name: 'nginx',
                 watcher: 'old-k8s',
+                image: { id: 'nginx:1.27', tag: { value: '1.27' } },
                 result: { tag: '2.0.0' },
                 error: undefined,
             } as any;
@@ -938,7 +1622,7 @@ describe('Kubernetes Watcher', () => {
                 name: 'web',
                 annotations: {},
             };
-            const containerSpec = { name: 'nginx', image: 'nginx:1.0.0' };
+            const containerSpec = { name: 'nginx', image: 'nginx:1.27' };
 
             const result = await kubernetes.mapWorkloadContainerToWudContainer(
                 workload as any,

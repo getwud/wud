@@ -46,19 +46,42 @@ export async function updatePreferences(preferences: {
 export async function updatePassword(
   currentPassword: string,
   newPassword: string,
+  options?: { revokeTokens?: boolean },
 ): Promise<{ message: string }> {
   if (isDemoMode()) {
-    return mockService.updatePassword(currentPassword, newPassword);
+    return mockService.updatePassword(currentPassword, newPassword, options);
+  }
+  const body: { currentPassword: string; newPassword: string; revokeTokens?: boolean } = {
+    currentPassword,
+    newPassword,
+  };
+  if (options?.revokeTokens !== undefined) {
+    body.revokeTokens = options.revokeTokens;
   }
   const response = await fetch(url('api/profile/password'), {
     method: 'PUT',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ currentPassword, newPassword }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null);
     throw new Error(errorBody?.error || 'Failed to update password');
+  }
+  return response.json();
+}
+
+export async function revokeOtherSessions(): Promise<{ message: string; revokedCount: number }> {
+  if (isDemoMode()) {
+    return mockService.revokeOtherSessions();
+  }
+  const response = await fetch(url('api/profile/sessions/revoke'), {
+    method: 'POST',
+    credentials: 'include',
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => null);
+    throw new Error(errorBody?.error || 'Failed to revoke other sessions');
   }
   return response.json();
 }

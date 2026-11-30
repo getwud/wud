@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../store/db/schema';
 import { getDb } from '../store/db';
+import { deleteSessionsByUserId } from '../store/user';
 
 class SqliteSessionStore extends session.Store {
     private readonly ttlMs: number | null;
@@ -111,6 +112,16 @@ class SqliteSessionStore extends session.Store {
         } catch (e) {
             callback?.(e);
         }
+    }
+
+    destroyByUserId(
+        userId: string,
+        callback?: (err?: unknown) => void,
+        exceptSid?: string,
+    ) {
+        deleteSessionsByUserId(userId, exceptSid)
+            .then(() => callback?.(null))
+            .catch((e) => callback?.(e));
     }
 
     clear(callback?: (err?: unknown) => void) {

@@ -62,6 +62,10 @@ test('model should be validated when compliant', async () => {
         name: 'test',
         displayName: 'test',
         displayIcon: 'mdi:docker',
+        isOfficial: false,
+        documentationUrl: 'https://release-1.0.0.acme.com',
+        changelogUrl: undefined,
+        upstreamUrl: undefined,
 
         linkTemplate: 'https://release-${major}.${minor}.${patch}.acme.com',
         link: 'https://release-1.0.0.acme.com',
@@ -176,6 +180,36 @@ test('model should not flag updateAvailable when tag is equal', async () => {
         },
     });
     expect(containerValidated.updateAvailable).toBeFalsy();
+});
+
+test('model should not flag updateAvailable when result tag is not defined or empty (fixes #1007)', async () => {
+    const containerValidated = container.validate({
+        id: 'container-123456789',
+        name: 'test',
+        watcher: 'test',
+        image: {
+            id: 'image-123456789',
+            registry: {
+                name: 'hub',
+                url: 'https://hub',
+            },
+            name: 'organization/image',
+            tag: {
+                value: '1.0.0',
+                semver: true,
+            },
+            digest: {
+                watch: false,
+                repo: undefined,
+            },
+            architecture: 'arch',
+            os: 'os',
+            created: '2021-06-12T05:33:38.440Z',
+        },
+        result: {},
+    });
+    expect(containerValidated.updateAvailable).toBeFalsy();
+    expect(containerValidated.updateKind.kind).toBe('unknown');
 });
 
 test('model should flag updateAvailable when digest is different', async () => {
@@ -332,6 +366,10 @@ test('flatten should be flatten the nested properties with underscores when call
         image_registry_url: 'https://hub',
         image_tag_semver: true,
         image_tag_value: '1.0.0',
+        is_official: false,
+        documentation_url: 'https://release-1.0.0.acme.com',
+        changelog_url: undefined,
+        upstream_url: undefined,
         is_snoozed: false,
         link: 'https://release-1.0.0.acme.com',
 
@@ -526,6 +564,55 @@ test('addUpdateKindProperty should detect digest update', async () => {
     });
 });
 
+test('addUpdateKindProperty should compute semverDiff for digest update when versions present', async () => {
+    const { testable_addUpdateKindProperty: addUpdateKindProperty } = container;
+
+    const cases = [
+        { v1: '1.0.0', v2: '2.0.0', expected: 'major' },
+        { v1: '1.0.0', v2: '1.2.0', expected: 'minor' },
+        { v1: '1.0.0', v2: '1.0.1', expected: 'patch' },
+        { v1: '1.0.0-rc.1', v2: '1.0.0-rc.2', expected: 'prerelease' },
+        { v1: '1.0.0', v2: '1.0.0', expected: 'rebuild' },
+        { v1: 'invalid-alpha', v2: 'invalid-beta', expected: 'unknown' },
+    ];
+
+    for (const c of cases) {
+        const obj: any = {
+            updateAvailable: true,
+            image: {
+                tag: { value: 'latest', semver: false },
+                digest: { value: 'sha256:old' },
+                version: c.v1,
+            },
+            result: {
+                tag: 'latest',
+                digest: 'sha256:new',
+                version: c.v2,
+            },
+        };
+        addUpdateKindProperty(obj);
+        expect(obj.updateKind.kind).toBe('digest');
+        expect(obj.updateKind.semverDiff).toBe(c.expected);
+    }
+
+    // Missing version on one side leaves semverDiff undefined
+    const missingOne: any = {
+        updateAvailable: true,
+        image: {
+            tag: { value: 'latest', semver: false },
+            digest: { value: 'sha256:old' },
+            version: '1.0.0',
+        },
+        result: {
+            tag: 'latest',
+            digest: 'sha256:new',
+        },
+    };
+    addUpdateKindProperty(missingOne);
+    expect(missingOne.updateKind.kind).toBe('digest');
+    expect(missingOne.updateKind.semverDiff).toBeUndefined();
+});
+
 test('addUpdateKindProperty should return unknown when no image or result', async () => {
     const { testable_addUpdateKindProperty: addUpdateKindProperty } = container;
     const containerObject = {};
@@ -545,6 +632,110 @@ test('addUpdateKindProperty should return unknown when no update available', asy
     addUpdateKindProperty(containerObject);
     expect(containerObject.updateKind).toEqual({
         kind: 'unknown',
+    });
+});
+
+describe('multi-arch digest comparison (fixes #1500)', () => {
+    const baseContainer = {
+        id: 'c-multiarch',
+        name: 'immich-server',
+        watcher: 'docker',
+        image: {
+            id: 'img123',
+            registry: { name: 'ghcr.public', url: 'https://ghcr.io/v2' },
+            name: 'immich-app/immich-server',
+            tag: { value: 'release', semver: false },
+            architecture: 'amd64',
+            os: 'linux',
+            created: '2026-10-21T18:18:02.208Z',
+        },
+    };
+
+    test('updateAvailable should be false when image.digest.value matches result.digest', () => {
+        const validated = container.validate({
+            ...baseContainer,
+            image: {
+                ...baseContainer.image,
+                digest: {
+                    watch: true,
+                    repo: 'sha256:index485d546a',
+                    value: 'sha256:leaf1ab81816',
+                },
+            },
+            result: {
+                tag: 'release',
+                digest: 'sha256:leaf1ab81816',
+                indexDigest: 'sha256:index485d546a',
+            },
+        });
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.updateKind.kind).toBe('unknown');
+    });
+
+    test('updateAvailable should be false when image.digest.repo matches result.indexDigest even if value is index digest', () => {
+        const validated = container.validate({
+            ...baseContainer,
+            image: {
+                ...baseContainer.image,
+                digest: {
+                    watch: true,
+                    repo: 'sha256:index485d546a',
+                    value: 'sha256:index485d546a',
+                },
+            },
+            result: {
+                tag: 'release',
+                digest: 'sha256:leaf1ab81816',
+                indexDigest: 'sha256:index485d546a',
+            },
+        });
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.updateKind.kind).toBe('unknown');
+    });
+
+    test('updateAvailable should be false when image.digest.repo matches result.digest directly', () => {
+        const validated = container.validate({
+            ...baseContainer,
+            image: {
+                ...baseContainer.image,
+                digest: {
+                    watch: true,
+                    repo: 'sha256:leaf1ab81816',
+                    value: 'sha256:leaf1ab81816',
+                },
+            },
+            result: {
+                tag: 'release',
+                digest: 'sha256:leaf1ab81816',
+            },
+        });
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.updateKind.kind).toBe('unknown');
+    });
+
+    test('updateAvailable should be true when image digest does not match remote digest or indexDigest', () => {
+        const validated = container.validate({
+            ...baseContainer,
+            image: {
+                ...baseContainer.image,
+                digest: {
+                    watch: true,
+                    repo: 'sha256:oldIndex',
+                    value: 'sha256:oldIndex',
+                },
+            },
+            result: {
+                tag: 'release',
+                digest: 'sha256:newLeaf',
+                indexDigest: 'sha256:newIndex',
+            },
+        });
+        expect(validated.updateAvailable).toBe(true);
+        expect(validated.updateKind).toEqual({
+            kind: 'digest',
+            localValue: 'sha256:oldIndex',
+            remoteValue: 'sha256:newLeaf',
+        });
     });
 });
 
@@ -810,5 +1001,1386 @@ describe('cool-down delay logic', () => {
 
         expect(validated.isCoolingDown).toBe(true);
         expect(validated.updateAvailable).toBe(false);
+    });
+
+    test('should allow overriding cool-down to make updateAvailable=true and compute updateKind', () => {
+        const releaseTime = new Date(Date.now() - 3600 * 1000).toISOString();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '24h',
+            overrideCooldown: true,
+            result: {
+                tag: '2.0.0',
+                created: releaseTime,
+            },
+        });
+
+        expect(validated.isCoolingDown).toBe(true);
+        expect(validated.overrideCooldown).toBe(true);
+        expect(validated.updateAvailable).toBe(true);
+        expect(validated.updateKind.kind).toBe('tag');
+        expect(validated.updateKind.semverDiff).toBe('major');
+        expect(validated.updateKind.remoteValue).toBe('2.0.0');
+    });
+
+    test('should support dynamically overriding cool-down on an existing container instance', () => {
+        const releaseTime = new Date(Date.now() - 3600 * 1000).toISOString();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '24h',
+            result: {
+                tag: '2.0.0',
+                created: releaseTime,
+            },
+        });
+
+        expect(validated.isCoolingDown).toBe(true);
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.updateKind.kind).toBe('unknown');
+
+        validated.overrideCooldown = true;
+        expect(validated.updateAvailable).toBe(true);
+        expect(validated.updateKind.kind).toBe('tag');
+        expect(validated.updateKind.semverDiff).toBe('major');
+    });
+});
+
+describe('rich container metadata', () => {
+    describe('isDockerOfficialImage', () => {
+        test('should return false for a locally built image tracking an upstream image (#664)', () => {
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'caddy-porkbun',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    upstream: {
+                        ref: 'caddy',
+                        source: 'label',
+                        name: 'library/caddy',
+                        registry: { name: 'hub', url: 'https://hub' },
+                        tag: '2.9.1-alpine',
+                    },
+                } as any),
+            ).toBe(false);
+        });
+
+        test('should return true for official docker images', () => {
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'postgres',
+                    registry: { name: 'hub', url: 'https://hub' },
+                } as any),
+            ).toBe(true);
+
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'library/redis',
+                    registry: { name: 'hub', url: 'https://hub' },
+                } as any),
+            ).toBe(true);
+
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'nginx',
+                    registry: {
+                        name: 'docker.io',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                } as any),
+            ).toBe(true);
+        });
+
+        test('should return false for community and third-party registry images', () => {
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'linuxserver/plex',
+                    registry: { name: 'hub', url: 'https://hub' },
+                } as any),
+            ).toBe(false);
+
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'app',
+                    registry: { name: 'custom', url: 'http://myreg:5000' },
+                } as any),
+            ).toBe(false);
+
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'org/repo',
+                    registry: { name: 'ghcr', url: 'https://ghcr.io' },
+                } as any),
+            ).toBe(false);
+        });
+
+        test('should safely handle missing or malformed image data', () => {
+            expect(container.isDockerOfficialImage(undefined as any)).toBe(
+                false,
+            );
+            expect(container.isDockerOfficialImage({} as any)).toBe(false);
+            expect(
+                container.isDockerOfficialImage({
+                    name: '',
+                    registry: { name: 'hub', url: 'https://hub' },
+                } as any),
+            ).toBe(false);
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'library/',
+                    registry: { name: 'hub', url: 'https://hub' },
+                } as any),
+            ).toBe(false);
+            expect(
+                container.isDockerOfficialImage({
+                    name: 'library/nested/repo',
+                    registry: { name: 'hub', url: 'https://hub' },
+                } as any),
+            ).toBe(false);
+        });
+    });
+
+    describe('resolveContainerMetadata & precedence', () => {
+        const createBase = () => ({
+            id: 'c-1',
+            name: 'my-app',
+            watcher: 'w',
+            image: {
+                id: 'img-1',
+                name: 'library/redis',
+                registry: { name: 'hub', url: 'https://hub' },
+                tag: { value: '7.0.0', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+        });
+
+        test('should resolve default documentationUrl for official images when no labels or remote metadata exist', () => {
+            const raw = createBase();
+            const validated = container.validate(raw);
+
+            expect(validated.isOfficial).toBe(true);
+            expect(validated.documentationUrl).toBe(
+                'https://hub.docker.com/_/redis',
+            );
+            expect(validated.changelogUrl).toBeUndefined();
+            expect(validated.upstreamUrl).toBeUndefined();
+            // Backward-compatibility: link points to documentationUrl
+            expect(validated.link).toBe('https://hub.docker.com/_/redis');
+        });
+
+        test('should prioritize explicit container labels over defaults', () => {
+            const raw = {
+                ...createBase(),
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/redis/redis/releases',
+                    'wud.link.upstream': 'https://github.com/redis/redis',
+                    'wud.link.doc': 'https://redis.io/docs/',
+                },
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+
+            expect(resolved.changelogUrl).toBe(
+                'https://github.com/redis/redis/releases',
+            );
+            expect(resolved.upstreamUrl).toBe('https://github.com/redis/redis');
+            expect(resolved.documentationUrl).toBe('https://redis.io/docs/');
+            expect(resolved.link).toBe('https://redis.io/docs/');
+            expect(resolved.isOfficial).toBe(true);
+        });
+
+        test('should support canonical getwud.app/ and alias label prefixes', () => {
+            const raw = {
+                ...createBase(),
+                labels: {
+                    'getwud.app/link.changelog':
+                        'https://canonical.com/changelog',
+                    'wud/link.upstream': 'https://alias.com/upstream',
+                    'wud.getwud.io/link.doc': 'https://legacy.com/doc',
+                },
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+
+            expect(resolved.changelogUrl).toBe(
+                'https://canonical.com/changelog',
+            );
+            expect(resolved.upstreamUrl).toBe('https://alias.com/upstream');
+            expect(resolved.documentationUrl).toBe('https://legacy.com/doc');
+            expect(resolved.link).toBe('https://legacy.com/doc');
+        });
+
+        test('should interpolate variables in templated link labels', () => {
+            const raw = {
+                ...createBase(),
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/redis/redis/releases/tag/${major}.${minor}',
+                    'wud.link.doc': 'https://docs.my-app.org/v/${major}',
+                },
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+
+            expect(resolved.changelogUrl).toBe(
+                'https://github.com/redis/redis/releases/tag/7.0',
+            );
+            expect(resolved.documentationUrl).toBe(
+                'https://docs.my-app.org/v/7',
+            );
+        });
+
+        test('should fall back to upstreamUrl when documentationUrl is not set', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    name: 'my-org/custom-app',
+                },
+                labels: {
+                    'wud.link.upstream': 'https://github.com/my-org/custom-app',
+                },
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+
+            expect(resolved.isOfficial).toBe(false);
+            expect(resolved.documentationUrl).toBeUndefined();
+            expect(resolved.upstreamUrl).toBe(
+                'https://github.com/my-org/custom-app',
+            );
+            expect(resolved.link).toBe('https://github.com/my-org/custom-app');
+        });
+
+        test('should preserve existing container.link if documentationUrl and upstreamUrl are absent', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    name: 'my-org/custom-app',
+                },
+                link: 'https://legacy-link.com',
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+
+            expect(resolved.link).toBe('https://legacy-link.com');
+        });
+
+        test('should ignore invalid documentationUrl and not fail validation when documentationUrl is not a valid URI', () => {
+            const raw = {
+                ...createBase(),
+                documentationUrl: 'not-a-valid-uri',
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.documentationUrl).toBeUndefined();
+        });
+
+        test('should allow re-validating a container with linkTemplate multiple times without throwing', () => {
+            const raw = {
+                ...createBase(),
+                linkTemplate: 'https://example.com/${container.name}',
+                result: { tag: '2.0.0' },
+            };
+
+            const validated1 = container.validate(raw);
+            expect(validated1.link).toBe('https://example.com/my-app');
+
+            // Re-validate the already validated container object (simulating store update)
+            expect(() => container.validate(validated1)).not.toThrow();
+            expect(validated1.link).toBe('https://example.com/my-app');
+        });
+
+        test('should resolve container.result.changelogUrl dynamically against container.result.tag', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    tag: { value: '1.0.0', semver: true },
+                },
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases/tag/v${major}.${minor}.${patch}',
+                },
+                result: {
+                    tag: '2.3.4',
+                },
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+
+            expect(resolved.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v1.0.0',
+            );
+            expect(resolved.result?.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v2.3.4',
+            );
+        });
+
+        test('should resolve container.result.changelogUrl properly in two-phase lifecycle (normalize without result, then update with result)', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    tag: { value: '1.0.0', semver: true },
+                },
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases/tag/v${major}.${minor}.${patch}',
+                    'wud.link.upstream':
+                        'https://github.com/org/repo/tree/v${original}',
+                    'wud.link.doc': 'https://docs.org.com/v${major}.${minor}',
+                },
+            };
+
+            // Phase 1: normalization during initial discovery (no result)
+            const normalized = container.validate(raw as any);
+            expect(normalized.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v1.0.0',
+            );
+            expect(normalized.upstreamUrl).toBe(
+                'https://github.com/org/repo/tree/v1.0.0',
+            );
+            expect(normalized.documentationUrl).toBe(
+                'https://docs.org.com/v1.0',
+            );
+
+            // Phase 2: watcher checks update and attaches result
+            normalized.result = { tag: '2.3.4' };
+            const updated = container.validate(normalized);
+
+            expect(updated.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v1.0.0',
+            );
+            expect(updated.result?.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v2.3.4',
+            );
+            expect(updated.upstreamUrl).toBe(
+                'https://github.com/org/repo/tree/v1.0.0',
+            );
+            expect(updated.documentationUrl).toBe('https://docs.org.com/v1.0');
+        });
+
+        test('should resolve changelogUrl and result.changelogUrl when template contains ${result.tag}', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    tag: { value: '1.0.0', semver: true },
+                },
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases/tag/v${result.tag}',
+                },
+            };
+
+            // Phase 1: normalization without result
+            const normalized = container.validate(raw as any);
+            expect(normalized.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v1.0.0',
+            );
+
+            // Phase 2: update with result
+            normalized.result = { tag: '2.3.4' };
+            const updated = container.validate(normalized);
+            expect(updated.result?.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v2.3.4',
+            );
+        });
+
+        test('should preserve raw template when changelogUrl is provided directly without labels', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    tag: { value: '1.0.0', semver: true },
+                },
+                changelogUrl:
+                    'https://github.com/org/repo/releases/tag/v${major}.${minor}.${patch}',
+                upstreamUrl: 'https://github.com/org/repo/tree/v${original}',
+                documentationUrl: 'https://docs.org.com/v${major}.${minor}',
+            };
+
+            // Phase 1: normalization
+            const normalized = container.validate(raw as any);
+            expect(normalized.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v1.0.0',
+            );
+            expect(normalized.upstreamUrl).toBe(
+                'https://github.com/org/repo/tree/v1.0.0',
+            );
+            expect(normalized.documentationUrl).toBe(
+                'https://docs.org.com/v1.0',
+            );
+
+            // Phase 2: update with result
+            normalized.result = { tag: '2.5.0' };
+            const updated = container.validate(normalized);
+            expect(updated.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v1.0.0',
+            );
+            expect(updated.result?.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v2.5.0',
+            );
+            expect(updated.upstreamUrl).toBe(
+                'https://github.com/org/repo/tree/v1.0.0',
+            );
+            expect(updated.documentationUrl).toBe('https://docs.org.com/v1.0');
+        });
+
+        test('should ignore invalid candidate changelog URL and leave it undefined', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    tag: { value: '1.0.0', semver: true },
+                },
+                labels: {
+                    'wud.link.changelog': 'not-a-valid-uri-${raw}',
+                },
+                result: {
+                    tag: '2.0.0',
+                },
+            };
+
+            const resolved = container.resolveContainerMetadata(raw as any);
+            expect(resolved.changelogUrl).toBeUndefined();
+            expect(resolved.result?.changelogUrl).toBeUndefined();
+        });
+
+        test('should populate container.result.link with changelogUrl when linkTemplate is not defined (#1501)', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    tag: { value: '1.0.0', semver: true },
+                },
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases/tag/v${tag}',
+                },
+                result: {
+                    tag: '2.0.0',
+                },
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.result?.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v2.0.0',
+            );
+            expect(validated.result?.link).toBe(
+                'https://github.com/org/repo/releases/tag/v2.0.0',
+            );
+        });
+
+        test('should fall back to container.changelogUrl for result.link when result.changelogUrl is absent (#1501)', () => {
+            const raw = {
+                ...createBase(),
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases',
+                },
+                result: {
+                    digest: 'sha256:1234567890abcdef',
+                },
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.changelogUrl).toBe(
+                'https://github.com/org/repo/releases',
+            );
+            expect(validated.result?.link).toBe(
+                'https://github.com/org/repo/releases',
+            );
+        });
+
+        test('should prioritize linkTemplate over changelogUrl for container.result.link', () => {
+            const raw = {
+                ...createBase(),
+                linkTemplate: 'https://example.com/custom/${result.tag}',
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases/tag/v${tag}',
+                },
+                result: {
+                    tag: '3.0.0',
+                },
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.result?.link).toBe(
+                'https://example.com/custom/3.0.0',
+            );
+            expect(validated.result?.changelogUrl).toBe(
+                'https://github.com/org/repo/releases/tag/v3.0.0',
+            );
+        });
+
+        test('should fall back to changelogUrl when linkTemplate evaluates to empty', () => {
+            const raw = {
+                ...createBase(),
+                linkTemplate: '   ',
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/org/repo/releases',
+                },
+                result: {
+                    tag: '2.0.0',
+                },
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.result?.link).toBe(
+                'https://github.com/org/repo/releases',
+            );
+        });
+
+        test('should preserve raw container.result.link when linkTemplate and changelogUrl are absent', () => {
+            const raw = {
+                ...createBase(),
+                result: {
+                    tag: '2.0.0',
+                    link: 'https://explicit-result-link.com',
+                },
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.result?.link).toBe(
+                'https://explicit-result-link.com',
+            );
+        });
+
+        test('should fall back container.link to changelogUrl when documentationUrl and upstreamUrl are absent (#1501)', () => {
+            const raw = {
+                ...createBase(),
+                image: {
+                    ...createBase().image,
+                    name: 'custom/image',
+                },
+                labels: {
+                    'wud.link.changelog':
+                        'https://github.com/custom/image/releases',
+                },
+            };
+
+            const validated = container.validate(raw);
+            expect(validated.link).toBe(
+                'https://github.com/custom/image/releases',
+            );
+        });
+    });
+
+    describe('hasTransitionedOutOfCooldown (#1445)', () => {
+        test('should return true when container was checked during cooldown and watcher runs after cooldown expired (real dynamic getters)', () => {
+            const now = Date.now();
+            // result was created 3 days ago, delay is 2 days => coolingDownUntil was 1 day ago
+            const resultCreated = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            // Container was last checked 2.5 days ago (during cooldown)
+            const lastChecked = new Date(
+                now - 2.5 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const containerInDb = container.validate({
+                id: 'c1',
+                name: 'test',
+                watcher: 'docker',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: lastChecked,
+            });
+
+            // Verify real dynamic getters evaluate against present time
+            expect(containerInDb.isCoolingDown).toBe(false);
+            expect(containerInDb.updateAvailable).toBe(true);
+
+            const containerWithResult = container.validate({
+                id: 'c1',
+                name: 'test',
+                watcher: 'docker',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            expect(containerWithResult.isCoolingDown).toBe(false);
+            expect(containerWithResult.updateAvailable).toBe(true);
+
+            expect(
+                container.hasTransitionedOutOfCooldown(
+                    containerInDb,
+                    containerWithResult,
+                ),
+            ).toBe(true);
+        });
+
+        test('should return false on subsequent runs after cooldown has already expired (real dynamic getters)', () => {
+            const now = Date.now();
+            const resultCreated = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            // Container was checked 0.5 days ago (after cooldown already expired at now - 1 day)
+            const lastChecked = new Date(
+                now - 0.5 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const containerInDb = container.validate({
+                id: 'c1',
+                name: 'test',
+                watcher: 'docker',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: lastChecked,
+                persistedUpdateAvailable: true,
+            });
+
+            const containerWithResult = container.validate({
+                id: 'c1',
+                name: 'test',
+                watcher: 'docker',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            expect(
+                container.hasTransitionedOutOfCooldown(
+                    containerInDb,
+                    containerWithResult,
+                ),
+            ).toBe(false);
+        });
+
+        test('should return false when update is still in cooldown on containerWithResult', () => {
+            const now = Date.now();
+            // result was created 1 hour ago, delay is 2 days => still cooling down
+            const resultCreated = new Date(now - 3600 * 1000).toISOString();
+
+            const containerInDb = container.validate({
+                id: 'c1',
+                name: 'test',
+                watcher: 'docker',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+                checkedAt: new Date(now - 1800 * 1000).toISOString(),
+            });
+
+            const containerWithResult = container.validate({
+                id: 'c1',
+                name: 'test',
+                watcher: 'docker',
+                delay: '2d',
+                image: {
+                    id: 'img1',
+                    name: 'test',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    created: resultCreated,
+                },
+            });
+
+            expect(containerWithResult.isCoolingDown).toBe(true);
+            expect(containerWithResult.updateAvailable).toBe(false);
+
+            expect(
+                container.hasTransitionedOutOfCooldown(
+                    containerInDb,
+                    containerWithResult,
+                ),
+            ).toBe(false);
+        });
+
+        test('should return true with explicit mock properties', () => {
+            const containerInDb = {
+                id: 'c1',
+                isCoolingDown: true,
+                updateAvailable: false,
+            };
+            const containerWithResult = {
+                id: 'c1',
+                isCoolingDown: false,
+                updateAvailable: true,
+            };
+            expect(
+                container.hasTransitionedOutOfCooldown(
+                    containerInDb as any,
+                    containerWithResult as any,
+                ),
+            ).toBe(true);
+        });
+
+        test('should return false with explicit mock properties when update was already available', () => {
+            const containerInDb = {
+                id: 'c1',
+                isCoolingDown: false,
+                updateAvailable: true,
+            };
+            const containerWithResult = {
+                id: 'c1',
+                isCoolingDown: false,
+                updateAvailable: true,
+            };
+            expect(
+                container.hasTransitionedOutOfCooldown(
+                    containerInDb as any,
+                    containerWithResult as any,
+                ),
+            ).toBe(false);
+        });
+    });
+
+    describe('safeInterpolate and template injection security (GHSA-rrhg-3h69-4fvf)', () => {
+        const dummyContext = {
+            major: '1',
+            minor: '2',
+            patch: '3',
+            prerelease: 'beta.1',
+            version: '1.2.3',
+            original: 'v1.2.3-beta.1',
+            raw: 'v1.2.3-beta.1',
+            transformed: '1.2.3-beta.1',
+            image: {
+                name: 'my-org/my-app',
+                registry: {
+                    name: 'hub',
+                    url: 'https://hub.docker.com',
+                },
+                tag: {
+                    value: '1.2.3',
+                    semver: true,
+                },
+            },
+            container: {
+                name: 'my-container',
+                watcher: 'docker',
+            },
+            result: {
+                tag: '2.0.0',
+            },
+        };
+
+        describe('safeInterpolate unit tests', () => {
+            test('should interpolate standard variables correctly', () => {
+                expect(
+                    container.safeInterpolate(
+                        'https://github.com/my-org/my-app/releases/tag/v${major}.${minor}.${patch}',
+                        dummyContext,
+                    ),
+                ).toBe('https://github.com/my-org/my-app/releases/tag/v1.2.3');
+
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${image.name}/${version}',
+                        dummyContext,
+                    ),
+                ).toBe('https://example.com/my-org/my-app/1.2.3');
+
+                expect(
+                    container.safeInterpolate(
+                        'https://hub.docker.com/r/${image.name}/tags?name=${result.tag}',
+                        dummyContext,
+                    ),
+                ).toBe(
+                    'https://hub.docker.com/r/my-org/my-app/tags?name=2.0.0',
+                );
+
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${container.name}/${container.watcher}',
+                        dummyContext,
+                    ),
+                ).toBe('https://example.com/my-container/docker');
+            });
+
+            test('should support padStart and padEnd string modifiers (#1551)', () => {
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/v${major}.${minor.padStart(2, "0")}.${patch}',
+                        dummyContext,
+                    ),
+                ).toBe('https://example.com/v1.02.3');
+
+                expect(
+                    container.safeInterpolate(
+                        "https://example.com/v${major}.${minor.padStart(2, '0')}.${patch}",
+                        dummyContext,
+                    ),
+                ).toBe('https://example.com/v1.02.3');
+
+                // Already 2 digits
+                expect(
+                    container.safeInterpolate('${minor.padStart(2, "0")}', {
+                        ...dummyContext,
+                        minor: '04',
+                    }),
+                ).toBe('04');
+
+                // padStart with length 4
+                expect(
+                    container.safeInterpolate(
+                        '${minor.padStart(4, "0")}',
+                        dummyContext,
+                    ),
+                ).toBe('0002');
+
+                // padStart without fill character defaults to space
+                expect(
+                    container.safeInterpolate(
+                        '${minor.padStart(3)}',
+                        dummyContext,
+                    ),
+                ).toBe('  2');
+
+                // padEnd with fill character
+                expect(
+                    container.safeInterpolate(
+                        '${minor.padEnd(3, "0")}',
+                        dummyContext,
+                    ),
+                ).toBe('200');
+
+                // padEnd without fill character
+                expect(
+                    container.safeInterpolate(
+                        '${minor.padEnd(3)}',
+                        dummyContext,
+                    ),
+                ).toBe('2  ');
+            });
+
+            test('should reject unauthorized methods or malformed arguments in safeInterpolate (#1551)', () => {
+                // Unauthorized method
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.slice(0, 1)}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Unauthorized method toString
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.toString()}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Excessively large pad length (> 99)
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart(100, "0")}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Excessively long fill string (> 10 chars)
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart(2, "0123456789extra")}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Missing required length argument
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart()}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Negative length
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart(-1)}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Unquoted fill argument
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart(2, 0)}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Too many arguments
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart(2, "0", "extra")}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Chained method calls
+                expect(() =>
+                    container.safeInterpolate(
+                        '${minor.padStart(2, "0").padEnd(3, "0")}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+            });
+
+            test('should resolve null, undefined, objects and functions to empty string', () => {
+                const contextWithComplex = {
+                    ...dummyContext,
+                    image: {
+                        ...dummyContext.image,
+                        nullProp: null,
+                        undefinedProp: undefined,
+                        funcProp: () => 'malicious',
+                    },
+                };
+
+                // Non-primitive: image itself or nested object resolves to ''
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${image}',
+                        contextWithComplex,
+                    ),
+                ).toBe('https://example.com/');
+
+                // Null property resolves to ''
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${image.nullProp}',
+                        contextWithComplex,
+                    ),
+                ).toBe('https://example.com/');
+
+                // Undefined property resolves to ''
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${image.undefinedProp}',
+                        contextWithComplex,
+                    ),
+                ).toBe('https://example.com/');
+
+                // Non-existent property resolves to ''
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${image.nonExistent}',
+                        contextWithComplex,
+                    ),
+                ).toBe('https://example.com/');
+
+                // Function property resolves to ''
+                expect(
+                    container.safeInterpolate(
+                        'https://example.com/${image.funcProp}',
+                        contextWithComplex,
+                    ),
+                ).toBe('https://example.com/');
+            });
+
+            test('should throw on syntax errors in template expressions', () => {
+                // Function call / IIFE
+                expect(() =>
+                    container.safeInterpolate(
+                        '${(() => { return 1; })()}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Arithmetic expression
+                expect(() =>
+                    container.safeInterpolate('${1+1}', dummyContext),
+                ).toThrow(/Syntax violation/);
+
+                // Invalid characters / spaces / quotes
+                expect(() =>
+                    container.safeInterpolate(
+                        "${process.mainModule.require('child_process')}",
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+
+                // Empty expression
+                expect(() =>
+                    container.safeInterpolate('https://${}.com', dummyContext),
+                ).toThrow(/Syntax violation/);
+
+                // Unclosed expression
+                expect(() =>
+                    container.safeInterpolate(
+                        'https://example.com/${major',
+                        dummyContext,
+                    ),
+                ).toThrow(/Syntax violation/);
+            });
+
+            test('should throw on forbidden property access (prototype pollution)', () => {
+                expect(() =>
+                    container.safeInterpolate('${__proto__}', dummyContext),
+                ).toThrow();
+
+                expect(() =>
+                    container.safeInterpolate(
+                        '${container.__proto__.polluted}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Forbidden property access/);
+
+                expect(() =>
+                    container.safeInterpolate(
+                        '${image.constructor.name}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Forbidden property access/);
+
+                expect(() =>
+                    container.safeInterpolate(
+                        '${result.prototype.foo}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Forbidden property access/);
+            });
+
+            test('should throw on unauthorized root variables', () => {
+                expect(() =>
+                    container.safeInterpolate(
+                        '${process.env.SECRET}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Unauthorized root variable: 'process'/);
+
+                expect(() =>
+                    container.safeInterpolate(
+                        '${global.process}',
+                        dummyContext,
+                    ),
+                ).toThrow(/Unauthorized root variable: 'global'/);
+
+                expect(() =>
+                    container.safeInterpolate('${require}', dummyContext),
+                ).toThrow(/Unauthorized root variable: 'require'/);
+
+                expect(() =>
+                    container.safeInterpolate('${dummyVar}', dummyContext),
+                ).toThrow(/Unauthorized root variable: 'dummyVar'/);
+            });
+        });
+
+        describe('renderLinkTemplate with malicious payloads', () => {
+            const testContainer = {
+                id: 'c-security-test',
+                name: 'sec-app',
+                watcher: 'local',
+                image: {
+                    id: 'img-sec',
+                    name: 'org/sec-app',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: { value: '1.2.3', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                },
+            } as any;
+
+            test('should not execute code and safely fall back to template string on RCE payload', () => {
+                const maliciousTemplates = [
+                    '${process.mainModule.require("child_process").execSync("id")}',
+                    '${(() => { process.exit(1); })()}',
+                    '${1+1}',
+                    'https://example.com/${process.env.PATH}',
+                    '${global.console.log("hacked")}',
+                ];
+
+                for (const payload of maliciousTemplates) {
+                    const rendered = container.renderLinkTemplate(
+                        payload,
+                        testContainer,
+                    );
+                    expect(rendered).toBe(payload);
+                }
+            });
+
+            test('should not pollute prototype and safely fall back to template string', () => {
+                const payload = "${__proto__.polluted = 'yes'}";
+                const rendered = container.renderLinkTemplate(
+                    payload,
+                    testContainer,
+                );
+                expect(rendered).toBe(payload);
+                expect((Object.prototype as any).polluted).toBeUndefined();
+            });
+
+            test('should render valid semver and container variables in renderLinkTemplate', () => {
+                const template =
+                    'https://release-${version}.acme.com/${image.name}';
+                const rendered = container.renderLinkTemplate(
+                    template,
+                    testContainer,
+                );
+                expect(rendered).toBe(
+                    'https://release-1.2.3.acme.com/org/sec-app',
+                );
+            });
+
+            test('should preserve leading zeros for CalVer tags in renderLinkTemplate (#1551)', () => {
+                const calverContainer = {
+                    ...testContainer,
+                    image: {
+                        ...testContainer.image,
+                        tag: {
+                            value: '26.04.5.1.1',
+                            semver: true,
+                        },
+                    },
+                };
+
+                const template =
+                    'https://www.collaboraonline.com/code-${major}-${minor}-release-notes/';
+                const rendered = container.renderLinkTemplate(
+                    template,
+                    calverContainer,
+                );
+                expect(rendered).toBe(
+                    'https://www.collaboraonline.com/code-26-04-release-notes/',
+                );
+            });
+
+            test('should support padStart in renderLinkTemplate (#1551)', () => {
+                const calverContainer = {
+                    ...testContainer,
+                    image: {
+                        ...testContainer.image,
+                        tag: {
+                            value: '26.4.5',
+                            semver: true,
+                        },
+                    },
+                };
+
+                const template =
+                    'https://www.collaboraonline.com/code-${major}-${minor.padStart(2, "0")}-release-notes/';
+                const rendered = container.renderLinkTemplate(
+                    template,
+                    calverContainer,
+                );
+                expect(rendered).toBe(
+                    'https://www.collaboraonline.com/code-26-04-release-notes/',
+                );
+            });
+
+            test('should safely fall back to template string when method call is unauthorized (#1551)', () => {
+                const payload = 'https://example.com/${minor.slice(0, 1)}';
+                const rendered = container.renderLinkTemplate(
+                    payload,
+                    testContainer,
+                );
+                expect(rendered).toBe(payload);
+            });
+        });
+    });
+});
+
+describe('upstream image tracking (#664)', () => {
+    const baseImage = {
+        id: 'image-123456789',
+        registry: { name: 'hub', url: 'https://hub' },
+        name: 'library/caddy-porkbun',
+        tag: { value: '2.9.1', semver: true },
+        digest: { watch: false },
+        architecture: 'amd64',
+        os: 'linux',
+    };
+    const upstream = {
+        ref: 'caddy',
+        source: 'label',
+        name: 'library/caddy',
+        registry: { name: 'hub', url: 'https://hub' },
+        tag: '2.9.1',
+    };
+
+    test('model should validate and preserve the upstream declaration', () => {
+        const containerValidated = container.validate({
+            id: 'container-123456789',
+            name: 'caddy',
+            watcher: 'test',
+            image: { ...baseImage, upstream },
+            result: { tag: '2.9.2' },
+        });
+        expect(containerValidated.image.upstream).toEqual(upstream);
+        expect(containerValidated.image.name).toBe('library/caddy-porkbun');
+        expect(containerValidated.updateAvailable).toBe(true);
+        expect(containerValidated.updateKind).toEqual({
+            kind: 'tag',
+            localValue: '2.9.1',
+            remoteValue: '2.9.2',
+            semverDiff: 'patch',
+        });
+    });
+
+    test('model should reject an upstream declaration with an unknown source', () => {
+        expect(() =>
+            container.validate({
+                id: 'container-123456789',
+                name: 'caddy',
+                watcher: 'test',
+                image: {
+                    ...baseImage,
+                    upstream: { ...upstream, source: 'guess' },
+                },
+            }),
+        ).toThrow();
+    });
+
+    test('semver diff should be measured from the upstream baseline tag', () => {
+        const containerValidated = container.validate({
+            id: 'container-123456789',
+            name: 'caddy',
+            watcher: 'test',
+            image: {
+                ...baseImage,
+                tag: { value: 'custom', semver: true },
+                upstream: { ...upstream, tag: '2.9.1' },
+            },
+            result: { tag: '2.10.0' },
+        });
+        expect(containerValidated.updateAvailable).toBe(true);
+        expect(containerValidated.updateKind.kind).toBe('tag');
+        expect(containerValidated.updateKind.localValue).toBe('custom');
+        expect(containerValidated.updateKind.semverDiff).toBe('minor');
+    });
+});
+
+describe('upstream image tracking (#664)', () => {
+    const upstreamContainer = (overrides: any = {}) =>
+        container.validate({
+            id: '31a61a8305ef1fc9a71fa4f20a68d7ec88b28e32303bbc4a5f192e851165b816',
+            name: 'caddy',
+            watcher: 'test',
+            image: {
+                id: 'image-123456789',
+                registry: { name: 'hub', url: 'https://hub' },
+                name: 'library/caddy-porkbun',
+                tag: { value: 'custom', semver: true },
+                digest: { watch: false, repo: undefined },
+                architecture: 'arch',
+                os: 'os',
+                upstream: {
+                    ref: 'caddy:2.9.1-alpine',
+                    source: 'label',
+                    name: 'library/caddy',
+                    registry: { name: 'hub', url: 'https://hub' },
+                    tag: '2.9.1-alpine',
+                },
+            },
+            ...overrides,
+        });
+
+    test('getBaselineTag returns the upstream tag when tracked', () => {
+        expect(container.getBaselineTag(upstreamContainer())).toBe(
+            '2.9.1-alpine',
+        );
+        expect(
+            container.getBaselineTag(
+                container.validate({
+                    id: '31a61a8305ef1fc9a71fa4f20a68d7ec88b28e32303bbc4a5f192e851165b816',
+                    name: 'nginx',
+                    watcher: 'test',
+                    image: {
+                        id: 'image-123456789',
+                        registry: { name: 'hub', url: 'https://hub' },
+                        name: 'library/nginx',
+                        tag: { value: '1.2.3', semver: true },
+                        digest: { watch: false, repo: undefined },
+                        architecture: 'arch',
+                        os: 'os',
+                    },
+                }),
+            ),
+        ).toBe('1.2.3');
+    });
+
+    test('no update when the result tag equals the upstream baseline (local tag differs)', () => {
+        const validated = upstreamContainer({
+            result: { tag: '2.9.1-alpine' },
+        });
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.updateKind.kind).toBe('unknown');
+    });
+
+    test('update kind is measured from the upstream baseline, not the local tag', () => {
+        const validated = upstreamContainer({
+            result: { tag: '2.9.2-alpine' },
+        });
+        expect(validated.updateAvailable).toBe(true);
+        expect(validated.updateKind.kind).toBe('tag');
+        expect(validated.updateKind.semverDiff).toBe('patch');
+        expect(validated.updateKind.localValue).toBe('custom');
+        expect(validated.updateKind.remoteValue).toBe('2.9.2-alpine');
     });
 });

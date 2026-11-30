@@ -4,6 +4,14 @@ import https from 'https';
 import fs from 'fs';
 import express from 'express';
 
+const mockServer = {
+    close: jest.fn((cb) => {
+        if (cb) cb();
+    }),
+    closeIdleConnections: jest.fn(),
+    closeAllConnections: jest.fn(),
+};
+
 jest.mock('../configuration', () => ({
     getServerConfiguration: jest.fn(() => ({
         enabled: true,
@@ -14,13 +22,16 @@ jest.mock('../configuration', () => ({
     getLogLevel: jest.fn(() => 'info'),
 }));
 jest.mock('./auth', () => ({ init: jest.fn() }));
-jest.mock('./api', () => ({ init: jest.fn() }));
+jest.mock('./api', () => ({ init: jest.fn(), close: jest.fn() }));
 jest.mock('./ui', () => ({ init: jest.fn() }));
 jest.mock('./prometheus', () => ({ init: jest.fn() }));
 jest.mock('./health', () => ({ init: jest.fn() }));
 jest.mock('https', () => ({
     createServer: jest.fn().mockReturnValue({
-        listen: jest.fn((port, cb) => cb()),
+        listen: jest.fn((port, cb) => {
+            if (cb) cb();
+            return mockServer;
+        }),
     }),
 }));
 jest.mock('fs');
@@ -28,7 +39,10 @@ jest.mock('express', () => {
     const mockApp = {
         set: jest.fn(),
         use: jest.fn(),
-        listen: jest.fn((port, cb) => cb()),
+        listen: jest.fn((port, cb) => {
+            if (cb) cb();
+            return mockServer;
+        }),
     };
     return jest.fn(() => mockApp);
 });
@@ -130,5 +144,54 @@ describe('API Index', () => {
             indexLocal = require('./index');
         });
         await expect(indexLocal.init()).rejects.toThrow('cert err');
+    });
+
+    test('close should do nothing when server is not running', async () => {
+        let indexLocal;
+        jest.isolateModules(() => {
+            indexLocal = require('./index');
+        });
+        await expect(indexLocal.close()).resolves.toBeUndefined();
+    });
+
+    test('close should close SSE streams, server, idle and all active connections', async () => {
+        let indexLocal;
+        let apiRouterMock;
+        jest.isolateModules(() => {
+            indexLocal = require('./index');
+            apiRouterMock = require('./api');
+        });
+        await indexLocal.init();
+        expect(indexLocal.getServer()).toBeDefined();
+
+        await indexLocal.close();
+
+        expect(apiRouterMock.close).toHaveBeenCalledTimes(1);
+        expect(mockServer.closeIdleConnections).toHaveBeenCalled();
+        expect(mockServer.closeAllConnections).toHaveBeenCalled();
+        expect(mockServer.close).toHaveBeenCalled();
+        expect(indexLocal.getServer()).toBeUndefined();
+    });
+
+    test('close should reject when server.close returns an error', async () => {
+        let indexLocal;
+        jest.isolateModules(() => {
+            indexLocal = require('./index');
+        });
+        await indexLocal.init();
+
+        mockServer.close.mockImplementationOnce((cb) =>
+            cb(new Error('close failed')),
+        );
+
+        await expect(indexLocal.close()).rejects.toThrow('close failed');
+    });
+
+    test('stop should be alias for close', async () => {
+        let indexLocal;
+        jest.isolateModules(() => {
+            indexLocal = require('./index');
+        });
+        expect(indexLocal.stop).toBe(indexLocal.close);
     });
 });

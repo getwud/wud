@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
     title: WUD REST API
-    version: 9.2.0
+    version: 9.10.1
     description: |
         Welcome to the *WUD* REST API documentation.
 
@@ -74,7 +74,71 @@ tags:
       description: Persistent storage management and inspection.
     - name: Logs
       description: Application logs and diagnostics.
+    - name: Events
+      description: Real-time Server-Sent Events (SSE) stream.
+    - name: Profile
+      description: Authenticated user profile, password, session, and API token management.
+    - name: Users
+      description: Administrator user account and API token management.
 paths:
+    /api/registries/{name}/events:
+        post:
+            summary: Receive registry push notifications
+            description: Authenticated hints queue checks for matching watched repositories and current tags through normal watcher and trigger policies. The receiver token is independent of API login.
+            security:
+                - RegistryEventToken: []
+            parameters:
+                - in: path
+                  name: name
+                  required: true
+                  schema:
+                      type: string
+            requestBody:
+                required: true
+                content:
+                    application/vnd.docker.distribution.events.v1+json:
+                        schema:
+                            type: object
+                            required: [events]
+                            properties:
+                                events:
+                                    type: array
+                                    maxItems: 100
+                                    items:
+                                        type: object
+                    application/vnd.docker.distribution.events.v2+json:
+                        schema:
+                            type: object
+                            required: [events]
+                            properties:
+                                events:
+                                    type: array
+                                    maxItems: 100
+                                    items:
+                                        type: object
+                    application/json:
+                        schema:
+                            type: object
+                            required: [events]
+                            properties:
+                                events:
+                                    type: array
+                                    maxItems: 100
+                                    items:
+                                        type: object
+            responses:
+                '202':
+                    description: Hints accepted for asynchronous checking
+                '400':
+                    description: Malformed notification
+                '401':
+                    description: Invalid receiver bearer token
+                '404':
+                    description: Registry webhook not configured or registry unknown
+                '413':
+                    description: Payload exceeds 256 KiB
+                '429':
+                    description: Receiver queue is full
     /auth/strategies:
         get:
             tags:
@@ -238,6 +302,71 @@ paths:
                                 type: array
                                 items:
                                     $ref: '#/components/schemas/Container'
+                '500':
+                    description: Internal Server Error
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+            x-eov-operation-handler: app
+    '/api/containers/triggers/{triggerType}/{triggerName}':
+        post:
+            tags:
+                - Containers
+            summary: Run a trigger once for a batch of containers
+            description: Runs the trigger a single time with all the given containers that have a pending, non-snoozed update. Batch-capable triggers such as dockercompose rewrite and recreate each compose stack only once. Triggers without batch support (`supportsBatch` is false, e.g. mqtt) are rejected with 400.
+            operationId: runTriggerForContainers
+            parameters:
+                - in: path
+                  name: triggerType
+                  required: true
+                  schema:
+                      type: string
+                - in: path
+                  name: triggerName
+                  required: true
+                  schema:
+                      type: string
+                - in: query
+                  name: overrideCooldown
+                  required: false
+                  description: Whether to override the cool-down period and run the trigger immediately
+                  schema:
+                      type: boolean
+            requestBody:
+                required: true
+                description: Containers to run the trigger on
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required:
+                                - containers
+                            properties:
+                                containers:
+                                    type: array
+                                    minItems: 1
+                                    description: Ids of the containers to run the trigger on
+                                    items:
+                                        type: string
+                                overrideCooldown:
+                                    type: boolean
+                                    description: Whether to override the cool-down period and run the trigger immediately
+            responses:
+                '200':
+                    description: OK
+                '400':
+                    description: Bad Request (invalid body, trigger without batch support, or no container with a pending update)
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '404':
+                    description: Not Found (unknown trigger or container)
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
                 '500':
                     description: Internal Server Error
                     content:
@@ -422,6 +551,22 @@ paths:
                   required: true
                   schema:
                       type: string
+                - in: query
+                  name: overrideCooldown
+                  required: false
+                  description: Whether to override the cool-down period and run the trigger immediately
+                  schema:
+                      type: boolean
+            requestBody:
+                description: Optional trigger execution options
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                overrideCooldown:
+                                    type: boolean
+                                    description: Whether to override the cool-down period and run the trigger immediately
             responses:
                 '200':
                     description: OK
@@ -495,9 +640,19 @@ paths:
                   required: true
                   schema:
                       type: string
+                - in: query
+                  name: overrideCooldown
+                  required: false
+                  description: Whether to override the cool-down period and run the trigger immediately
+                  schema:
+                      type: boolean
             responses:
                 '200':
                     description: OK
+                '400':
+                    description: Bad Request
+                '403':
+                    description: Forbidden
                 '404':
                     description: Not Found
                 '500':
@@ -635,6 +790,199 @@ paths:
                                 additionalProperties: true
                 '404':
                     description: Not Found
+    /api/events:
+        get:
+            tags:
+                - Events
+            summary: Subscribe to Server-Sent Events (SSE)
+            operationId: getEvents
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            responses:
+                '200':
+                    description: SSE stream of real-time events
+                    content:
+                        text/event-stream:
+                            schema:
+                                type: string
+                '401':
+                    description: Unauthorized
+    /api/profile/password:
+        put:
+            tags:
+                - Profile
+            summary: Change current user password
+            description: Updates the password for a local account, rotates the current browser session, invalidates all other active sessions, and optionally revokes all API tokens belonging to the user.
+            operationId: updateProfilePassword
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required:
+                                - currentPassword
+                                - newPassword
+                            properties:
+                                currentPassword:
+                                    type: string
+                                    format: password
+                                newPassword:
+                                    type: string
+                                    format: password
+                                revokeTokens:
+                                    type: boolean
+                                    default: false
+                                    description: When true, revokes all personal API tokens belonging to the user.
+            responses:
+                '200':
+                    description: Password updated successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    message:
+                                        type: string
+                '400':
+                    description: Invalid request or incorrect current password
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+    /api/profile/sessions/revoke:
+        post:
+            tags:
+                - Profile
+            summary: Revoke active sessions for the current user
+            description: When called with a browser session cookie, rotates the current session and revokes all other active sessions. When called with an API token, revokes all active browser sessions for the user.
+            operationId: revokeProfileSessions
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            responses:
+                '200':
+                    description: Sessions revoked successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    message:
+                                        type: string
+                                    revokedCount:
+                                        type: integer
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+    /api/users/{id}:
+        put:
+            tags:
+                - Users
+            summary: Update a user account (Admin only)
+            description: Updates a user's role or resets a local user's password. Password resets and role demotions invalidate active browser sessions (rotating the caller's own session when updating self via browser cookie). Optionally revokes all API tokens for the target user.
+            operationId: updateUser
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                role:
+                                    type: string
+                                    enum: [admin, rw, ro]
+                                password:
+                                    type: string
+                                    format: password
+                                revokeTokens:
+                                    type: boolean
+                                    default: false
+                                    description: When true, revokes all API tokens belonging to the target user.
+            responses:
+                '200':
+                    description: User updated successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                additionalProperties: true
+                '400':
+                    description: Invalid request
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+                '404':
+                    description: User not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+    /api/users/{id}/tokens:
+        delete:
+            tags:
+                - Users
+            summary: Revoke all API tokens for a user (Admin only)
+            operationId: revokeUserTokens
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+            responses:
+                '200':
+                    description: API tokens revoked successfully
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    message:
+                                        type: string
+                                    revokedCount:
+                                        type: integer
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+                '404':
+                    description: User not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
 components:
     schemas:
         User:
@@ -700,6 +1048,42 @@ components:
                 image:
                     type: object
                     additionalProperties: true
+                    properties:
+                        version:
+                            type: string
+                            description: |
+                                The local image's `org.opencontainers.image.version` label, when it
+                                carries one.
+                        upstream:
+                            type: object
+                            description: |
+                                Present when the container declares an upstream (base) image through the
+                                `wud.image.name` label or, when it opts in with `wud.image.upstream.oci=true`,
+                                the OCI `org.opencontainers.image.base.name` annotation.
+                                Registry lookups target this image instead of the container's
+                                own (locally built) image; `result` then describes the upstream update.
+                                Digest watching is disabled and pull-based update triggers refuse such
+                                containers.
+                            properties:
+                                ref:
+                                    type: string
+                                    description: Raw reference as declared on the container.
+                                source:
+                                    type: string
+                                    enum: [label, oci]
+                                name:
+                                    type: string
+                                    description: Normalized repository name used for lookups.
+                                registry:
+                                    type: object
+                                    properties:
+                                        name:
+                                            type: string
+                                        url:
+                                            type: string
+                                tag:
+                                    type: string
+                                    description: Baseline tag compared against the registry.
                 updateAvailable:
                     type: boolean
                 isSnoozed:
@@ -716,10 +1100,27 @@ components:
                     properties:
                         kind:
                             type: string
+                            enum: [tag, digest, unknown]
                         localValue:
                             type: string
                         remoteValue:
                             type: string
+                        semverDiff:
+                            type: string
+                            enum:
+                                [
+                                    major,
+                                    minor,
+                                    patch,
+                                    prerelease,
+                                    rebuild,
+                                    same,
+                                    unknown,
+                                ]
+                            description: |
+                                The SemVer difference between local and target versions. When an update is
+                                detected by digest and both images expose OCI version metadata, semverDiff
+                                is computed from their versions (or 'rebuild' when versions are equal).
                 result:
                     type: object
                     description: |
@@ -734,6 +1135,19 @@ components:
                         tag:
                             type: string
                             description: The tag WUD would update to.
+                        candidates:
+                            type: object
+                            description: |
+                                For semver tags, the highest available tag per update kind
+                                (verified to be a container image). Kinds without a newer tag are omitted.
+                                `tag` is always the highest of these.
+                            properties:
+                                major:
+                                    type: string
+                                minor:
+                                    type: string
+                                patch:
+                                    type: string
                         digest:
                             type: string
                             description: The remote manifest digest, when the container is watched by digest.
@@ -782,6 +1196,10 @@ components:
             required:
                 - error
     securitySchemes:
+        RegistryEventToken:
+            type: http
+            scheme: bearer
+            description: Token configured by WUD_REGISTRY_<NAME>_WEBHOOK_TOKEN
         basicAuth:
             type: http
             scheme: basic
@@ -790,3 +1208,8 @@ components:
             type: http
             scheme: bearer
             description: A `wud_` Personal API Token, or an OIDC access token when WUD_AUTH_OIDC_{name}_AUDIENCE is set
+        cookieAuth:
+            type: apiKey
+            in: cookie
+            name: connect.sid
+            description: Session cookie

@@ -8,9 +8,40 @@
       icon="mdi-timer-sand"
       class="mb-3"
     >
-      <div class="font-weight-medium">Update in cool-down</div>
+      <div class="d-flex align-center justify-space-between flex-wrap" style="gap: 8px">
+        <div>
+          <div class="font-weight-medium">Update in cool-down</div>
+          <div class="text-caption">
+            A new version is available but currently held in cool-down period{{ coolingDownUntil ? ` until ${new Date(coolingDownUntil).toLocaleString()}` : '' }}.
+          </div>
+        </div>
+        <v-btn
+          v-if="canWrite"
+          color="primary"
+          variant="flat"
+          size="small"
+          prepend-icon="mdi-lightning-bolt"
+          @click="$emit('override-cooldown')"
+        >
+          {{ upstream ? 'Rebuild now' : 'Update now' }}
+        </v-btn>
+      </div>
+    </v-alert>
+
+    <v-alert
+      v-if="upstream && (updateAvailable || isCoolingDown)"
+      color="info"
+      variant="tonal"
+      density="compact"
+      icon="mdi-source-branch"
+      class="mb-3"
+    >
+      <div class="font-weight-medium">Rebuild required</div>
       <div class="text-caption">
-        A new version is available but currently held in cool-down period{{ coolingDownUntil ? ` until ${new Date(coolingDownUntil).toLocaleString()}` : '' }}.
+        This container runs a locally built image tracking upstream
+        {{ upstream.name }}:{{ upstream.tag }}. Rebuild it from
+        {{ upstream.name }}:{{ result?.tag }} to apply the update; pulling the upstream image
+        would drop the local build.
       </div>
     </v-alert>
 
@@ -115,6 +146,11 @@
           <v-icon v-else-if="updateKind.semverDiff === 'major'" color="error"
             >mdi-alert-decagram</v-icon
           >
+          <v-icon
+            v-else-if="updateKind.semverDiff === 'rebuild' || updateKind.semverDiff === 'same'"
+            color="info"
+            >mdi-refresh</v-icon
+          >
           <v-icon v-else color="warning">mdi-alert</v-icon>
         </template>
         <v-list-item-title>Update kind</v-list-item-title>
@@ -129,9 +165,15 @@
 
 <script lang="ts">
 import { defineComponent } from "vue";
+import { copyToClipboard } from "@/services/clipboard";
 
 export default defineComponent({
+  emits: ["override-cooldown"],
   props: {
+    canWrite: {
+      type: Boolean,
+      default: true,
+    },
     semver: {
       type: Boolean,
     },
@@ -164,6 +206,11 @@ export default defineComponent({
       type: Number,
       default: null,
     },
+    // Upstream image tracked by a locally built container (image.upstream)
+    upstream: {
+      type: Object,
+      default: null,
+    },
   },
   computed: {
     updateKindFormatted() {
@@ -178,9 +225,17 @@ export default defineComponent({
     },
   },
   methods: {
-    copyToClipboard(kind: string, value: string) {
-      navigator.clipboard.writeText(value);
-      (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+    async copyToClipboard(kind: string, value: string) {
+      const copied = await copyToClipboard(value);
+      if (copied) {
+        (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+      } else {
+        (this as any).$eventBus.emit(
+          "notify",
+          `Unable to copy ${kind} to clipboard`,
+          "warning"
+        );
+      }
     },
   },
 });

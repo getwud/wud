@@ -1,4 +1,5 @@
 // @ts-nocheck
+import log from '../log';
 import * as semver from './index';
 
 describe('parse', () => {
@@ -375,6 +376,24 @@ describe('isGreater', () => {
             expected: false,
             desc: 'legacy Ubuntu CalVer tag vs SemVer release',
         },
+        {
+            v1: '20.04.1',
+            v2: '2.4.1',
+            expected: false,
+            desc: 'legacy Ubuntu CalVer tag vs SemVer release (#1361)',
+        },
+        {
+            v1: '24.04.9-1.1',
+            v2: '24.04.8-1.1',
+            expected: true,
+            desc: 'upgrading 2-digit CalVer to newer 2-digit CalVer (#1361)',
+        },
+        {
+            v1: '24.04.9',
+            v2: '24.04.8',
+            expected: true,
+            desc: 'upgrading 2-digit CalVer to newer 2-digit CalVer (#1361)',
+        },
 
         // Architecture-prefixed versions (#135, #625)
         {
@@ -561,6 +580,50 @@ describe('transform', () => {
             ).toBe('4.3-');
         });
     });
+
+    describe('error logging with container name (#752)', () => {
+        let warnSpy;
+
+        beforeEach(() => {
+            warnSpy = jest.spyOn(log, 'warn').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            warnSpy.mockRestore();
+        });
+
+        test('should include container name in warning log when container name is a string', () => {
+            semver.transform('[invalid-regex => $1', '1.2.3', 'my-container');
+            expect(warnSpy).toHaveBeenCalledWith(
+                'Error when applying transform function [[invalid-regex => $1] to tag [1.2.3] for container [my-container]',
+            );
+        });
+
+        test('should include container name in warning log when container object is provided', () => {
+            semver.transform('^nomatch$ => $1', '4.0.5', {
+                name: 'web-app',
+            });
+            expect(warnSpy).toHaveBeenCalledWith(
+                'Error when applying transform function [^nomatch$ => $1] to tag [4.0.5] for container [web-app]',
+            );
+        });
+
+        test('should include container id in warning log when container has id but no name', () => {
+            semver.transform('invalid-formula', '1.0.0', {
+                id: 'container-id-123',
+            });
+            expect(warnSpy).toHaveBeenCalledWith(
+                'Error when applying transform function [invalid-formula] to tag [1.0.0] for container [container-id-123]',
+            );
+        });
+
+        test('should log error without container suffix when no container context is provided', () => {
+            semver.transform('invalid-formula', '1.0.0');
+            expect(warnSpy).toHaveBeenCalledWith(
+                'Error when applying transform function [invalid-formula] to tag [1.0.0]',
+            );
+        });
+    });
 });
 
 describe('integration tests', () => {
@@ -585,4 +648,450 @@ describe('integration tests', () => {
 
         expect(transformed).toEqual(['1.21', '1.21.6', '1.21.6-alpine']);
     });
+});
+
+describe('interpolateTagFilter', () => {
+    const makeContainer = (tagValue: string, isSemver = true) => ({
+        id: 'c1',
+        name: 'test-container',
+        displayName: 'test-container',
+        displayIcon: 'mdi:docker',
+        status: 'running',
+        watcher: 'docker',
+        image: {
+            id: 'img1',
+            registry: { name: 'hub', url: 'registry-1.docker.io' },
+            name: 'library/test',
+            tag: { value: tagValue, semver: isSemver },
+            digest: { watch: false },
+            architecture: 'amd64',
+            os: 'linux',
+        },
+    });
+
+    describe('backward compatibility', () => {
+        test('should return pattern untouched when no variables are present', () => {
+            const container = makeContainer('1.2.3');
+            expect(
+                semver.interpolateTagFilter('^1\\.2\\.\\d+$', container),
+            ).toBe('^1\\.2\\.\\d+$');
+        });
+
+        test('should return null or undefined filterPattern untouched', () => {
+            const container = makeContainer('1.2.3');
+            expect(
+                semver.interpolateTagFilter(null as any, container),
+            ).toBeNull();
+            expect(
+                semver.interpolateTagFilter(undefined as any, container),
+            ).toBeUndefined();
+            expect(semver.interpolateTagFilter('', container)).toBe('');
+        });
+
+        test('should leave unknown variables untouched', () => {
+            const container = makeContainer('1.2.3');
+            expect(
+                semver.interpolateTagFilter('^${foo}-${major}$', container),
+            ).toBe('^${foo}-1$');
+        });
+    });
+
+    describe('semver variable interpolation', () => {
+        test('should interpolate major, minor, patch, version for standard semver', () => {
+            const container = makeContainer('1.2.3');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${major}\\.${minor}\\.${patch}$',
+                    container,
+                ),
+            ).toBe('^1\\.2\\.3$');
+            expect(semver.interpolateTagFilter('^${version}$', container)).toBe(
+                '^1.2.3$',
+            );
+        });
+
+        test('should interpolate correctly for prefixed semver (e.g. v2.4.1)', () => {
+            const container = makeContainer('v2.4.1');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${prefix}${major}\\.${minor}\\.\\d+$',
+                    container,
+                ),
+            ).toBe('^v2\\.4\\.\\d+$');
+            expect(semver.interpolateTagFilter('^${version}$', container)).toBe(
+                '^2.4.1$',
+            );
+        });
+
+        test('should interpolate correctly for zero segments', () => {
+            const container = makeContainer('0.0.1');
+            expect(
+                semver.interpolateTagFilter('^${major}\\.${minor}$', container),
+            ).toBe('^0\\.0$');
+            expect(semver.interpolateTagFilter('^${version}$', container)).toBe(
+                '^0.0.1$',
+            );
+        });
+    });
+
+    describe('tag components interpolation', () => {
+        test('should interpolate prefix (v, release-, none)', () => {
+            expect(
+                semver.interpolateTagFilter(
+                    '^${prefix}\\d+$',
+                    makeContainer('v1.0.0'),
+                ),
+            ).toBe('^v\\d+$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${prefix}\\d+$',
+                    makeContainer('release-3.0.0'),
+                ),
+            ).toBe('^release-\\d+$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${prefix}\\d+$',
+                    makeContainer('1.0.0'),
+                ),
+            ).toBe('^\\d+$');
+        });
+
+        test('should interpolate flavor (alpine3.20, bookworm, slim, alpine)', () => {
+            expect(
+                semver.interpolateTagFilter(
+                    '^\\d+\\.\\d+-${flavor}$',
+                    makeContainer('3.12-alpine3.20'),
+                ),
+            ).toBe('^\\d+\\.\\d+-alpine3.20$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^\\d+-${flavor}$',
+                    makeContainer('15-bookworm'),
+                ),
+            ).toBe('^\\d+-bookworm$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^\\d+-${flavor}$',
+                    makeContainer('20-slim'),
+                ),
+            ).toBe('^\\d+-slim$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^\\d+\\.\\d+-${flavor}$',
+                    makeContainer('8.8-alpine'),
+                ),
+            ).toBe('^\\d+\\.\\d+-alpine$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${flavor}$',
+                    makeContainer('1.2.3'),
+                ),
+            ).toBe('^$');
+        });
+
+        test('should interpolate prerelease (rc.1, beta1, preview, none)', () => {
+            expect(
+                semver.interpolateTagFilter(
+                    '^${version}-${prerelease}$',
+                    makeContainer('1.2.3-rc.1'),
+                ),
+            ).toBe('^1.2.3-rc.1$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${version}-${prerelease}$',
+                    makeContainer('1.2.3-beta1'),
+                ),
+            ).toBe('^1.2.3-beta1$');
+            expect(
+                semver.interpolateTagFilter(
+                    '^${version}-${prerelease}$',
+                    makeContainer('1.2.3'),
+                ),
+            ).toBe('^1.2.3-$');
+        });
+
+        test('should interpolate raw and original image tag values', () => {
+            const container = makeContainer('2.11.1-alpine');
+            expect(semver.interpolateTagFilter('^${raw}$', container)).toBe(
+                '^2.11.1-alpine$',
+            );
+            expect(
+                semver.interpolateTagFilter('^${original}$', container),
+            ).toBe('^2.11.1-alpine$');
+        });
+    });
+
+    describe('non-semver edge cases', () => {
+        test('should replace semver variables with (?!) and not match any tag when tag is non-semver', () => {
+            const container = makeContainer('latest', false);
+            const interpolated = semver.interpolateTagFilter(
+                '^${major}\\.${minor}\\.\\d+$',
+                container,
+            );
+            expect(interpolated).toBe('^(?!)\\.(?!)\\.\\d+$');
+
+            const regex = new RegExp(interpolated);
+            expect(regex.test('latest')).toBe(false);
+            expect(regex.test('1.2.3')).toBe(false);
+            expect(regex.test('')).toBe(false);
+        });
+
+        test('should replace ${version} with (?!) when tag is non-semver', () => {
+            const container = makeContainer('stable', false);
+            const interpolated = semver.interpolateTagFilter(
+                '^${version}$',
+                container,
+            );
+            expect(interpolated).toBe('^(?!)$');
+
+            const regex = new RegExp(interpolated);
+            expect(regex.test('stable')).toBe(false);
+            expect(regex.test('1.0.0')).toBe(false);
+        });
+
+        test('should still resolve raw and original for non-semver tags', () => {
+            const container = makeContainer('latest', false);
+            expect(semver.interpolateTagFilter('^${raw}$', container)).toBe(
+                '^latest$',
+            );
+            expect(
+                semver.interpolateTagFilter('^${original}$', container),
+            ).toBe('^latest$');
+        });
+
+        test('should handle missing container, image or tag gracefully', () => {
+            expect(semver.interpolateTagFilter('^${raw}$', null as any)).toBe(
+                '^$',
+            );
+            expect(semver.interpolateTagFilter('^${major}$', {} as any)).toBe(
+                '^(?!)$',
+            );
+        });
+    });
+
+    describe('regex backslash preservation', () => {
+        test('should preserve regex escape sequences like \\d, \\., \\w, \\s', () => {
+            const container = makeContainer('v1.2.3-alpine3.20');
+            const pattern =
+                '^${prefix}${major}\\.${minor}\\.\\d+-(?:${flavor}|\\w+)$';
+            const interpolated = semver.interpolateTagFilter(
+                pattern,
+                container,
+            );
+
+            expect(interpolated).toBe('^v1\\.2\\.\\d+-(?:alpine3.20|\\w+)$');
+
+            const regex = new RegExp(interpolated);
+            expect(regex.test('v1.2.4-alpine3.20')).toBe(true);
+            expect(regex.test('v1.2.99-bookworm')).toBe(true);
+            expect(regex.test('v1.3.0-alpine3.20')).toBe(false);
+        });
+    });
+
+    describe('extractSemverComponents', () => {
+        test('should extract standard semver components', () => {
+            expect(semver.extractSemverComponents('1.2.3')).toEqual({
+                major: '1',
+                minor: '2',
+                patch: '3',
+                prerelease: '',
+                version: '1.2.3',
+            });
+        });
+
+        test('should preserve leading zeros for CalVer tags (#1551)', () => {
+            expect(semver.extractSemverComponents('26.04.5.1.1')).toEqual({
+                major: '26',
+                minor: '04',
+                patch: '5',
+                prerelease: '',
+                version: '26.04.5',
+            });
+
+            expect(semver.extractSemverComponents('2024.01.02')).toEqual({
+                major: '2024',
+                minor: '01',
+                patch: '02',
+                prerelease: '',
+                version: '2024.01.02',
+            });
+        });
+
+        test('should preserve leading zeros with prefix and prerelease', () => {
+            expect(semver.extractSemverComponents('v01.02.03-beta.1')).toEqual({
+                major: '01',
+                minor: '02',
+                patch: '03',
+                prerelease: 'beta',
+                version: '01.02.03',
+            });
+        });
+
+        test('should handle short version strings with leading zeros', () => {
+            expect(semver.extractSemverComponents('1.05')).toEqual({
+                major: '1',
+                minor: '05',
+                patch: '0',
+                prerelease: '',
+                version: '1.05.0',
+            });
+        });
+
+        test('should return null for non-semver versions', () => {
+            expect(semver.extractSemverComponents('latest')).toBeNull();
+            expect(semver.extractSemverComponents('master')).toBeNull();
+            expect(semver.extractSemverComponents('')).toBeNull();
+            expect(semver.extractSemverComponents(null as any)).toBeNull();
+        });
+
+        test('should preserve leading zeros when interpolating tag filter (#1551)', () => {
+            const container = makeContainer('26.04.5.1.1');
+            const interpolated = semver.interpolateTagFilter(
+                '^${major}\\.${minor}\\.',
+                container,
+            );
+            expect(interpolated).toBe('^26\\.04\\.');
+
+            const regex = new RegExp(interpolated);
+            expect(regex.test('26.04.5.1.2')).toBe(true);
+            expect(regex.test('26.4.5')).toBe(false);
+        });
+    });
+});
+
+describe('groupCandidatesByKind', () => {
+    test('should group desc sorted candidates by kind, keeping order', () => {
+        expect(
+            semver.groupCandidatesByKind('2024.07.0', [
+                '2025.01.0',
+                '2024.12.1',
+                '2024.12.0',
+                '2024.07.3',
+                '2024.07.1',
+            ]),
+        ).toEqual({
+            major: ['2025.01.0'],
+            minor: ['2024.12.1', '2024.12.0'],
+            patch: ['2024.07.3', '2024.07.1'],
+        });
+    });
+
+    test('should omit kinds without candidates', () => {
+        expect(
+            semver.groupCandidatesByKind('1.2.3', ['1.3.0', '1.2.4']),
+        ).toEqual({ minor: ['1.3.0'], patch: ['1.2.4'] });
+        expect(semver.groupCandidatesByKind('1.2.3', [])).toEqual({});
+    });
+
+    test('should keep the original candidate tag when a prefix is used', () => {
+        expect(
+            semver.groupCandidatesByKind('v1.2.3', ['v2.0.0', 'v1.2.5']),
+        ).toEqual({ major: ['v2.0.0'], patch: ['v1.2.5'] });
+    });
+
+    test('should compare transformed tags but return original ones', () => {
+        expect(
+            semver.groupCandidatesByKind(
+                '1.2.3-ls10',
+                ['1.3.0-ls12', '1.2.4-ls11'],
+                '^(\\d+\\.\\d+\\.\\d+)-ls\\d+$ => $1',
+            ),
+        ).toEqual({ minor: ['1.3.0-ls12'], patch: ['1.2.4-ls11'] });
+    });
+});
+
+describe('extractTagComponents', () => {
+    const flavorVersionTests = [
+        {
+            tag: '',
+            expected: { flavor: '', flavorVersion: '', isPrerelease: false },
+            desc: 'empty string',
+        },
+        {
+            tag: null,
+            expected: { flavor: '', flavorVersion: '', isPrerelease: false },
+            desc: 'null input',
+        },
+        {
+            tag: '3-alpine',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '',
+                isPrerelease: false,
+            },
+            desc: 'bare flavor',
+        },
+        {
+            tag: '3-alpine3.24',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '3.24',
+                isPrerelease: false,
+            },
+            desc: 'direct digit flavor version',
+        },
+        {
+            tag: '3-alpine-3.24',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '3.24',
+                isPrerelease: false,
+            },
+            desc: 'hyphen-separated flavor version',
+        },
+        {
+            tag: '3-alpine_3.24',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '3.24',
+                isPrerelease: false,
+            },
+            desc: 'underscore-separated flavor version',
+        },
+        {
+            tag: '3-alpine.3.24',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '3.24',
+                isPrerelease: false,
+            },
+            desc: 'dot-separated flavor version',
+        },
+        {
+            tag: '1.2.3-ubuntu.24.04',
+            expected: {
+                flavor: 'ubuntu',
+                flavorVersion: '24.04',
+                isPrerelease: false,
+            },
+            desc: 'dot-separated distro flavor version',
+        },
+        {
+            tag: '3.14-rc1-alpine',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '',
+                isPrerelease: true,
+            },
+            desc: 'prerelease with bare flavor',
+        },
+        {
+            tag: '3.14-rc1-alpine3.24',
+            expected: {
+                flavor: 'alpine',
+                flavorVersion: '3.24',
+                isPrerelease: true,
+            },
+            desc: 'prerelease with versioned flavor',
+        },
+    ];
+
+    test.each(flavorVersionTests)(
+        'should extract flavorVersion for $desc ($tag)',
+        ({ tag, expected }) => {
+            expect(semver.extractTagComponents(tag)).toEqual(
+                expect.objectContaining(expected),
+            );
+        },
+    );
 });

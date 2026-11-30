@@ -13,6 +13,7 @@ jest.mock(
 
 import Pushover from './Pushover';
 import { testTriggerProvider } from '../TriggerTestHelper';
+import Trigger from '../Trigger';
 
 const pushover = new Pushover();
 
@@ -43,7 +44,7 @@ test('validateConfiguration should fail when priority is 2 and no retry set', as
             ...configurationValid,
             priority: 2,
         });
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('validateConfiguration should fail when priority is 2 and retry too small', async () => {
@@ -53,7 +54,7 @@ test('validateConfiguration should fail when priority is 2 and retry too small',
             priority: 2,
             retry: 10,
         });
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('validateConfiguration should fail when priority is 2 and no expire', async () => {
@@ -63,7 +64,7 @@ test('validateConfiguration should fail when priority is 2 and no expire', async
             priority: 2,
             retry: 100,
         });
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('validateConfiguration should succeed when priority is 2 and expire and retry set', async () => {
@@ -85,7 +86,18 @@ test('validateConfiguration should apply_default_configuration', async () => {
         user: configurationValid.user,
         token: configurationValid.token,
     });
-    expect(validatedConfiguration).toStrictEqual(configurationValid);
+    expect(validatedConfiguration).toStrictEqual({
+        ...configurationValid,
+        preload: false,
+        rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
+        events: ['available'],
+        successtitle: 'Update SUCCESS for ${container.name}',
+        successbody:
+            'Container ${container.name} has been successfully updated.',
+        failuretitle: 'Update FAILED for ${container.name}',
+        failurebody: 'Container ${container.name} update failed: ${error}',
+        rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+    });
 });
 
 test('maskConfiguration should mask sensitive data', async () => {

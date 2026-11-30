@@ -12,6 +12,7 @@ import {
     transform as transformTag,
     extractTagComponents,
     isPrerelease,
+    interpolateTagFilter,
 } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -21,6 +22,9 @@ import {
     wudTagTransform,
     wudWatchDigest,
     wudLinkTemplate,
+    wudLinkChangelog,
+    wudLinkUpstream,
+    wudLinkDoc,
     wudDisplayName,
     wudDisplayIcon,
     wudTriggerInclude,
@@ -30,18 +34,54 @@ import {
     wudWatchDelay,
     wudTagDelay,
 } from './label';
+import {
+    getUpstreamImageRef,
+    getValidUpstreamImageRef,
+    isUpstreamOciOptIn,
+    parseUpstreamImageRef,
+} from './upstream';
 import * as storeContainer from '../../../store/container';
 import { isOneshot } from '../../../runtime/mode';
 import {
     validate as validateContainer,
     fullName,
     Container,
+    resolveContainerMetadata,
+    hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
+import {
+    findRegistryProvider,
+    resolveRegistry,
+    isRegistryRegistered,
+} from '../../../registries/registryProvider';
+import Registry, {
+    resolveCandidateTag,
+    resolveUpdateCandidatesByKind,
+    isNonContainerArtifactError,
+} from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher from '../../Watcher';
+import Watcher, { ReconcileOptions, ContainerReport } from '../../Watcher';
+import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Logger } from 'pino';
+
+export interface DockerEventsRetryState {
+    reconnectTimer?: NodeJS.Timeout;
+    reconnectAttempts: number;
+    isConnecting: boolean;
+    isDeregistered: boolean;
+    activeStream?: NodeJS.ReadableStream;
+}
+
+// Config constants
+export const EVENTS_INITIAL_BACKOFF_MS = 1000;
+export const EVENTS_MAX_BACKOFF_MS = 60000;
+export const EVENTS_BACKOFF_FACTOR = 2;
+export const EVENTS_JITTER_MS = 1000;
+export const DESTROYED_CONTAINERS_TTL_MS = 10 * 60 * 1000;
+export const DESTROYED_CONTAINERS_MAX_SIZE = 1000;
+export const MAX_DOCKER_EVENT_BYTES = 1024 * 1024;
 
 export interface DockerWatcherConfiguration extends ComponentConfiguration {
     socket: string;
@@ -56,23 +96,100 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     watchall: boolean;
     watchdigest?: any;
     watchdigestdefault?: boolean;
+    containerdigests?: Record<string, { watchdigest?: boolean }>;
     watchevents: boolean;
     watchatstart: boolean;
     delay?: string;
     exclude?: string;
+    include?: string;
 }
 
 // The delay before starting the watcher when the app is started
 const START_WATCHER_DELAY_MS = 1000;
 
 // Debounce delay used when performing a watch after a docker event has been received
-const DEBOUNCED_WATCH_CRON_MS = 5000;
+const DEBOUNCED_WATCH_CRON_MS = 10000;
 
 /**
  * Return all supported registries
  */
 function getRegistries() {
     return registry.getState().registry;
+}
+
+/**
+ * Format error message with details for logging and error reporting.
+ */
+export function formatErrorMessage(e: any): string {
+    if (!e) {
+        return 'Unknown error';
+    }
+    if (typeof e === 'string') {
+        return e.trim() || 'Unknown error';
+    }
+    // Dockerode / docker-modem error
+    if (
+        e.json &&
+        typeof e.json.message === 'string' &&
+        e.json.message.trim() !== ''
+    ) {
+        return e.json.message.trim();
+    }
+    if (e.reason && typeof e.reason === 'string' && e.reason.trim() !== '') {
+        return e.statusCode
+            ? `(${e.statusCode}) ${e.reason.trim()}`
+            : e.reason.trim();
+    }
+    // Axios / HTTP response errors with registry body
+    if (e.response?.data) {
+        const data = e.response.data;
+        if (typeof data === 'string' && data.trim() !== '') {
+            return e.message ? `${e.message}: ${data.trim()}` : data.trim();
+        }
+        if (typeof data.message === 'string' && data.message.trim() !== '') {
+            return e.message
+                ? `${e.message}: ${data.message.trim()}`
+                : data.message.trim();
+        }
+        if (Array.isArray(data.errors) && data.errors.length > 0) {
+            const errDetails = data.errors
+                .map(
+                    (err: any) =>
+                        err.message || err.code || JSON.stringify(err),
+                )
+                .filter(Boolean)
+                .join(', ');
+            if (errDetails) {
+                return e.message ? `${e.message}: ${errDetails}` : errDetails;
+            }
+        }
+    }
+    // Error object message (avoid generic 'Error' or empty string)
+    if (
+        typeof e.message === 'string' &&
+        e.message.trim() !== '' &&
+        e.message.trim() !== 'Error'
+    ) {
+        return e.message.trim();
+    }
+    if (e.code && typeof e.code === 'string') {
+        return `Error ${e.code}`;
+    }
+    if (e.name && typeof e.name === 'string' && e.name !== 'Error') {
+        return e.name;
+    }
+    if (typeof e.toString === 'function') {
+        const str = e.toString();
+        if (
+            str &&
+            str !== '[object Object]' &&
+            str !== 'Error' &&
+            str !== 'Error: Error'
+        ) {
+            return str;
+        }
+    }
+    return 'Unknown error';
 }
 
 /**
@@ -83,12 +200,28 @@ export function getTagCandidates(
     tags: string[],
     logContainer: any,
 ) {
-    let filteredTags = tags;
+    let filteredTags = (tags || []).filter(
+        (tag) => typeof tag === 'string' && tag.trim() !== '',
+    );
 
     // Match include tag regex
     if (container.includeTags) {
-        const includeTagsRegex = new RegExp(container.includeTags);
-        filteredTags = filteredTags.filter((tag) => includeTagsRegex.test(tag));
+        try {
+            const includePattern = interpolateTagFilter(
+                container.includeTags,
+                container,
+            );
+            const includeTagsRegex = new RegExp(includePattern);
+            filteredTags = filteredTags.filter((tag) =>
+                includeTagsRegex.test(tag),
+            );
+        } catch (e: any) {
+            if (logContainer && typeof logContainer.warn === 'function') {
+                logContainer.warn(
+                    `Invalid includeTags regex (${container.includeTags}): ${e.message}`,
+                );
+            }
+        }
     } else {
         // If no includeTags, filter out tags starting with "sha"
         filteredTags = filteredTags.filter((tag) => !tag.startsWith('sha'));
@@ -96,10 +229,22 @@ export function getTagCandidates(
 
     // Match exclude tag regex
     if (container.excludeTags) {
-        const excludeTagsRegex = new RegExp(container.excludeTags);
-        filteredTags = filteredTags.filter(
-            (tag) => !excludeTagsRegex.test(tag),
-        );
+        try {
+            const excludePattern = interpolateTagFilter(
+                container.excludeTags,
+                container,
+            );
+            const excludeTagsRegex = new RegExp(excludePattern);
+            filteredTags = filteredTags.filter(
+                (tag) => !excludeTagsRegex.test(tag),
+            );
+        } catch (e: any) {
+            if (logContainer && typeof logContainer.warn === 'function') {
+                logContainer.warn(
+                    `Invalid excludeTags regex (${container.excludeTags}): ${e.message}`,
+                );
+            }
+        }
     }
 
     // Always filter out tags ending with ".sig"
@@ -164,14 +309,20 @@ export function getTagCandidates(
         }
 
         // Keep semver only
-        filteredTags = filteredTags.filter(
-            (tag) =>
-                parseSemver(transformTag(container.transformTags, tag)) !==
-                null,
-        );
+        filteredTags = filteredTags.filter((tag) => {
+            try {
+                return (
+                    parseSemver(
+                        transformTag(container.transformTags, tag, container),
+                    ) !== null
+                );
+            } catch {
+                return false;
+            }
+        });
 
-        // Keep only tags with the same number of numeric segments
-        if (currentComponents.version) {
+        // Keep only tags with the same number of numeric segments (when no custom includeTags regex is specified)
+        if (!container.includeTags && currentComponents.version) {
             const referenceGroups = currentComponents.version.split('.').length;
 
             filteredTags = filteredTags.filter((tag) => {
@@ -186,24 +337,42 @@ export function getTagCandidates(
         // same version as the current one (for example a rebuild suffix stripped
         // by the transform formula) is not an upgrade and must be excluded.
         filteredTags = filteredTags.filter((tag) => {
-            const tagTransformed = transformTag(container.transformTags, tag);
-            const currentTransformed = transformTag(
-                container.transformTags,
-                container.image.tag.value,
-            );
-            return (
-                tagTransformed !== currentTransformed &&
-                isGreaterSemver(tagTransformed, currentTransformed)
-            );
+            try {
+                const tagTransformed = transformTag(
+                    container.transformTags,
+                    tag,
+                    container,
+                );
+                const currentTransformed = transformTag(
+                    container.transformTags,
+                    container.image.tag.value,
+                    container,
+                );
+                return (
+                    tagTransformed !== currentTransformed &&
+                    isGreaterSemver(tagTransformed, currentTransformed)
+                );
+            } catch (e: any) {
+                if (logContainer && typeof logContainer.debug === 'function') {
+                    logContainer.debug(
+                        `Error comparing semver tag ${tag}: ${e.message}`,
+                    );
+                }
+                return false;
+            }
         });
 
         // Apply semver sort desc
         filteredTags.sort((t1, t2) => {
-            const greater = isGreaterSemver(
-                transformTag(container.transformTags, t2),
-                transformTag(container.transformTags, t1),
-            );
-            return greater ? 1 : -1;
+            try {
+                const greater = isGreaterSemver(
+                    transformTag(container.transformTags, t2, container),
+                    transformTag(container.transformTags, t1, container),
+                );
+                return greater ? 1 : -1;
+            } catch {
+                return 0;
+            }
         });
     } else {
         // Non semver tag -> do not propose any other registry tag
@@ -215,12 +384,15 @@ export function getTagCandidates(
 /**
  * Get the Docker Registry by name.
  */
-function getRegistry(registryName: string) {
-    const registryToReturn = getRegistries()[registryName];
-    if (!registryToReturn) {
-        throw new Error(`Unsupported Registry ${registryName}`);
-    }
-    return registryToReturn;
+export function getRegistry(registryName: string) {
+    return resolveRegistry(registryName, getRegistries());
+}
+
+/**
+ * Check if a registry is supported / registered.
+ */
+export function hasRegistry(registryName?: string) {
+    return isRegistryRegistered(registryName, getRegistries());
 }
 
 /**
@@ -278,56 +450,204 @@ export function getContainerName(container: any) {
 /**
  * Get image repo digest.
  */
-function getRepoDigest(containerImage: any) {
+export function getRepoDigest(containerImage: any): string | undefined {
     if (
-        !containerImage.RepoDigests ||
-        containerImage.RepoDigests.length === 0
+        containerImage?.RepoDigests &&
+        Array.isArray(containerImage.RepoDigests) &&
+        containerImage.RepoDigests.length > 0
     ) {
-        return undefined;
+        for (const fullDigest of containerImage.RepoDigests) {
+            if (typeof fullDigest === 'string') {
+                if (fullDigest.includes('@')) {
+                    const digest = fullDigest.split('@')[1];
+                    if (digest) {
+                        if (digest.startsWith('sha256:')) {
+                            return digest;
+                        }
+                        if (/^[a-f0-9]{64}$/i.test(digest)) {
+                            return `sha256:${digest}`;
+                        }
+                    }
+                } else if (fullDigest.startsWith('sha256:')) {
+                    return fullDigest;
+                } else if (/^[a-f0-9]{64}$/i.test(fullDigest)) {
+                    return `sha256:${fullDigest}`;
+                }
+            }
+        }
     }
-    const fullDigest = containerImage.RepoDigests[0];
-    const digestSplit = fullDigest.split('@');
-    return digestSplit[1];
+    // Podman inspect provides Digest at image top level
+    if (containerImage?.Digest && typeof containerImage.Digest === 'string') {
+        if (containerImage.Digest.startsWith('sha256:')) {
+            return containerImage.Digest;
+        }
+        if (/^[a-f0-9]{64}$/i.test(containerImage.Digest)) {
+            return `sha256:${containerImage.Digest}`;
+        }
+    }
+    return undefined;
+}
+
+export const ROLLBACK_ARCHIVE_REGEX = /-wud-old-\d+$/;
+
+/**
+ * Docker / Portainer recreate temporary rename regex pattern:
+ * e.g., "a1b2c3d4e5f6_my-container" (12 hex chars followed by underscore)
+ */
+export const DOCKER_RECREATE_TEMP_REGEX = /^[0-9a-f]{12}_/;
+
+/**
+ * Return true if container is a rollback archive container.
+ */
+export function isRollbackArchive(name?: string): boolean {
+    return Boolean(name && ROLLBACK_ARCHIVE_REGEX.test(name));
+}
+
+/**
+ * Return the container view used for registry lookups.
+ * When the container declares an upstream image, the image name, registry and
+ * baseline tag are swapped for the upstream ones; the returned object is a
+ * shallow copy so the container itself (what is displayed and updated) stays
+ * untouched. Without an upstream, the container is returned as-is.
+ */
+export function getLookupContainer(container: Container): Container {
+    const upstream = container?.image?.upstream;
+    if (!upstream) {
+        return container;
+    }
+    return {
+        ...container,
+        image: {
+            ...container.image,
+            name: upstream.name,
+            registry: { ...upstream.registry },
+            tag: {
+                value: upstream.tag,
+                semver: container.image.tag.semver,
+            },
+        },
+    };
+}
+
+/**
+ * Return true if container name matches Docker's recreate temporary name pattern.
+ */
+export function isDockerRecreateTempName(name?: string): boolean {
+    return Boolean(name && DOCKER_RECREATE_TEMP_REGEX.test(name));
+}
+
+/**
+ * Compare two container label maps for equality.
+ */
+export function areLabelsEqual(
+    a?: Record<string, string>,
+    b?: Record<string, string>,
+): boolean {
+    const aEmpty = !a || Object.keys(a).length === 0;
+    const bEmpty = !b || Object.keys(b).length === 0;
+    if (aEmpty && bEmpty) {
+        return true;
+    }
+    if (aEmpty !== bEmpty) {
+        return false;
+    }
+    const aKeys = Object.keys(a!);
+    const bKeys = Object.keys(b!);
+    if (aKeys.length !== bKeys.length) {
+        return false;
+    }
+    return aKeys.every((k) => a![k] === b![k]);
+}
+
+/**
+ * Helper to match a filter pattern against container name or container labels.
+ * If filter starts with 'label:', pattern is tested against label key, key=value, and key:value.
+ * Otherwise, pattern is tested against container name.
+ */
+function matchFilter(
+    filter?: string,
+    containerName?: string,
+    containerLabels: Record<string, string> = {},
+    log?: Pick<Logger, 'warn'>,
+): boolean {
+    if (!filter) {
+        return false;
+    }
+    const isLabelFilter = filter.startsWith('label:');
+    const pattern = isLabelFilter ? filter.slice(6) : filter;
+    try {
+        const regex = new RegExp(pattern);
+        if (isLabelFilter) {
+            if (!containerLabels || typeof containerLabels !== 'object') {
+                return false;
+            }
+            return Object.entries(containerLabels).some(([key, value]) => {
+                return (
+                    regex.test(key) ||
+                    regex.test(`${key}=${value}`) ||
+                    regex.test(`${key}:${value}`)
+                );
+            });
+        }
+        return containerName ? regex.test(containerName) : false;
+    } catch (e: any) {
+        if (log && typeof log.warn === 'function') {
+            log.warn(`Invalid regex pattern '${pattern}': ${e.message}`);
+        }
+        return false;
+    }
 }
 
 /**
  * Return true if container must be watched.
  * Priority order:
+ * 0. If container name matches rollback archive pattern (/-wud-old-\d+$/) or Docker recreate temporary name pattern (/^[0-9a-f]{12}_/), container is NEVER watched (return false).
  * 1. If container label wud.watch is defined and not empty, its value takes precedence (wud.watch.toLowerCase() === 'true').
- * 2. Else, if an exclude regex is configured on the watcher and the container name matches it, container is NOT watched (return false).
- * 3. Else, watchByDefault applies.
+ * 2. Else, if an exclude filter is configured on the watcher and the container matches it, container is NOT watched (return false).
+ * 3. Else, if an include filter is configured on the watcher, container is watched if it matches (return true), otherwise NOT watched (return false).
+ * 4. Else, watchByDefault applies.
  * @param wudWatchLabelValue the value of the wud.watch label
  * @param watchByDefault true if containers must be watched by default
  * @param containerName the name of the container
- * @param excludeRegex optional regex pattern to exclude containers by name
+ * @param containerLabels the container labels
+ * @param excludeFilter optional pattern to exclude containers by name or label (prefixed with label:)
+ * @param includeFilter optional pattern to include containers by name or label (prefixed with label:)
  * @param log optional logger to log invalid regex warnings
  */
 export function isContainerToWatch(
     wudWatchLabelValue?: string,
     watchByDefault = true,
     containerName?: string,
-    excludeRegex?: string,
+    containerLabels: Record<string, string> = {},
+    excludeFilter?: string,
+    includeFilter?: string,
     log?: Pick<Logger, 'warn'>,
 ) {
+    if (
+        containerName &&
+        (ROLLBACK_ARCHIVE_REGEX.test(containerName) ||
+            isDockerRecreateTempName(containerName))
+    ) {
+        return false;
+    }
     if (wudWatchLabelValue !== undefined && wudWatchLabelValue !== '') {
         return wudWatchLabelValue.toLowerCase() === 'true';
     }
-    if (excludeRegex && containerName) {
-        try {
-            const regex = new RegExp(excludeRegex);
-            if (regex.test(containerName)) {
-                return false;
-            }
-        } catch (e: any) {
-            if (log) {
-                log.warn(
-                    `Invalid exclude regex '${excludeRegex}': ${e.message}`,
-                );
-            }
-        }
+    if (
+        excludeFilter &&
+        matchFilter(excludeFilter, containerName, containerLabels, log)
+    ) {
+        return false;
+    }
+    if (includeFilter !== undefined && includeFilter !== '') {
+        return matchFilter(includeFilter, containerName, containerLabels, log);
     }
     return watchByDefault;
 }
+
+export const isContainerIncluded = isContainerToWatch;
+
+export type StoreReconcileReason = 'startup' | 'reconnect';
 
 /**
  * Docker Watcher Component.
@@ -341,8 +661,23 @@ export class Docker extends Watcher {
     public watchCronDebounced: any;
     public listenDockerEventsTimeout: any;
     public dockerEventsStream: any;
+    public eventsReconnectTimer?: NodeJS.Timeout;
+    public eventsReconnectAttempts = 0;
+    public hasConnectedEvents = false;
+    public isConnectingEvents = false;
+    public isDeregistered = false;
+    private isWatching = false;
+    private storeReconcilePromise?: Promise<void>;
+    private pendingStoreReconcileReason?: StoreReconcileReason;
 
     getConfigurationSchema() {
+        const containerDigestsSchema = this.joi
+            .object()
+            .pattern(
+                /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/,
+                this.joi.object({ watchdigest: this.joi.boolean().strict() }),
+            )
+            .strict();
         return joi.object().keys({
             socket: this.joi.string().default('/var/run/docker.sock'),
             host: this.joi.string(),
@@ -356,10 +691,31 @@ export class Docker extends Watcher {
             watchall: this.joi.boolean().default(false),
             watchdigest: this.joi.any(),
             watchdigestdefault: this.joi.boolean().optional(),
+            containerdigests: this.joi.alternatives().try(
+                containerDigestsSchema,
+                this.joi.string().custom((value, helpers) => {
+                    try {
+                        const parsed = JSON.parse(value);
+                        const validated = containerDigestsSchema.validate(
+                            parsed,
+                            {
+                                convert: false,
+                            },
+                        );
+                        if (validated.error) {
+                            return helpers.error('any.invalid');
+                        }
+                        return validated.value;
+                    } catch {
+                        return helpers.error('any.invalid');
+                    }
+                }),
+            ),
             watchevents: this.joi.boolean().default(true),
             watchatstart: this.joi.boolean().default(true),
             delay: this.joi.string().optional(),
             exclude: this.joi.string().optional(),
+            include: this.joi.string().optional(),
         });
     }
 
@@ -402,6 +758,13 @@ export class Docker extends Watcher {
             );
         }
 
+        // Startup reconciliation: prune dead containers from store that no longer exist in Docker listContainers()
+        this.reconcileStoreContainers().catch((e) => {
+            this.log.warn(
+                `Error during startup reconciliation: ${formatErrorMessage(e)}`,
+            );
+        });
+
         // listen to docker events
         if (this.configuration.watchevents) {
             this.watchCronDebounced = debounce(
@@ -436,9 +799,29 @@ export class Docker extends Watcher {
     }
 
     /**
+     * Return the configuration with only the connection settings in use:
+     * host, port and TLS files when a host is set, otherwise the socket.
+     */
+    maskConfiguration(
+        configuration?: ComponentConfiguration,
+    ): ComponentConfiguration {
+        const conf = { ...(configuration || this.configuration) };
+        if (conf.host) {
+            delete conf.socket;
+        } else {
+            delete conf.port;
+            delete conf.cafile;
+            delete conf.certfile;
+            delete conf.keyfile;
+        }
+        return conf;
+    }
+
+    /**
      * Deregister the component.
      */
     async deregisterComponent() {
+        this.isDeregistered = true;
         if (this.watchCron) {
             this.watchCron.stop();
             delete this.watchCron;
@@ -450,6 +833,21 @@ export class Docker extends Watcher {
             clearTimeout(this.listenDockerEventsTimeout);
             delete this.watchCronDebounced;
         }
+        if (this.eventsReconnectTimer) {
+            clearTimeout(this.eventsReconnectTimer);
+            this.eventsReconnectTimer = undefined;
+        }
+        if (this.dockerEventsStream) {
+            try {
+                this.dockerEventsStream.removeAllListeners();
+                if (typeof this.dockerEventsStream.destroy === 'function') {
+                    this.dockerEventsStream.destroy();
+                }
+            } catch {
+                // ignore
+            }
+            this.dockerEventsStream = undefined;
+        }
     }
 
     /**
@@ -459,6 +857,30 @@ export class Docker extends Watcher {
         if (!this.log || typeof this.log.info !== 'function') {
             return;
         }
+        if (this.isDeregistered) {
+            return;
+        }
+
+        // Clear any pending reconnect timer
+        if (this.eventsReconnectTimer) {
+            clearTimeout(this.eventsReconnectTimer);
+            this.eventsReconnectTimer = undefined;
+        }
+
+        // Clean up previous stream if still present
+        if (this.dockerEventsStream) {
+            try {
+                this.dockerEventsStream.removeAllListeners();
+                if (typeof this.dockerEventsStream.destroy === 'function') {
+                    this.dockerEventsStream.destroy();
+                }
+            } catch {
+                // ignore
+            }
+            this.dockerEventsStream = undefined;
+        }
+
+        this.isConnectingEvents = true;
         this.log.info('Listening to docker events');
         const options: Dockerode.GetEventsOptions = {
             filters: {
@@ -476,27 +898,541 @@ export class Docker extends Watcher {
                 ],
             },
         };
-        this.dockerApi.getEvents(options, (err, stream) => {
-            if (err) {
-                if (this.log && typeof this.log.warn === 'function') {
-                    this.log.warn(
-                        `Unable to listen to Docker events [${err.message}]`,
-                    );
-                    this.log.debug(err);
+
+        try {
+            this.dockerApi.getEvents(options, (err, stream) => {
+                this.isConnectingEvents = false;
+                if (this.isDeregistered) {
+                    if (
+                        stream &&
+                        typeof (stream as any).destroy === 'function'
+                    ) {
+                        (stream as any).destroy();
+                    }
+                    return;
                 }
-            } else {
-                let chunks: Buffer[] = [];
+                if (err) {
+                    if (this.log && typeof this.log.warn === 'function') {
+                        this.log.warn(
+                            `Unable to listen to Docker events [${err.message}]`,
+                        );
+                        this.log.debug(err);
+                    }
+                    this.scheduleEventsReconnect();
+                    return;
+                }
+
+                if (!stream) {
+                    this.scheduleEventsReconnect();
+                    return;
+                }
+
+                // Successful connection: reconcile if recovering from a prior stream or failed attempt
+                const shouldReconcile =
+                    this.hasConnectedEvents || this.eventsReconnectAttempts > 0;
+                this.hasConnectedEvents = true;
+                this.eventsReconnectAttempts = 0;
+                this.dockerEventsStream = stream;
+
+                // Docker sends newline-delimited JSON events. A single stream
+                // chunk can contain multiple events or only part of one.
+                const LF = 0x0a;
+                const CR = 0x0d;
+                const CR_BUFFER = Buffer.from([CR]);
+                let pendingEvent = Buffer.alloc(0);
+                let pendingCarriageReturn = false;
+                let droppingOversizedEvent = false;
+                const appendEventBytes = (bytes: Buffer) => {
+                    if (!bytes.length || droppingOversizedEvent) {
+                        return;
+                    }
+                    if (
+                        pendingEvent.length + bytes.length >
+                        MAX_DOCKER_EVENT_BYTES
+                    ) {
+                        this.log.warn('Discarding oversized Docker event');
+                        pendingEvent = Buffer.alloc(0);
+                        droppingOversizedEvent = true;
+                        return;
+                    }
+                    pendingEvent = Buffer.concat([pendingEvent, bytes]);
+                };
                 const collectChunks = (chunk: Buffer) => {
-                    chunks.push(chunk);
-                    if (chunk.toString().endsWith('\n')) {
-                        const dockerEventChunk = Buffer.concat(chunks);
-                        this.onDockerEvent(dockerEventChunk);
-                        chunks = [];
+                    let cursor = 0;
+                    while (cursor < chunk.length) {
+                        const newline = chunk.indexOf(LF, cursor);
+                        const end = newline === -1 ? chunk.length : newline;
+
+                        if (!droppingOversizedEvent) {
+                            if (pendingCarriageReturn) {
+                                pendingCarriageReturn = false;
+                                if (end > cursor) {
+                                    appendEventBytes(CR_BUFFER);
+                                }
+                            }
+
+                            if (!droppingOversizedEvent) {
+                                let fragmentEnd = end;
+                                if (
+                                    fragmentEnd > cursor &&
+                                    chunk[fragmentEnd - 1] === CR
+                                ) {
+                                    fragmentEnd -= 1;
+                                    if (newline === -1) {
+                                        pendingCarriageReturn = true;
+                                    }
+                                }
+                                appendEventBytes(
+                                    chunk.subarray(cursor, fragmentEnd),
+                                );
+                            }
+                        }
+
+                        if (newline === -1) {
+                            break;
+                        }
+                        if (!droppingOversizedEvent && pendingEvent.length) {
+                            void this.onDockerEvent(pendingEvent);
+                        }
+                        pendingEvent = Buffer.alloc(0);
+                        pendingCarriageReturn = false;
+                        droppingOversizedEvent = false;
+                        cursor = newline + 1;
                     }
                 };
+
                 stream.on('data', collectChunks);
+
+                const onTerminated = (reason: string, streamErr?: any) => {
+                    this.handleEventsStreamTerminated(reason, streamErr);
+                };
+
+                stream.once('error', (streamErr) =>
+                    onTerminated('error', streamErr),
+                );
+                stream.once('end', () => onTerminated('end'));
+                stream.once('close', () => onTerminated('close'));
+
+                // Docker does not replay events missed while the stream was down
+                // (e.g. while a Docker socket proxy was recreated). Reconcile the store
+                // after a reconnect; init() already reconciles at startup.
+                if (shouldReconcile) {
+                    this.reconcileStoreContainers('reconnect').catch((e) => {
+                        this.log.warn(
+                            `Error during reconnect reconciliation: ${formatErrorMessage(e)}`,
+                        );
+                    });
+                }
+            });
+        } catch (e: any) {
+            this.isConnectingEvents = false;
+            if (this.log && typeof this.log.warn === 'function') {
+                this.log.warn(
+                    `Failed to initiate Docker events stream [${e.message}]`,
+                );
             }
-        });
+            this.scheduleEventsReconnect();
+        }
+    }
+
+    /**
+     * Handle Docker events stream termination and trigger reconnection backoff.
+     */
+    handleEventsStreamTerminated(reason: string, err?: any) {
+        if (this.isDeregistered) {
+            return;
+        }
+        if (this.log && typeof this.log.warn === 'function') {
+            const detail = err ? ` [${err.message || err}]` : '';
+            this.log.warn(
+                `Docker events stream terminated (${reason})${detail}`,
+            );
+            if (err && typeof this.log.debug === 'function') {
+                this.log.debug(err);
+            }
+        }
+        if (this.dockerEventsStream) {
+            try {
+                this.dockerEventsStream.removeAllListeners();
+                if (typeof this.dockerEventsStream.destroy === 'function') {
+                    this.dockerEventsStream.destroy();
+                }
+            } catch {
+                // ignore
+            }
+            this.dockerEventsStream = undefined;
+        }
+        this.scheduleEventsReconnect();
+    }
+
+    /**
+     * Schedule a reconnection attempt for Docker events stream using exponential backoff and jitter.
+     */
+    scheduleEventsReconnect() {
+        if (this.isDeregistered) {
+            return;
+        }
+        if (this.eventsReconnectTimer) {
+            return;
+        }
+        const delay =
+            Math.min(
+                EVENTS_INITIAL_BACKOFF_MS *
+                    Math.pow(
+                        EVENTS_BACKOFF_FACTOR,
+                        this.eventsReconnectAttempts,
+                    ),
+                EVENTS_MAX_BACKOFF_MS,
+            ) +
+            Math.random() * EVENTS_JITTER_MS;
+
+        this.eventsReconnectAttempts++;
+        if (this.log && typeof this.log.info === 'function') {
+            this.log.info(
+                `Scheduling Docker events reconnect attempt ${this.eventsReconnectAttempts} in ${Math.round(delay)}ms`,
+            );
+        }
+        this.eventsReconnectTimer = setTimeout(() => {
+            this.eventsReconnectTimer = undefined;
+            this.listenDockerEvents();
+        }, delay);
+    }
+
+    protected readonly destroyedContainers = new Map<string, number>();
+
+    /**
+     * Record a container as destroyed with timestamp, evicting expired entries and capping size.
+     */
+    protected recordDestroyedContainer(
+        containerId: string,
+        now = Date.now(),
+    ): void {
+        this.pruneExpiredDestroyedContainers(now);
+        while (this.destroyedContainers.size >= DESTROYED_CONTAINERS_MAX_SIZE) {
+            const oldestKey = this.destroyedContainers.keys().next().value;
+            if (oldestKey) {
+                this.destroyedContainers.delete(oldestKey);
+            } else {
+                break;
+            }
+        }
+        this.destroyedContainers.set(containerId, now);
+    }
+
+    /**
+     * Check if a container is recorded as destroyed and not expired.
+     */
+    protected isContainerDestroyed(
+        containerId: string,
+        now = Date.now(),
+    ): boolean {
+        const destroyedAt = this.destroyedContainers.get(containerId);
+        if (destroyedAt === undefined) {
+            return false;
+        }
+        if (now - destroyedAt > DESTROYED_CONTAINERS_TTL_MS) {
+            this.destroyedContainers.delete(containerId);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Prune expired entries from destroyedContainers.
+     */
+    protected pruneExpiredDestroyedContainers(now = Date.now()): void {
+        for (const [id, timestamp] of this.destroyedContainers.entries()) {
+            if (now - timestamp > DESTROYED_CONTAINERS_TTL_MS) {
+                this.destroyedContainers.delete(id);
+            }
+        }
+    }
+
+    /**
+     * Enqueue a task for a specific container to guarantee serialized execution.
+     */
+    protected async enqueueContainerTask<T>(
+        containerId: string,
+        task: () => Promise<T>,
+    ): Promise<T> {
+        const previous =
+            this.containerChecks.get(containerId) ?? Promise.resolve();
+        const next = previous.catch(() => undefined).then(task);
+        this.containerChecks.set(containerId, next);
+        try {
+            return await next;
+        } finally {
+            if (this.containerChecks.get(containerId) === next) {
+                this.containerChecks.delete(containerId);
+            }
+        }
+    }
+
+    /**
+     * Reconcile store containers against Docker: prune dead containers from store that no longer
+     * exist in Docker, and reconcile active containers missing from store (e.g. created while
+     * WUD was stopped or while the Docker event stream was disconnected).
+     * Concurrent calls are serialized and coalesced so no state change is missed.
+     */
+    async reconcileStoreContainers(
+        reason: StoreReconcileReason = 'startup',
+    ): Promise<void> {
+        if (isOneshot() || this.isDeregistered) {
+            return;
+        }
+        if (this.storeReconcilePromise) {
+            this.pendingStoreReconcileReason = reason;
+            return this.storeReconcilePromise;
+        }
+        const run = async () => {
+            try {
+                let currentReason: StoreReconcileReason | undefined = reason;
+                while (currentReason && !this.isDeregistered && !isOneshot()) {
+                    await this.executeStoreReconciliation(currentReason);
+                    currentReason = this.pendingStoreReconcileReason;
+                    this.pendingStoreReconcileReason = undefined;
+                }
+            } finally {
+                this.storeReconcilePromise = undefined;
+                this.pendingStoreReconcileReason = undefined;
+            }
+        };
+        this.storeReconcilePromise = run();
+        return this.storeReconcilePromise;
+    }
+
+    /**
+     * Perform a single store reconciliation pass against Docker listContainers().
+     */
+    private async executeStoreReconciliation(
+        reason: StoreReconcileReason,
+    ): Promise<void> {
+        try {
+            const containersInStore =
+                storeContainer.getContainers({
+                    watcher: this.name,
+                }) || [];
+            const activeContainers = await this.dockerApi.listContainers({
+                all: Boolean(this.configuration.watchall),
+            });
+            if (this.isDeregistered) {
+                return;
+            }
+            const activeIds = new Set(
+                (activeContainers || []).map(
+                    (c: Dockerode.ContainerInfo & { id?: string }) =>
+                        c.Id || c.id,
+                ),
+            );
+            const storeIds = new Set(containersInStore.map((c) => c.id));
+
+            // Prune dead containers from store that no longer exist in Docker
+            const toPrune = containersInStore.filter(
+                (c) => !activeIds.has(c.id),
+            );
+            for (const container of toPrune) {
+                if (this.isDeregistered) {
+                    return;
+                }
+                this.log.info(
+                    `Pruning dead container ${container.name} (${container.id}) from store during ${reason} reconciliation`,
+                );
+                await this.pruneContainerFromStore(container.id);
+            }
+
+            // Index active containers missing from store (e.g. created while WUD was stopped or disconnected)
+            const toAddIds = (activeContainers || [])
+                .map(
+                    (c: Dockerode.ContainerInfo & { id?: string }) =>
+                        c.Id || c.id,
+                )
+                .filter(
+                    (id): id is string =>
+                        typeof id === 'string' &&
+                        id.length > 0 &&
+                        !storeIds.has(id),
+                );
+            for (const containerId of toAddIds) {
+                if (this.isDeregistered) {
+                    return;
+                }
+                this.log.info(
+                    `Reconciling active container ${containerId} missing from store during ${reason} reconciliation`,
+                );
+                await this.reconcileContainer(containerId);
+            }
+        } catch (e: unknown) {
+            this.log.warn(
+                `Failed ${reason} reconciliation of store containers: ${formatErrorMessage(e)}`,
+            );
+        }
+    }
+
+    /**
+     * Remove a deleted or superseded container from the state store and emit removal events.
+     */
+    async pruneContainerFromStore(containerId: string): Promise<void> {
+        const found = storeContainer.getContainer(containerId);
+        if (found) {
+            storeContainer.deleteContainer(containerId);
+        }
+    }
+
+    /**
+     * Reconcile a single container by ID without triggering a full engine sweep.
+     * @param containerId The current/new container ID
+     * @param options Reconcile options including superseded oldContainerId
+     */
+    async reconcileContainer(
+        containerId: string,
+        options?: ReconcileOptions,
+    ): Promise<ContainerReport | undefined> {
+        return this.enqueueContainerTask(containerId, () =>
+            this.runReconcileContainer(containerId, options),
+        );
+    }
+
+    protected async runReconcileContainer(
+        containerId: string,
+        options?: ReconcileOptions,
+    ): Promise<ContainerReport | undefined> {
+        if (this.isContainerDestroyed(containerId)) {
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        if (options?.oldContainerId && options.oldContainerId !== containerId) {
+            await this.pruneContainerFromStore(options.oldContainerId);
+        }
+
+        let containerInspect: Dockerode.ContainerInspectInfo;
+        try {
+            containerInspect = await this.dockerApi
+                .getContainer(containerId)
+                .inspect();
+        } catch (e: any) {
+            this.log.debug(
+                `Unable to inspect container id=[${containerId}] during reconcile: ${e.message}`,
+            );
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        if (this.isContainerDestroyed(containerId)) {
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        const containerLabels =
+            containerInspect.Config?.Labels ||
+            (containerInspect as any).Labels ||
+            {};
+        const containerName = getContainerName(containerInspect);
+
+        if (
+            containerName &&
+            (ROLLBACK_ARCHIVE_REGEX.test(containerName) ||
+                isDockerRecreateTempName(containerName) ||
+                containerName === 'wud-self-update')
+        ) {
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        const toWatch = isContainerToWatch(
+            containerLabels[wudWatch] || containerLabels['wud.watch'],
+            this.configuration.watchbydefault,
+            containerName,
+            containerLabels,
+            this.configuration.exclude,
+            this.configuration.include,
+            this.log,
+        );
+
+        if (!toWatch) {
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        // Prune any superseded container from store that previously had the same name on this watcher
+        if (containerName) {
+            const containersInStore =
+                storeContainer.getContainers({
+                    watcher: this.name,
+                }) || [];
+            for (const existing of containersInStore) {
+                if (
+                    existing.name === containerName &&
+                    existing.id !== containerId
+                ) {
+                    this.log.info(
+                        `Pruning superseded container ${existing.name} (${existing.id}) replaced by ${containerId}`,
+                    );
+                    await this.pruneContainerFromStore(existing.id);
+                }
+            }
+        }
+
+        let containerWithImage: Container | undefined;
+        try {
+            const imageDetail = await this.addImageDetailsToContainer(
+                containerInspect,
+                containerLabels[wudTagInclude],
+                containerLabels[wudTagExclude],
+                containerLabels[wudTagTransform],
+                containerLabels[wudLinkTemplate],
+                containerLabels[wudDisplayName],
+                containerLabels[wudDisplayIcon],
+                containerLabels[wudTriggerInclude],
+                containerLabels[wudTriggerExclude],
+                { forceRefresh: options?.forceRefresh ?? true },
+            );
+            containerWithImage = imageDetail || undefined;
+        } catch (e: any) {
+            const errorDetail = formatErrorMessage(e);
+            this.log.warn(
+                `Failed to fetch image detail for container ${containerName} (${containerId}) during reconcile: ${errorDetail}`,
+            );
+            return undefined;
+        }
+
+        if (!containerWithImage) {
+            return undefined;
+        }
+
+        if (this.isContainerDestroyed(containerId)) {
+            this.log.info(
+                `Container ${containerId} was destroyed while reconcile was in flight, pruning from store`,
+            );
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        const containerReport = await this.checkContainer(containerWithImage);
+
+        if (this.isContainerDestroyed(containerId)) {
+            this.log.info(
+                `Container ${containerId} was destroyed while checkContainer was in flight, pruning from store`,
+            );
+            await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+
+        const containerGauge = getWatchContainerGauge();
+        if (containerGauge) {
+            const storeCount = storeContainer.getContainers({
+                watcher: this.name,
+            }).length;
+            containerGauge.set(
+                {
+                    type: this.type,
+                    name: this.name,
+                },
+                storeCount,
+            );
+        }
+
+        return containerReport;
     }
 
     /**
@@ -514,55 +1450,187 @@ export class Docker extends Watcher {
         }
         const action = dockerEvent.Action;
         const containerId = dockerEvent.Actor?.ID || dockerEvent.id;
+        const eventName = dockerEvent.Actor?.Attributes?.name
+            ? dockerEvent.Actor.Attributes.name.replace(/\//, '')
+            : undefined;
 
-        // If the container was created or destroyed => perform a watch
-        if (action === 'destroy' || action === 'create') {
-            await this.watchCronDebounced();
+        // Targeted single-container reactions: destroy must always prune, even if container had a temp recreate name
+        if (action === 'destroy') {
+            this.recordDestroyedContainer(containerId);
+            await this.pruneContainerFromStore(containerId);
+            return;
+        }
+
+        // Rollback archive containers, recreate temporary containers, and self-update helper should never be processed or indexed
+        if (
+            eventName &&
+            (ROLLBACK_ARCHIVE_REGEX.test(eventName) ||
+                isDockerRecreateTempName(eventName) ||
+                eventName === 'wud-self-update')
+        ) {
+            return;
+        }
+
+        const eventLabels = dockerEvent.Actor?.Attributes || {};
+        const wudWatchAttr = eventLabels[wudWatch] || eventLabels['wud.watch'];
+        if (
+            wudWatchAttr !== undefined &&
+            wudWatchAttr.toLowerCase() === 'false'
+        ) {
+            return;
+        }
+
+        if (action === 'start') {
+            this.destroyedContainers.delete(containerId);
+            await this.reconcileContainer(containerId);
         } else {
-            // Update container state in db if so
-            try {
-                const container =
-                    await this.dockerApi.getContainer(containerId);
-                const containerInspect = await container.inspect();
-                const newStatus = containerInspect.State?.Status;
-                const newName =
-                    getContainerName(containerInspect) ||
-                    (dockerEvent.Actor?.Attributes?.name
-                        ? dockerEvent.Actor.Attributes.name.replace(/\//, '')
-                        : undefined);
-                const containerFound = storeContainer.getContainer(containerId);
-                if (containerFound) {
-                    // Child logger for the container to process
-                    const logContainer = this.log.child({
-                        container: fullName(containerFound),
-                    });
-                    const oldStatus = containerFound.status;
-                    const oldName = containerFound.name;
-                    let isUpdated = false;
-
-                    if (newStatus && oldStatus !== newStatus) {
-                        containerFound.status = newStatus;
-                        logContainer.info(
-                            `Status changed from ${oldStatus} to ${newStatus}`,
-                        );
-                        isUpdated = true;
-                    }
-                    if (newName && oldName !== newName) {
-                        containerFound.name = newName;
-                        logContainer.info(
-                            `Name changed from ${oldName} to ${newName}`,
-                        );
-                        isUpdated = true;
-                    }
-                    if (isUpdated) {
-                        storeContainer.updateContainer(containerFound);
-                    }
+            await this.enqueueContainerTask(containerId, async () => {
+                if (this.isContainerDestroyed(containerId)) {
+                    return;
                 }
-            } catch (e: any) {
-                this.log.debug(
-                    `Unable to get container details for container id=[${containerId}] (${e.message})`,
-                );
-            }
+                // Update container state in db if so
+                try {
+                    const container =
+                        await this.dockerApi.getContainer(containerId);
+                    const containerInspect = await container.inspect();
+                    const newStatus = containerInspect.State?.Status;
+                    const newName =
+                        getContainerName(containerInspect) ||
+                        (dockerEvent.Actor?.Attributes?.name
+                            ? dockerEvent.Actor.Attributes.name.replace(
+                                  /\//,
+                                  '',
+                              )
+                            : undefined);
+
+                    if (
+                        newName &&
+                        (ROLLBACK_ARCHIVE_REGEX.test(newName) ||
+                            isDockerRecreateTempName(newName))
+                    ) {
+                        return;
+                    }
+                    const containerFound =
+                        storeContainer.getContainer(containerId);
+                    if (containerFound) {
+                        // Child logger for the container to process
+                        const logContainer = this.log.child({
+                            container: fullName(containerFound),
+                        });
+                        const oldStatus = containerFound.status;
+                        const oldName = containerFound.name;
+                        const oldDisplayName = containerFound.displayName;
+                        let isUpdated = false;
+
+                        if (newStatus && oldStatus !== newStatus) {
+                            containerFound.status = newStatus;
+                            logContainer.info(
+                                `Status changed from ${oldStatus} to ${newStatus}`,
+                            );
+                            isUpdated = true;
+                        }
+
+                        const inspectLabels =
+                            containerInspect.Config?.Labels ||
+                            (containerInspect as any).Labels;
+                        const explicitDisplayName =
+                            inspectLabels?.[wudDisplayName] ||
+                            (inspectLabels === undefined
+                                ? containerFound.labels?.[wudDisplayName]
+                                : undefined);
+
+                        if (newName && oldName !== newName) {
+                            containerFound.name = newName;
+                            logContainer.info(
+                                `Name changed from ${oldName} to ${newName}`,
+                            );
+                            isUpdated = true;
+                        }
+
+                        if (explicitDisplayName) {
+                            if (
+                                containerFound.displayName !==
+                                explicitDisplayName
+                            ) {
+                                containerFound.displayName =
+                                    explicitDisplayName;
+                                isUpdated = true;
+                            }
+                        } else if (newName) {
+                            if (
+                                oldName !== newName ||
+                                oldDisplayName === oldName ||
+                                (oldDisplayName !== undefined &&
+                                    oldDisplayName !== newName)
+                            ) {
+                                if (containerFound.displayName !== newName) {
+                                    containerFound.displayName = newName;
+                                    isUpdated = true;
+                                }
+                            }
+                        }
+
+                        if (inspectLabels) {
+                            if (
+                                !areLabelsEqual(
+                                    containerFound.labels,
+                                    inspectLabels,
+                                )
+                            ) {
+                                containerFound.labels = inspectLabels;
+                                containerFound.triggerInclude =
+                                    inspectLabels[wudTriggerInclude] ||
+                                    undefined;
+                                containerFound.triggerExclude =
+                                    inspectLabels[wudTriggerExclude] ||
+                                    undefined;
+                                containerFound.includeTags =
+                                    inspectLabels[wudTagInclude] || undefined;
+                                containerFound.excludeTags =
+                                    inspectLabels[wudTagExclude] || undefined;
+                                containerFound.transformTags =
+                                    inspectLabels[wudTagTransform] || undefined;
+                                containerFound.linkTemplate =
+                                    inspectLabels[wudLinkTemplate] || undefined;
+                                if (inspectLabels[wudDisplayIcon]) {
+                                    containerFound.displayIcon =
+                                        inspectLabels[wudDisplayIcon];
+                                }
+                                const inspectStack =
+                                    inspectLabels[wudStack] ||
+                                    inspectLabels[dockerComposeProject] ||
+                                    inspectLabels[
+                                        'com.docker.compose.project'
+                                    ] ||
+                                    undefined;
+                                if (inspectStack) {
+                                    containerFound.stack = inspectStack;
+                                }
+                                const inspectDelay =
+                                    inspectLabels[wudWatchDelay] ||
+                                    inspectLabels[wudTagDelay] ||
+                                    undefined;
+                                if (inspectDelay) {
+                                    containerFound.delay = inspectDelay;
+                                }
+                                resolveContainerMetadata(containerFound);
+                                isUpdated = true;
+                            }
+                        }
+
+                        if (isUpdated) {
+                            storeContainer.updateContainer(containerFound);
+                        }
+                    } else if (action === 'rename') {
+                        // Container renamed but not yet tracked in store -> reconcile it now
+                        await this.runReconcileContainer(containerId);
+                    }
+                } catch (e: any) {
+                    this.log.debug(
+                        `Unable to get container details for container id=[${containerId}] (${e.message})`,
+                    );
+                }
+            });
         }
     }
 
@@ -573,29 +1641,39 @@ export class Docker extends Watcher {
         if (!this.log || typeof this.log.info !== 'function') {
             return [];
         }
-        this.log.info(`Cron started (${this.configuration.cron})`);
-
-        // Get container reports
-        const containerReports = await this.watch();
-
-        // Count container reports
-        const containerReportsCount = containerReports.length;
-
-        // Count container available updates
-        const containerUpdatesCount = containerReports.filter(
-            (containerReport) => containerReport.container.updateAvailable,
-        ).length;
-
-        // Count container errors
-        const containerErrorsCount = containerReports.filter(
-            (containerReport) => containerReport.container.error !== undefined,
-        ).length;
-
-        const stats = `${containerReportsCount} containers watched, ${containerErrorsCount} errors, ${containerUpdatesCount} available updates`;
-        if (this.log && typeof this.log.info === 'function') {
-            this.log.info(`Cron finished (${stats})`);
+        if (this.isWatching) {
+            this.log.info('Watcher is already watching => skip watchFromCron');
+            return [];
         }
-        return containerReports;
+        this.isWatching = true;
+        try {
+            this.log.info(`Cron started (${this.configuration.cron})`);
+
+            // Get container reports
+            const containerReports = await this.watch();
+
+            // Count container reports
+            const containerReportsCount = containerReports.length;
+
+            // Count container available updates
+            const containerUpdatesCount = containerReports.filter(
+                (containerReport) => containerReport.container.updateAvailable,
+            ).length;
+
+            // Count container errors
+            const containerErrorsCount = containerReports.filter(
+                (containerReport) =>
+                    containerReport.container.error !== undefined,
+            ).length;
+
+            const stats = `${containerReportsCount} containers watched, ${containerErrorsCount} errors, ${containerUpdatesCount} available updates`;
+            if (this.log && typeof this.log.info === 'function') {
+                this.log.info(`Cron finished (${stats})`);
+            }
+            return containerReports;
+        } finally {
+            this.isWatching = false;
+        }
     }
 
     /**
@@ -611,9 +1689,13 @@ export class Docker extends Watcher {
         try {
             containers = await this.getContainers();
         } catch (e: any) {
+            const errorMessage = formatErrorMessage(e);
             this.log.warn(
-                `Error when trying to get the list of the containers to watch (${e.message})`,
+                `Error when trying to get the list of the containers to watch (${errorMessage})`,
             );
+            if (this.log && typeof this.log.debug === 'function') {
+                this.log.debug(e);
+            }
         }
         try {
             const containerReports =
@@ -621,9 +1703,13 @@ export class Docker extends Watcher {
             event.emitContainerReports(containerReports);
             return containerReports;
         } catch (e: any) {
+            const errorMessage = formatErrorMessage(e);
             this.log.warn(
-                `Error when processing some containers (${e.message})`,
+                `Error when processing some containers (${errorMessage})`,
             );
+            if (this.log && typeof this.log.debug === 'function') {
+                this.log.debug(e);
+            }
             return [];
         } finally {
             // Dispatch event to notify stop watching
@@ -634,14 +1720,16 @@ export class Docker extends Watcher {
     /**
      * Watch a Container.
      */
-    async watchContainer(container: Container) {
+    protected async checkContainer(container: Container) {
         // Child logger for the container to process
         const logContainer = this.log.child({ container: fullName(container) });
         const containerWithResult = container;
 
         // Reset previous error if so
         delete containerWithResult.error;
-        logContainer.debug('Start watching');
+        if (logContainer && typeof logContainer.debug === 'function') {
+            logContainer.debug('Start watching');
+        }
 
         try {
             containerWithResult.result = await this.findNewVersion(
@@ -649,17 +1737,37 @@ export class Docker extends Watcher {
                 logContainer,
             );
         } catch (e: any) {
-            logContainer.warn(`Error when processing (${e.message})`);
-            logContainer.debug(e);
+            const errorMessage = formatErrorMessage(e);
+            logContainer.warn(`Error when processing (${errorMessage})`);
+            if (logContainer && typeof logContainer.debug === 'function') {
+                logContainer.debug(e);
+            }
             containerWithResult.error = {
-                message: e.message,
+                message: errorMessage,
             };
         }
 
-        const containerReport =
-            this.mapContainerToContainerReport(containerWithResult);
-        event.emitContainerReport(containerReport);
-        return containerReport;
+        try {
+            const containerReport =
+                this.mapContainerToContainerReport(containerWithResult);
+            event.emitContainerReport(containerReport);
+            return containerReport;
+        } catch (e: any) {
+            const errorMessage = formatErrorMessage(e);
+            logContainer.warn(
+                `Error when saving container report (${errorMessage})`,
+            );
+            if (logContainer && typeof logContainer.debug === 'function') {
+                logContainer.debug(e);
+            }
+            containerWithResult.error = {
+                message: errorMessage,
+            };
+            return {
+                container: containerWithResult,
+                changed: false,
+            };
+        }
     }
 
     /**
@@ -675,33 +1783,43 @@ export class Docker extends Watcher {
         );
 
         // Filter on containers to watch
-        const filteredContainers = containers.filter((container) =>
+        const filteredContainers = (containers || []).filter((container) =>
             isContainerToWatch(
                 container.Labels ? container.Labels[wudWatch] : undefined,
                 this.configuration.watchbydefault,
                 this.getContainerName(container),
+                container.Labels || {},
                 this.configuration.exclude,
+                this.configuration.include,
                 this.log,
             ),
         );
-        const containerPromises = filteredContainers.map((container) =>
-            this.addImageDetailsToContainer(
+        const containerPromises = filteredContainers.map((container) => {
+            const containerLabels =
+                container.Labels || (container as any).labels || {};
+            return this.addImageDetailsToContainer(
                 container,
-                container.Labels[wudTagInclude],
-                container.Labels[wudTagExclude],
-                container.Labels[wudTagTransform],
-                container.Labels[wudLinkTemplate],
-                container.Labels[wudDisplayName],
-                container.Labels[wudDisplayIcon],
-                container.Labels[wudTriggerInclude],
-                container.Labels[wudTriggerExclude],
+                containerLabels[wudTagInclude],
+                containerLabels[wudTagExclude],
+                containerLabels[wudTagTransform],
+                containerLabels[wudLinkTemplate],
+                containerLabels[wudDisplayName],
+                containerLabels[wudDisplayIcon],
+                containerLabels[wudTriggerInclude],
+                containerLabels[wudTriggerExclude],
             ).catch((e) => {
+                const containerName =
+                    this.getContainerName(container) || container.Id;
+                const errorDetail = formatErrorMessage(e);
                 this.log.warn(
-                    `Failed to fetch image detail for container ${container.Id}: ${e.message} - ${e.stack}`,
+                    `Failed to fetch image detail for container ${containerName} (${container.Id}): ${errorDetail}`,
                 );
+                if (this.log && typeof this.log.debug === 'function') {
+                    this.log.debug(e);
+                }
                 return e;
-            }),
-        );
+            });
+        });
         const containersWithImage = (
             await Promise.all(containerPromises)
         ).filter((result) => !(result instanceof Error));
@@ -720,9 +1838,13 @@ export class Docker extends Watcher {
                 });
                 pruneOldContainers(containersToReturn, containersFromTheStore);
             } catch (e: any) {
+                const errorDetail = formatErrorMessage(e);
                 this.log.warn(
-                    `Error when trying to prune the old containers (${e.message})`,
+                    `Error when trying to prune the old containers (${errorDetail})`,
                 );
+                if (this.log && typeof this.log.debug === 'function') {
+                    this.log.debug(e);
+                }
             }
         }
         this.updatePrometheusGauge(containersToReturn);
@@ -743,54 +1865,186 @@ export class Docker extends Watcher {
         }
     }
 
+    private resolveWatchDigest(
+        containerName: string,
+        labels: Record<string, string>,
+        isSemver: boolean,
+        registryProvider?: Registry,
+        imageName?: string,
+        upstreamTracked = false,
+    ): boolean {
+        // A locally built image tracking an upstream image can never match the
+        // upstream digest (its content differs by construction), so digest
+        // watching is meaningless and forced off.
+        if (upstreamTracked) {
+            return false;
+        }
+        const label = labels[wudWatchDigest];
+        if (label !== undefined && label !== '') {
+            return label.toLowerCase() === 'true';
+        }
+        const central =
+            this.configuration.containerdigests?.[containerName]?.watchdigest;
+        if (central !== undefined) {
+            return central;
+        }
+        if (isSemver) {
+            return false;
+        }
+        return (
+            (registryProvider
+                ? registryProvider.shouldWatchDigest(
+                      undefined,
+                      imageName,
+                      this.configuration.watchdigestdefault,
+                  )
+                : this.configuration.watchdigestdefault) ?? false
+        );
+    }
+
     /**
      * Find new version for a Container.
      */
 
     async findNewVersion(container: Container, logContainer: Logger) {
-        const registryProvider = getRegistry(container.image.registry.name);
-        const result: any = { tag: container.image.tag.value };
+        // Registry lookups target the upstream image when one is declared
+        // (locally built derivative); otherwise the container's own image.
+        const lookupContainer = getLookupContainer(container);
+        const lookupImage = lookupContainer.image;
+        const registryProvider = getRegistry(lookupImage.registry.name);
+        // "No update" means the lookup baseline tag (the upstream tag when one
+        // is tracked), so that it compares equal to the local baseline.
+        const result: any = { tag: lookupImage.tag.value };
         if (!registryProvider) {
             logContainer.error(
-                `Unsupported registry (${container.image.registry.name})`,
+                `Unsupported registry (${lookupImage.registry.name})`,
             );
             return result;
         } else {
-            const watchDigestLabel = container.labels?.[wudWatchDigest];
-            let watchDigest = false;
-            if (watchDigestLabel !== undefined && watchDigestLabel !== '') {
-                watchDigest = watchDigestLabel.toLowerCase() === 'true';
-            } else if (container.image.digest?.watch !== undefined) {
-                watchDigest = container.image.digest.watch;
-            } else if (!container.image.tag.semver) {
-                watchDigest = registryProvider.shouldWatchDigest(
-                    undefined,
-                    container.image.name,
-                    this.configuration.watchdigestdefault,
+            if (container.image.upstream) {
+                logContainer.debug(
+                    `Looking up upstream image ${lookupImage.name}:${lookupImage.tag.value} on registry ${lookupImage.registry.name} (declared by ${container.image.upstream.source === 'oci' ? 'OCI base image annotation' : 'label'})`,
                 );
+            }
+            const watchDigest = this.resolveWatchDigest(
+                container.name,
+                container.labels || {},
+                container.image.tag.semver,
+                registryProvider,
+                lookupImage.name,
+                Boolean(container.image.upstream),
+            );
+            if (container.image.digest) {
+                container.image.digest.watch = watchDigest;
+            } else {
+                container.image.digest = { watch: watchDigest };
             }
 
             if (!container.image.tag.semver && !watchDigest) {
                 this.log.warn(
-                    `Image ${container.image.name} is not a semver and digest watching is disabled so wud won't report any update. Please review the configuration to enable digest watching for this container or exclude this container from being watched`,
+                    `Image ${lookupImage.name} is not a semver and digest watching is disabled so wud won't report any update. Please review the configuration to enable digest watching for this container or exclude this container from being watched`,
                 );
             }
 
             // Get all available tags for semver update checks
-            const tags =
-                container.image.tag.semver || container.includeTags
-                    ? await registryProvider.getTags(container.image)
-                    : [];
+            let tags: string[] = [];
+            if (container.image.tag.semver || container.includeTags) {
+                try {
+                    tags = await registryProvider.getTags(lookupImage);
+                } catch (e: any) {
+                    const errorDetail = formatErrorMessage(e);
+                    logContainer.warn(
+                        `Failed to fetch tags for image ${lookupImage.name} from registry ${lookupImage.registry.name} (${errorDetail})`,
+                    );
+                    if (
+                        logContainer &&
+                        typeof logContainer.debug === 'function'
+                    ) {
+                        logContainer.debug(e);
+                    }
+                    if (!watchDigest) {
+                        throw new Error(
+                            `Failed to fetch tags from registry (${errorDetail})`,
+                            { cause: e },
+                        );
+                    }
+                }
+            }
 
             // Get candidate tags (based on tag name)
             const tagsCandidates = getTagCandidates(
-                container,
+                lookupContainer,
                 tags,
                 logContainer,
             );
 
+            let candidateTag: string | undefined;
+            let candidateRemoteDigest: any;
+            if (tagsCandidates.length > 0) {
+                try {
+                    const resolution = await resolveCandidateTag(
+                        registryProvider,
+                        lookupImage,
+                        tagsCandidates,
+                        logContainer,
+                    );
+                    candidateTag = resolution.tag;
+                    candidateRemoteDigest = resolution.remoteDigest;
+                } catch (e: any) {
+                    const errorDetail = formatErrorMessage(e);
+                    logContainer.warn(
+                        `Failed to resolve candidate tags for image ${lookupImage.name} (${errorDetail})`,
+                    );
+                    if (
+                        logContainer &&
+                        typeof logContainer.debug === 'function'
+                    ) {
+                        logContainer.debug(e);
+                    }
+                    if (!watchDigest) {
+                        throw new Error(
+                            `Failed to resolve candidate tags (${errorDetail})`,
+                            { cause: e },
+                        );
+                    }
+                }
+            }
+
+            // Keep the best candidate per semver kind (major / minor / patch)
+            if (candidateTag && container.image.tag.semver) {
+                const candidatesByKind = await resolveUpdateCandidatesByKind(
+                    registryProvider,
+                    lookupContainer,
+                    tagsCandidates,
+                    candidateTag,
+                    logContainer,
+                );
+                if (Object.keys(candidatesByKind).length > 0) {
+                    result.candidates = candidatesByKind;
+                }
+            }
+
+            if (candidateTag) {
+                result.tag = candidateTag;
+                if (candidateRemoteDigest?.digest) {
+                    result.digest = candidateRemoteDigest.digest;
+                    result.created = candidateRemoteDigest.created;
+                    if (candidateRemoteDigest.indexDigest) {
+                        result.indexDigest = candidateRemoteDigest.indexDigest;
+                    }
+                }
+                await resolveCandidateConfig({
+                    registryProvider,
+                    container: lookupContainer,
+                    candidateTag,
+                    candidateRemoteDigest,
+                    result,
+                    logContainer,
+                });
+            }
+
             // Must watch digest? => Find local/remote digests on registry
-            if (watchDigest && container.image.digest.repo) {
+            if (watchDigest && container.image.digest?.repo) {
                 // If we have a tag candidate BUT we also watch digest
                 // (case where local=`mongo:8` and remote=`mongo:8.0.0`),
                 // Then get the digest of the tag candidate
@@ -798,84 +2052,131 @@ export class Docker extends Watcher {
                 const imageToGetDigestFrom = JSON.parse(
                     JSON.stringify(container.image),
                 );
-                if (tagsCandidates.length > 0) {
-                    [imageToGetDigestFrom.tag.value] = tagsCandidates;
+                if (candidateTag) {
+                    imageToGetDigestFrom.tag.value = candidateTag;
                 }
 
-                const remoteDigest =
-                    await registryProvider.getImageManifestDigest(
-                        imageToGetDigestFrom,
-                    );
-
-                result.digest = remoteDigest.digest;
-                result.created = remoteDigest.created;
-
-                if (remoteDigest.version === 2) {
-                    // Regular v2 manifest => Get manifest digest
-
-                    const digestV2 =
-                        await registryProvider.getImageManifestDigest(
-                            imageToGetDigestFrom,
-                            container.image.digest.repo,
+                let remoteDigest = candidateRemoteDigest;
+                if (!remoteDigest) {
+                    try {
+                        remoteDigest =
+                            await registryProvider.getImageManifestDigest(
+                                imageToGetDigestFrom,
+                            );
+                    } catch (e: any) {
+                        if (isNonContainerArtifactError(e)) {
+                            logContainer.warn(
+                                `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
+                            );
+                            return result;
+                        }
+                        const errorDetail = formatErrorMessage(e);
+                        logContainer.warn(
+                            `Failed to fetch remote image manifest for ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} (${errorDetail})`,
                         );
-                    container.image.digest.value = digestV2.digest;
+                        if (
+                            logContainer &&
+                            typeof logContainer.debug === 'function'
+                        ) {
+                            logContainer.debug(e);
+                        }
+                        throw new Error(
+                            `Failed to fetch remote image manifest (${errorDetail})`,
+                            { cause: e },
+                        );
+                    }
+                }
+
+                if (remoteDigest?.digest) {
+                    result.digest = remoteDigest.digest;
+                    result.created = remoteDigest.created;
+                    if (remoteDigest.indexDigest) {
+                        result.indexDigest = remoteDigest.indexDigest;
+                    }
+                }
+
+                if (remoteDigest?.version !== 1) {
+                    // Symmetrical resolution for multi-arch images:
+                    // If local repo digest already matches the remote index digest OR remote leaf digest,
+                    // the local container is already running the exact same image content.
+                    if (
+                        remoteDigest?.indexDigest &&
+                        container.image.digest.repo === remoteDigest.indexDigest
+                    ) {
+                        container.image.digest.value = remoteDigest.digest;
+                    } else if (
+                        container.image.digest.repo === remoteDigest.digest
+                    ) {
+                        container.image.digest.value = remoteDigest.digest;
+                    } else {
+                        // Regular v2 manifest => Get manifest digest
+                        try {
+                            const digestV2 =
+                                await registryProvider.getImageManifestDigest(
+                                    imageToGetDigestFrom,
+                                    container.image.digest.repo,
+                                );
+                            container.image.digest.value =
+                                digestV2?.digest || container.image.digest.repo;
+                        } catch (e: any) {
+                            const errorDetail = formatErrorMessage(e);
+                            if (
+                                logContainer &&
+                                typeof logContainer.debug === 'function'
+                            ) {
+                                logContainer.debug(
+                                    `Unable to resolve manifest digest for local repo digest ${container.image.digest.repo} (${errorDetail}), falling back to repo digest`,
+                                );
+                            }
+                            container.image.digest.value =
+                                container.image.digest.repo;
+                        }
+                    }
                 } else {
                     // Legacy v1 image => take Image digest as reference for comparison.
                     // Config.Image is empty on most modern images (deprecated since
                     // Docker moved to content-addressable image storage), so fall back
                     // to the local image Id, which is the config digest Docker itself
                     // uses to identify this image.
-                    const image = await this.dockerApi
-                        .getImage(container.image.id)
-                        .inspect();
-                    container.image.digest.value =
-                        image.Config.Image || image.Id;
+                    try {
+                        const image = await this.dockerApi
+                            .getImage(container.image.id)
+                            .inspect();
+                        const rawId = image.Config?.Image || image.Id;
+                        container.image.digest.value =
+                            rawId && /^[a-f0-9]{64}$/i.test(rawId)
+                                ? `sha256:${rawId}`
+                                : rawId;
+                    } catch (e: any) {
+                        const errorDetail = formatErrorMessage(e);
+                        if (
+                            logContainer &&
+                            typeof logContainer.debug === 'function'
+                        ) {
+                            logContainer.debug(
+                                `Cannot inspect local image ${container.image.id} (${errorDetail}), falling back to image id`,
+                            );
+                        }
+                        const rawId = container.image.id;
+                        container.image.digest.value =
+                            rawId && /^[a-f0-9]{64}$/i.test(rawId)
+                                ? `sha256:${rawId}`
+                                : rawId;
+                    }
                 }
 
                 // An update was found? Resolve what is actually IN it.
                 // A digest-only update is unreadable on its own ("sha A -> sha B"),
                 // but the remote version label and build date both live in the
                 // image config blob.
-                if (
-                    remoteDigest.version === 2 &&
-                    result.digest !== undefined &&
-                    container.image.digest.value !== result.digest
-                ) {
-                    // A pending update stays pending until the user applies it,
-                    // so resolve each remote digest ONCE and reuse it afterwards.
-                    // Without this, every scan would re-request the config of an
-                    // update that is already known -- unwanted traffic against
-                    // registries that rate limit anonymous pulls (Docker Hub
-                    // allows 100 per 6h per IP, and manifest GETs count).
-                    const previousResult = storeContainer.getContainer(
-                        container.id,
-                    )?.result;
-                    if (previousResult?.digest === result.digest) {
-                        result.created = previousResult.created;
-                        result.version = previousResult.version;
-                    } else {
-                        try {
-                            const remoteConfig =
-                                await registryProvider.getImageConfig(
-                                    imageToGetDigestFrom,
-                                    result.digest,
-                                    remoteDigest.configDigest,
-                                );
-                            result.created =
-                                remoteConfig.created ?? result.created;
-                            result.version = remoteConfig.version;
-                        } catch (e: any) {
-                            logContainer.debug(
-                                `Cannot get remote image config (${e.message})`,
-                            );
-                        }
-                    }
-                }
-            }
-
-            // The first one in the array is the highest
-            if (tagsCandidates && tagsCandidates.length > 0) {
-                [result.tag] = tagsCandidates;
+                await resolveDigestConfig({
+                    registryProvider,
+                    container,
+                    imageToGetDigestFrom,
+                    remoteDigest,
+                    result,
+                    logContainer,
+                });
             }
         }
         return result;
@@ -893,17 +2194,24 @@ export class Docker extends Watcher {
      */
     async addImageDetailsToContainer(
         container: any,
-        includeTags: string,
-        excludeTags: string,
-        transformTags: string,
-        linkTemplate: string,
-        displayName: string,
-        displayIcon: string,
-        triggerInclude: string,
-        triggerExclude: string,
+        includeTags?: string,
+        excludeTags?: string,
+        transformTags?: string,
+        linkTemplate?: string,
+        displayName?: string,
+        displayIcon?: string,
+        triggerInclude?: string,
+        triggerExclude?: string,
+        options?: { forceRefresh?: boolean },
     ) {
-        const containerId = container.Id;
-        const containerLabels = container.Labels || container.labels || {};
+        const containerId = container.Id || container.id;
+        const containerLabels =
+            container.Config?.Labels ||
+            container.Labels ||
+            container.labels ||
+            {};
+        const effectiveTransformTags =
+            transformTags ?? containerLabels[wudTagTransform];
         const stack =
             containerLabels[wudStack] ||
             containerLabels[dockerComposeProject] ||
@@ -920,41 +2228,235 @@ export class Docker extends Watcher {
         const containerInStore = isOneshot()
             ? undefined
             : storeContainer.getContainer(containerId);
+        // A stored result describes the image that was looked up: it is stale
+        // once the lookup target (upstream declaration) changes.
+        let discardStoredResult = false;
         if (
+            !options?.forceRefresh &&
             containerInStore !== undefined &&
             containerInStore.error === undefined
         ) {
-            this.log.debug(`Container ${containerInStore.id} already in store`);
-            let isUpdated = false;
-            if (containerInStore.watcher !== this.name) {
-                containerInStore.watcher = this.name;
-                isUpdated = true;
-            }
-            if (stack && !containerInStore.stack) {
-                containerInStore.stack = stack;
-                isUpdated = true;
-            }
-            if (delay && containerInStore.delay !== delay) {
-                containerInStore.delay = delay;
-                isUpdated = true;
-            }
-            const currentContainerName = this.getContainerName(container);
-            if (
-                currentContainerName &&
-                containerInStore.name !== currentContainerName
+            const storeRegistryName = containerInStore.image?.registry?.name;
+            const storeUpstreamRegistryName =
+                containerInStore.image?.upstream?.registry?.name;
+            // The upstream image derives from labels: when the declared
+            // reference changed, the lookup target changed and the container
+            // must be fully re-evaluated (only when labels were provided).
+            const labelsProvided =
+                container.Config?.Labels !== undefined ||
+                container.Labels !== undefined ||
+                container.labels !== undefined;
+            // Only a usable (parsable) declaration counts: an invalid one is
+            // ignored at resolution time and must not invalidate the cache on
+            // every cycle. An upstream resolved from the OCI annotation of the
+            // image config is not visible in container labels, so the absence
+            // of a declaration only means "changed" when the stored one came
+            // from a label, or from an OCI annotation the container does not
+            // opt in to (stored by 9.10.0, which read it unconditionally).
+            const declaredUpstream = getValidUpstreamImageRef(containerLabels);
+            const storedUpstream = containerInStore.image?.upstream;
+            const upstreamChanged =
+                labelsProvided &&
+                (declaredUpstream
+                    ? declaredUpstream.ref !== storedUpstream?.ref
+                    : storedUpstream?.source === 'label' ||
+                      (storedUpstream?.source === 'oci' &&
+                          !isUpstreamOciOptIn(containerLabels)));
+            if (storeRegistryName && !hasRegistry(storeRegistryName)) {
+                if (this.log && typeof this.log.info === 'function') {
+                    this.log.info(
+                        `Container ${containerInStore.id} registry (${storeRegistryName}) is no longer registered, re-evaluating container`,
+                    );
+                }
+            } else if (
+                storeUpstreamRegistryName &&
+                !hasRegistry(storeUpstreamRegistryName)
             ) {
                 if (this.log && typeof this.log.info === 'function') {
                     this.log.info(
-                        `Container ${containerInStore.id} renamed from ${containerInStore.name} to ${currentContainerName}`,
+                        `Container ${containerInStore.id} upstream registry (${storeUpstreamRegistryName}) is no longer registered, re-evaluating container`,
                     );
                 }
-                containerInStore.name = currentContainerName;
-                isUpdated = true;
+            } else if (upstreamChanged) {
+                discardStoredResult = true;
+                if (this.log && typeof this.log.info === 'function') {
+                    this.log.info(
+                        `Container ${containerInStore.id} upstream image declaration changed, re-evaluating container`,
+                    );
+                }
+            } else {
+                this.log.debug(
+                    `Container ${containerInStore.id} already in store`,
+                );
+                let isUpdated = false;
+                if (containerInStore.watcher !== this.name) {
+                    containerInStore.watcher = this.name;
+                    isUpdated = true;
+                }
+                if (storeRegistryName) {
+                    const resolvedRegistry = getRegistry(storeRegistryName);
+                    if (
+                        resolvedRegistry?.getId &&
+                        typeof resolvedRegistry.getId === 'function' &&
+                        containerInStore.image.registry.name !==
+                            resolvedRegistry.getId()
+                    ) {
+                        containerInStore.image.registry.name =
+                            resolvedRegistry.getId();
+                        isUpdated = true;
+                    }
+                }
+                if (stack && !containerInStore.stack) {
+                    containerInStore.stack = stack;
+                    isUpdated = true;
+                }
+                if (delay && containerInStore.delay !== delay) {
+                    containerInStore.delay = delay;
+                    isUpdated = true;
+                }
+                const currentContainerName = this.getContainerName(container);
+                const oldName = containerInStore.name;
+                const oldDisplayName = containerInStore.displayName;
+                if (
+                    currentContainerName &&
+                    oldName !== currentContainerName &&
+                    !isDockerRecreateTempName(currentContainerName)
+                ) {
+                    if (this.log && typeof this.log.info === 'function') {
+                        this.log.info(
+                            `Container ${containerInStore.id} renamed from ${oldName} to ${currentContainerName}`,
+                        );
+                    }
+                    containerInStore.name = currentContainerName;
+                    isUpdated = true;
+                }
+
+                const explicitDisplayName =
+                    displayName ||
+                    containerLabels[wudDisplayName] ||
+                    (container.Config?.Labels === undefined &&
+                    container.Labels === undefined &&
+                    container.labels === undefined
+                        ? containerInStore.labels?.[wudDisplayName]
+                        : undefined);
+
+                if (explicitDisplayName) {
+                    if (containerInStore.displayName !== explicitDisplayName) {
+                        containerInStore.displayName = explicitDisplayName;
+                        isUpdated = true;
+                    }
+                } else if (
+                    currentContainerName &&
+                    !isDockerRecreateTempName(currentContainerName)
+                ) {
+                    if (
+                        oldName !== currentContainerName ||
+                        oldDisplayName === oldName ||
+                        (oldDisplayName !== undefined &&
+                            oldDisplayName !== currentContainerName)
+                    ) {
+                        if (
+                            containerInStore.displayName !==
+                            currentContainerName
+                        ) {
+                            containerInStore.displayName = currentContainerName;
+                            isUpdated = true;
+                        }
+                    }
+                }
+
+                if (
+                    container.Config?.Labels ||
+                    container.Labels ||
+                    container.labels
+                ) {
+                    if (
+                        !areLabelsEqual(
+                            containerInStore.labels,
+                            containerLabels,
+                        )
+                    ) {
+                        containerInStore.labels = containerLabels;
+                        resolveContainerMetadata(containerInStore);
+                        isUpdated = true;
+                    }
+                }
+
+                if (triggerInclude !== containerInStore.triggerInclude) {
+                    containerInStore.triggerInclude = triggerInclude;
+                    isUpdated = true;
+                }
+
+                if (triggerExclude !== containerInStore.triggerExclude) {
+                    containerInStore.triggerExclude = triggerExclude;
+                    isUpdated = true;
+                }
+
+                if (includeTags !== containerInStore.includeTags) {
+                    containerInStore.includeTags = includeTags;
+                    isUpdated = true;
+                }
+
+                if (excludeTags !== containerInStore.excludeTags) {
+                    containerInStore.excludeTags = excludeTags;
+                    isUpdated = true;
+                }
+
+                if (effectiveTransformTags !== containerInStore.transformTags) {
+                    containerInStore.transformTags = effectiveTransformTags;
+                    isUpdated = true;
+                }
+
+                if (linkTemplate !== containerInStore.linkTemplate) {
+                    containerInStore.linkTemplate = linkTemplate;
+                    isUpdated = true;
+                }
+
+                const effectiveDisplayIcon =
+                    displayIcon || containerLabels[wudDisplayIcon];
+                if (
+                    effectiveDisplayIcon &&
+                    effectiveDisplayIcon !== containerInStore.displayIcon
+                ) {
+                    containerInStore.displayIcon = effectiveDisplayIcon;
+                    isUpdated = true;
+                }
+
+                if (stack && containerInStore.stack !== stack) {
+                    containerInStore.stack = stack;
+                    isUpdated = true;
+                }
+
+                if (delay && containerInStore.delay !== delay) {
+                    containerInStore.delay = delay;
+                    isUpdated = true;
+                }
+
+                const registryProvider = findRegistryProvider(
+                    containerInStore.image?.registry?.url,
+                    getRegistries(),
+                );
+                const watchDigest = this.resolveWatchDigest(
+                    containerInStore.name,
+                    containerLabels,
+                    containerInStore.image?.tag?.semver,
+                    registryProvider,
+                    containerInStore.image?.name,
+                    Boolean(containerInStore.image?.upstream),
+                );
+                if (
+                    containerInStore.image?.digest &&
+                    containerInStore.image.digest.watch !== watchDigest
+                ) {
+                    containerInStore.image.digest.watch = watchDigest;
+                    isUpdated = true;
+                }
+
+                if (isUpdated) {
+                    storeContainer.updateContainer(containerInStore);
+                }
+                return containerInStore;
             }
-            if (isUpdated) {
-                storeContainer.updateContainer(containerInStore);
-            }
-            return containerInStore;
         }
 
         // Inspect the image the container runs, not whatever its tag points
@@ -973,26 +2475,99 @@ export class Docker extends Watcher {
                 `Container ${containerName} uses deprecated icon prefix '${displayIcon}'. Please migrate to 'selfhst:' (e.g. 'selfhst:${displayIcon.replace(/^hl[:-]/, '')}') or any standard Iconify format.`,
             );
         }
-        const status = container.State;
+        const status =
+            typeof container.State === 'object' && container.State !== null
+                ? container.State.Status || 'unknown'
+                : container.State;
         const architecture = image.Architecture;
         const os = image.Os;
         const variant = image.Variant;
         const created = image.Created;
-        const repoDigest = getRepoDigest(image);
         const imageId = image.Id;
+        const rawVersion =
+            image.Config?.Labels?.['org.opencontainers.image.version'] ||
+            image.ContainerConfig?.Labels?.['org.opencontainers.image.version'];
+        const version =
+            typeof rawVersion === 'string' && rawVersion.trim() !== ''
+                ? rawVersion.trim()
+                : undefined;
 
         // Parse image to get registry, organization...
-        let imageNameToParse = container.Image;
-        if (imageNameToParse.includes('sha256:')) {
-            if (!image.RepoTags || image.RepoTags.length === 0) {
-                this.log.warn(
-                    `Cannot get a reliable tag for this image [${imageNameToParse}]`,
-                );
-                return Promise.resolve();
+        let imageNameToParse = container.Config?.Image || container.Image;
+        let pinnedDigest: string | undefined;
+
+        const rawNameToParse = (imageNameToParse || '').replace(/^sha256:/, '');
+        const rawImageId = (image.Id || '').replace(/^sha256:/, '');
+        const isImageId =
+            typeof imageNameToParse === 'string' &&
+            (imageNameToParse.startsWith('sha256:') ||
+                /^[a-f0-9]{64}$/i.test(imageNameToParse) ||
+                (rawImageId !== '' &&
+                    rawNameToParse.length >= 12 &&
+                    /^[a-f0-9]+$/i.test(rawNameToParse) &&
+                    rawImageId.startsWith(rawNameToParse)));
+
+        if (isImageId) {
+            const validRepoTags = (image.RepoTags || []).filter(
+                (tag: string) =>
+                    tag && tag !== '<none>:<none>' && !tag.endsWith(':<none>'),
+            );
+            if (validRepoTags.length === 0) {
+                let configImage = container.Config?.Image;
+                if (
+                    !configImage &&
+                    this.dockerApi &&
+                    (container.Id || container.id)
+                ) {
+                    try {
+                        const containerInspect = await this.dockerApi
+                            .getContainer(container.Id || container.id)
+                            .inspect();
+                        configImage = containerInspect?.Config?.Image;
+                    } catch {
+                        // ignore inspect error
+                    }
+                }
+                const isConfigImageId =
+                    typeof configImage === 'string' &&
+                    (configImage.startsWith('sha256:') ||
+                        /^[a-f0-9]{64}$/i.test(configImage) ||
+                        (rawImageId !== '' &&
+                            configImage.replace(/^sha256:/, '').length >= 12 &&
+                            /^[a-f0-9]+$/i.test(
+                                configImage.replace(/^sha256:/, ''),
+                            ) &&
+                            rawImageId.startsWith(
+                                configImage.replace(/^sha256:/, ''),
+                            )));
+
+                if (configImage && !isConfigImageId) {
+                    this.log.info(
+                        `Image tags missing from daemon; recovering image name from container config [${configImage}]`,
+                    );
+                    imageNameToParse = configImage;
+                } else {
+                    this.log.warn(
+                        `Cannot get a reliable tag for this image [${imageNameToParse}]`,
+                    );
+                    return Promise.resolve();
+                }
+            } else {
+                // Get the first repo tag (better than nothing ;)
+                [imageNameToParse] = validRepoTags;
             }
-            // Get the first repo tag (better than nothing ;)
-            [imageNameToParse] = image.RepoTags;
         }
+
+        if (imageNameToParse.includes('@')) {
+            const [imageRef, digest] = imageNameToParse.split('@');
+            imageNameToParse = imageRef;
+            if (digest && digest.includes(':')) {
+                pinnedDigest = digest;
+            }
+        }
+
+        const repoDigest = pinnedDigest || getRepoDigest(image);
+
         let parsedImage = parse(imageNameToParse);
         const tagName =
             parsedImage && parsedImage.tag ? parsedImage.tag : 'latest';
@@ -1005,8 +2580,9 @@ export class Docker extends Watcher {
             };
         }
 
-        const registryProvider = Object.values(getRegistries()).find(
-            (registry) => registry.match(parsedImage.domain),
+        const registryProvider = findRegistryProvider(
+            parsedImage.domain,
+            getRegistries(),
         );
 
         if (!registryProvider) {
@@ -1014,24 +2590,53 @@ export class Docker extends Watcher {
                 `${container.Image} - ${parsedImage.domain} - No Registry Provider found`,
             );
         }
-        const parsedTag = parseSemver(transformTag(transformTags, tagName));
-        const isSemver = parsedTag !== null && parsedTag !== undefined;
-        const watchDigestLabel = container.Labels[wudWatchDigest];
-        let watchDigest = false;
-
-        if (watchDigestLabel !== undefined && watchDigestLabel !== '') {
-            watchDigest = watchDigestLabel.toLowerCase() === 'true';
-        } else if (!isSemver) {
-            if (registryProvider) {
-                watchDigest = registryProvider.shouldWatchDigest(
-                    undefined,
-                    parsedImage.path,
-                    this.configuration.watchdigestdefault,
+        // Upstream (base) image override for locally built images
+        const upstreamRef = getUpstreamImageRef(
+            containerLabels,
+            image.Config?.Labels ?? image.ContainerConfig?.Labels,
+        );
+        let upstream: Container['image']['upstream'];
+        if (upstreamRef) {
+            const parsedUpstream = parseUpstreamImageRef(upstreamRef.ref);
+            if (!parsedUpstream) {
+                this.log.warn(
+                    `${containerName} - Invalid upstream image reference [${upstreamRef.ref}] => ignored`,
                 );
             } else {
-                watchDigest = this.configuration.watchdigestdefault;
+                upstream = {
+                    ref: upstreamRef.ref,
+                    source: upstreamRef.source,
+                    name: parsedUpstream.path,
+                    registry: {
+                        name: 'unknown', // Will be overwritten by normalizeContainer
+                        url: parsedUpstream.domain,
+                    },
+                    tag: parsedUpstream.tag || tagName,
+                };
+                this.log.info(
+                    `${containerName} - Tracking upstream image ${upstreamRef.ref} instead of ${imageNameToParse}`,
+                );
             }
         }
+
+        // Semver detection is made on the lookup baseline tag (the upstream
+        // tag when declared, the container's own tag otherwise).
+        const parsedTag = parseSemver(
+            transformTag(
+                effectiveTransformTags,
+                upstream?.tag ?? tagName,
+                containerName,
+            ),
+        );
+        const isSemver = parsedTag !== null && parsedTag !== undefined;
+        const watchDigest = this.resolveWatchDigest(
+            containerName,
+            containerLabels,
+            isSemver,
+            registryProvider,
+            parsedImage.path,
+            Boolean(upstream),
+        );
 
         return this.normalizeContainer({
             id: containerId,
@@ -1042,8 +2647,11 @@ export class Docker extends Watcher {
             delay,
             includeTags,
             excludeTags,
-            transformTags,
+            transformTags: effectiveTransformTags,
             linkTemplate,
+            changelogUrl: containerLabels[wudLinkChangelog],
+            upstreamUrl: containerLabels[wudLinkUpstream],
+            documentationUrl: containerLabels[wudLinkDoc],
             displayName,
             displayIcon,
             triggerInclude,
@@ -1067,12 +2675,16 @@ export class Docker extends Watcher {
                 os,
                 variant,
                 created,
+                version,
+                upstream,
             },
-            labels: container.Labels,
+            labels: containerLabels,
             snoozedVersion: containerInStore?.snoozedVersion,
             snoozedUntil: containerInStore?.snoozedUntil,
-            result: containerInStore?.result ?? {
-                tag: tagName,
+            result: (options?.forceRefresh || discardStoredResult
+                ? undefined
+                : containerInStore?.result) ?? {
+                tag: upstream?.tag ?? tagName,
             },
             updateAvailable: false,
             updateKind: { kind: 'unknown' },
@@ -1116,17 +2728,29 @@ export class Docker extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            const isUpdateAvailable = Boolean(
+                containerWithResult.updateAvailable,
+            );
+            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
+                containerInDb,
+                containerWithResult,
+            );
+            const resultChanged = Boolean(
+                containerInDb.resultChanged &&
+                containerInDb.resultChanged(containerReport.container),
+            );
             containerReport.changed =
-                containerInDb.resultChanged(containerReport.container) &&
-                containerWithResult.updateAvailable;
+                (resultChanged || transitionedOutOfCooldown) &&
+                isUpdateAvailable;
         }
         return containerReport;
     }
 
     private normalizeContainer(container: Container) {
         const containerWithNormalizedImage = container;
-        const registryProvider = Object.values(getRegistries()).find(
-            (provider) => provider.match(container.image.registry.url),
+        const registryProvider = findRegistryProvider(
+            container.image.registry.url,
+            getRegistries(),
         );
         if (!registryProvider) {
             this.log.warn(
@@ -1139,7 +2763,44 @@ export class Docker extends Watcher {
             containerWithNormalizedImage.image.registry.name =
                 registryProvider.getId();
         }
+        this.normalizeUpstreamImage(containerWithNormalizedImage);
+        resolveContainerMetadata(containerWithNormalizedImage);
         return validateContainer(containerWithNormalizedImage);
+    }
+
+    /**
+     * Resolve the registry of the declared upstream image and normalize its
+     * name the same way the registry would for a real image (e.g. `library/`
+     * prefix on Docker Hub).
+     */
+    private normalizeUpstreamImage(container: Container) {
+        const upstream = container.image?.upstream;
+        if (!upstream) {
+            return;
+        }
+        const upstreamProvider = findRegistryProvider(
+            upstream.registry.url,
+            getRegistries(),
+        );
+        if (!upstreamProvider) {
+            this.log.warn(
+                `${fullName(container)} - No Registry Provider found for upstream image ${upstream.ref}`,
+            );
+            upstream.registry.name = 'unknown';
+            return;
+        }
+        const normalized = upstreamProvider.normalizeImage({
+            ...container.image,
+            name: upstream.name,
+            registry: { ...upstream.registry },
+            tag: { value: upstream.tag, semver: container.image.tag.semver },
+            upstream: undefined,
+        });
+        upstream.name = normalized.name;
+        upstream.registry = {
+            name: upstreamProvider.getId(),
+            url: normalized.registry.url,
+        };
     }
 }
 

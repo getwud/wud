@@ -257,6 +257,38 @@ describe('ContainerUpdateDialog.vue', () => {
     expect(wrapper.emitted('update:modelValue')![0]).toEqual([false]);
   });
 
+  it('passes overrideCooldown=true when confirming update for a container in cool-down', async () => {
+    (containerService.runTrigger as jest.Mock).mockResolvedValueOnce({ success: true });
+
+    const wrapper = mount(ContainerUpdateDialog, {
+      props: {
+        modelValue: true,
+        container: {
+          ...mockContainer,
+          isCoolingDown: true,
+        },
+      },
+      global: {
+        provide: {
+          eventBus: mockEventBus,
+        },
+      },
+    });
+
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.text()).toContain('Updating now will override the cooldown period');
+    await (wrapper.vm as any).confirmUpdate();
+
+    expect(containerService.runTrigger).toHaveBeenCalledWith({
+      containerId: 'c-123456',
+      triggerType: 'docker',
+      triggerName: 'local',
+      overrideCooldown: true,
+    });
+  });
+
   it('handles runTrigger error and emits error notification', async () => {
     (containerService.runTrigger as jest.Mock).mockRejectedValueOnce(new Error('Docker daemon error'));
 
@@ -321,5 +353,179 @@ describe('ContainerUpdateDialog.vue', () => {
 
     expect((wrapper.vm as any).currentVersion).toBe('sha256:11112222...');
     expect((wrapper.vm as any).displayNewVersion).toBe('sha256:99998888...');
+  });
+
+  it('displays inline OCI versions and tooltips for floating-tag digest updates and rebuilds (#1607)', () => {
+    const tooltipStub = {
+      'v-tooltip': {
+        template: '<div class="v-tooltip"><slot name="activator" :props="{}" /><slot /></div>',
+      },
+    };
+    const fullDigest = 'sha256:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e';
+    const releaseContainer = {
+      ...mockContainer,
+      image: {
+        ...mockContainer.image,
+        tag: { value: 'stable' },
+        version: '2026.11.2',
+      },
+      updateKind: {
+        kind: 'digest',
+        localValue: 'sha256:11112222333344445555666677778888',
+        remoteValue: fullDigest,
+        semverDiff: 'patch',
+      },
+      result: {
+        version: '2026.11.3',
+        digest: fullDigest,
+      },
+    };
+
+    const wrapper = mount(ContainerUpdateDialog, {
+      props: { modelValue: true, container: releaseContainer },
+      global: { stubs: tooltipStub },
+    });
+
+    expect((wrapper.vm as any).currentVersion).toBe('stable (2026.11.2)');
+    expect((wrapper.vm as any).displayNewVersion).toBe('2026.11.3');
+    expect((wrapper.vm as any).newVersionTooltip).toContain(fullDigest);
+    expect(wrapper.text()).toContain('stable (2026.11.2)');
+    expect(wrapper.text()).toContain('2026.11.3');
+    expect(wrapper.text()).toContain(fullDigest);
+    wrapper.unmount();
+
+    const rebuildContainer = {
+      ...releaseContainer,
+      result: {
+        version: '2026.11.2',
+        digest: fullDigest,
+      },
+      updateKind: {
+        ...releaseContainer.updateKind,
+        semverDiff: 'rebuild',
+      },
+    };
+    const rebuildWrapper = mount(ContainerUpdateDialog, {
+      props: { modelValue: true, container: rebuildContainer },
+      global: { stubs: tooltipStub },
+    });
+
+    expect((rebuildWrapper.vm as any).displayNewVersion).toBe('2026.11.2 (rebuild)');
+    expect((rebuildWrapper.vm as any).newVersionTooltip).toContain('Same version rebuilt');
+    rebuildWrapper.unmount();
+  });
+
+  it('never interpolates formatted inline OCI versions into upstreamTarget (#1607)', () => {
+    const upstreamWithOci = {
+      ...mockContainer,
+      image: {
+        ...mockContainer.image,
+        name: 'library/caddy-porkbun',
+        tag: { value: 'stable' },
+        version: '2026.11.2',
+        upstream: {
+          ref: 'caddy',
+          source: 'label',
+          name: 'library/caddy',
+          registry: { name: 'hub' },
+          tag: 'stable',
+        },
+      },
+      updateKind: {
+        kind: 'digest',
+        localValue: 'sha256:111122223333444455556666',
+        remoteValue: 'sha256:999988887777666655554444',
+        semverDiff: 'rebuild',
+      },
+      result: {
+        tag: 'stable',
+        version: '2026.11.2',
+        digest: 'sha256:999988887777666655554444',
+      },
+    };
+
+    const wrapper = mount(ContainerUpdateDialog, {
+      props: { modelValue: true, container: upstreamWithOci },
+    });
+
+    expect((wrapper.vm as any).displayNewVersion).toBe('2026.11.2 (rebuild)');
+    expect((wrapper.vm as any).upstreamTarget).toBe('library/caddy:stable');
+    expect((wrapper.vm as any).upstreamTarget).not.toContain('rebuild');
+    expect((wrapper.vm as any).upstreamTarget).not.toContain('(');
+    wrapper.unmount();
+  });
+  describe('containers tracking an upstream image (#664)', () => {
+    const upstreamContainer = {
+      ...mockContainer,
+      image: {
+        ...mockContainer.image,
+        name: 'library/caddy-porkbun',
+        upstream: {
+          ref: 'caddy',
+          source: 'label',
+          name: 'library/caddy',
+          registry: { name: 'hub' },
+          tag: '1.24.0',
+        },
+      },
+    };
+
+    it('does not offer pull-based triggers and explains the rebuild', async () => {
+      (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce([
+        { id: 'docker.local', type: 'docker', name: 'local' },
+        { id: 'dockercompose.main', type: 'dockercompose', name: 'main' },
+        { id: 'nomad.job', type: 'nomad', name: 'job' },
+        { id: 'command.rebuild', type: 'command', name: 'rebuild' },
+        { id: 'telegram.alerts', type: 'telegram', name: 'alerts' },
+      ]);
+
+      const wrapper = mount(ContainerUpdateDialog, {
+        props: { modelValue: true, container: upstreamContainer },
+      });
+      await wrapper.vm.$nextTick();
+      await wrapper.vm.$nextTick();
+
+      const triggerTypes = (wrapper.vm as any).triggers.map((t: any) => t.type);
+      expect(triggerTypes).toEqual(['command']);
+      expect((wrapper.vm as any).selectedTriggerKey).toBe('command.rebuild');
+      expect(wrapper.text()).toContain('Rebuild container');
+      expect(wrapper.text()).not.toContain('Update container');
+      expect(wrapper.text()).toContain('tracks the upstream image');
+      expect(wrapper.text()).toContain('caddy');
+      expect(wrapper.text()).toContain('library/caddy:1.25.0');
+      const rebuildBtn = wrapper.findAll('.v-btn').find((btn) => btn.text().includes('Rebuild'));
+      expect(rebuildBtn).toBeDefined();
+      expect(rebuildBtn?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('shows a rebuild hint when only pull-based triggers exist', async () => {
+      (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce([
+        { id: 'docker.local', type: 'docker', name: 'local' },
+      ]);
+
+      const wrapper = mount(ContainerUpdateDialog, {
+        props: { modelValue: true, container: upstreamContainer },
+      });
+      await wrapper.vm.$nextTick();
+      await wrapper.vm.$nextTick();
+
+      expect((wrapper.vm as any).triggers).toHaveLength(0);
+      expect(wrapper.text()).toContain('No command trigger is configured for this container');
+      expect(wrapper.text()).not.toContain('No update trigger (docker, dockercompose, command, nomad)');
+      const rebuildBtn = wrapper.findAll('.v-btn').find((btn) => btn.text().includes('Rebuild'));
+      expect(rebuildBtn?.attributes('disabled')).toBeDefined();
+    });
+
+    it('keeps pull-based triggers for regular containers', async () => {
+      const wrapper = mount(ContainerUpdateDialog, {
+        props: { modelValue: true, container: mockContainer },
+      });
+      await wrapper.vm.$nextTick();
+      await wrapper.vm.$nextTick();
+
+      expect((wrapper.vm as any).isUpstreamTracked).toBe(false);
+      expect(wrapper.text()).not.toContain('tracks the upstream image');
+      expect((wrapper.vm as any).triggers.map((t: any) => t.type)).toEqual(['docker', 'dockercompose']);
+    });
   });
 });

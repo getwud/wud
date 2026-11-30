@@ -12,6 +12,7 @@ import {
     transform as transformTag,
     extractTagComponents,
     isPrerelease,
+    interpolateTagFilter,
 } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -23,6 +24,9 @@ import {
     KEY_TAG_TRANSFORM,
     KEY_WATCH_DIGEST,
     KEY_LINK_TEMPLATE,
+    KEY_LINK_CHANGELOG,
+    KEY_LINK_UPSTREAM,
+    KEY_LINK_DOC,
     KEY_DISPLAY_NAME,
     KEY_DISPLAY_ICON,
     KEY_TRIGGER_INCLUDE,
@@ -35,13 +39,26 @@ import {
 import * as storeContainer from '../../../store/container';
 import {
     validate as validateContainer,
+    resolveContainerMetadata,
     fullName,
     Container,
+    hasTransitionedOutOfCooldown,
 } from '../../../model/container';
 import * as registry from '../../../registry';
+import {
+    findRegistryProvider,
+    resolveRegistry,
+    isRegistryRegistered,
+} from '../../../registries/registryProvider';
+import {
+    resolveCandidateTag,
+    resolveUpdateCandidatesByKind,
+    isNonContainerArtifactError,
+} from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
+import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import { ComponentConfiguration } from '../../../registry/Component';
 
 export interface SwarmWatcherConfiguration extends ComponentConfiguration {
@@ -88,6 +105,64 @@ export function extractDigestFromImage(imageSpec?: string): string | undefined {
         return imageSpec.substring(atIndex + 1);
     }
     return undefined;
+}
+
+/**
+ * Determine if the image of a Swarm service differs from the image of
+ * its store entry (e.g. after the service has been updated).
+ * The container id is stable across service updates, so a stale store entry
+ * must be detected by comparing:
+ *   - the image id (fullImageSpec, which includes pinned digest if present)
+ *   - the tag (a new tag can share the digest of the old one, e.g. 16 -> 16.4)
+ *   - the pinned digest (if present in the image spec)
+ */
+export function isServiceImageChanged(
+    containerInStore: Container,
+    fullImageSpec: string,
+    tagName?: string,
+): boolean {
+    const currentTag =
+        tagName ?? (parse(fullImageSpec.split('@')[0])?.tag || 'latest');
+    const pinnedDigest = extractDigestFromImage(fullImageSpec);
+    return (
+        containerInStore.image?.id !== fullImageSpec ||
+        containerInStore.image?.tag?.value !== currentTag ||
+        (pinnedDigest !== undefined &&
+            containerInStore.image?.digest?.repo !== pinnedDigest &&
+            containerInStore.image?.digest?.value !== pinnedDigest)
+    );
+}
+
+/**
+ * Normalize node architecture string to standard container registry architectures.
+ */
+export function normalizeArchitecture(arch?: string): string {
+    if (!arch) {
+        return 'amd64';
+    }
+    const lower = arch.toLowerCase().trim();
+    if (lower === 'x86_64' || lower === 'amd64') {
+        return 'amd64';
+    }
+    if (lower === 'aarch64' || lower === 'arm64') {
+        return 'arm64';
+    }
+    if (lower.startsWith('arm')) {
+        return 'arm';
+    }
+    return lower;
+}
+
+function getRegistries() {
+    return registry.getState().registry;
+}
+
+function getRegistry(registryName: string) {
+    return resolveRegistry(registryName, getRegistries());
+}
+
+function hasRegistry(registryName?: string) {
+    return isRegistryRegistered(registryName, getRegistries());
 }
 
 export class Swarm extends Watcher {
@@ -194,7 +269,7 @@ export class Swarm extends Watcher {
             if (nodes && nodes.length > 0) {
                 const arch = nodes[0]?.Description?.Platform?.Architecture;
                 if (arch) {
-                    return arch === 'x86_64' ? 'amd64' : arch;
+                    return normalizeArchitecture(arch);
                 }
             }
         } catch (e: any) {
@@ -204,9 +279,7 @@ export class Swarm extends Watcher {
         try {
             const info = await this.docker.info();
             if (info?.Architecture) {
-                return info.Architecture === 'x86_64'
-                    ? 'amd64'
-                    : info.Architecture;
+                return normalizeArchitecture(info.Architecture);
             }
         } catch (e: any) {
             this.log.debug(`Unable to fetch Docker info: ${e.message}`);
@@ -216,7 +289,7 @@ export class Swarm extends Watcher {
     }
 
     async getContainers(): Promise<Container[]> {
-        let services: any[] = [];
+        let services: any[];
         try {
             services = await this.docker.listServices();
         } catch (e: any) {
@@ -229,7 +302,9 @@ export class Swarm extends Watcher {
                 );
                 return [];
             }
-            throw new Error(`Failed to list Swarm services: ${e.message}`);
+            throw new Error(`Failed to list Swarm services: ${e.message}`, {
+                cause: e,
+            });
         }
 
         const architecture = await this.getClusterArchitecture();
@@ -311,22 +386,6 @@ export class Swarm extends Watcher {
                 stack || undefined,
             );
 
-            // One-shot mode: never read from the store (not initialized)
-            const containerInStore = isOneshot()
-                ? undefined
-                : storeContainer.getContainer(containerId);
-            if (
-                containerInStore !== undefined &&
-                containerInStore.error === undefined
-            ) {
-                if (containerInStore.watcher !== this.name) {
-                    containerInStore.watcher = this.name;
-                    storeContainer.updateContainer(containerInStore);
-                }
-                currentContainers.push(containerInStore);
-                continue;
-            }
-
             const includeTags = getLabelValue(mergedLabels, KEY_TAG_INCLUDE);
             const excludeTags = getLabelValue(mergedLabels, KEY_TAG_EXCLUDE);
             const transformTags = getLabelValue(
@@ -334,6 +393,12 @@ export class Swarm extends Watcher {
                 KEY_TAG_TRANSFORM,
             );
             const linkTemplate = getLabelValue(mergedLabels, KEY_LINK_TEMPLATE);
+            const changelogUrl = getLabelValue(
+                mergedLabels,
+                KEY_LINK_CHANGELOG,
+            );
+            const upstreamUrl = getLabelValue(mergedLabels, KEY_LINK_UPSTREAM);
+            const documentationUrl = getLabelValue(mergedLabels, KEY_LINK_DOC);
             const displayName = getLabelValue(mergedLabels, KEY_DISPLAY_NAME);
             const displayIcon =
                 getLabelValue(mergedLabels, KEY_DISPLAY_ICON) || 'mdi:docker';
@@ -349,7 +414,9 @@ export class Swarm extends Watcher {
                 getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
                 getLabelValue(mergedLabels, KEY_TAG_DELAY);
 
-            const parsedTag = parseSemver(transformTag(transformTags, tagName));
+            const parsedTag = parseSemver(
+                transformTag(transformTags, tagName, serviceName),
+            );
             const isSemver = parsedTag !== null && parsedTag !== undefined;
 
             const watchDigestLabel = getLabelValue(
@@ -359,11 +426,177 @@ export class Swarm extends Watcher {
             let watchDigest = false;
             if (watchDigestLabel !== undefined && watchDigestLabel !== '') {
                 watchDigest = watchDigestLabel.toLowerCase() === 'true';
-            } else if (
-                !isSemver &&
-                this.configuration.watchdigestdefault !== undefined
+            } else if (!isSemver) {
+                const domain = parsedImage.domain || 'registry-1.docker.io';
+                const registryProvider = findRegistryProvider(
+                    domain,
+                    getRegistries(),
+                );
+                if (registryProvider) {
+                    watchDigest = registryProvider.shouldWatchDigest(
+                        undefined,
+                        parsedImage.path,
+                        this.configuration.watchdigestdefault,
+                    );
+                } else if (
+                    this.configuration.watchdigestdefault !== undefined
+                ) {
+                    watchDigest = this.configuration.watchdigestdefault;
+                }
+            }
+
+            // One-shot mode: never read from the store (not initialized)
+            const containerInStore = isOneshot()
+                ? undefined
+                : storeContainer.getContainer(containerId);
+            const imageChanged =
+                containerInStore !== undefined &&
+                isServiceImageChanged(containerInStore, fullImageSpec, tagName);
+            if (
+                imageChanged &&
+                this.log &&
+                typeof this.log.info === 'function'
             ) {
-                watchDigest = this.configuration.watchdigestdefault;
+                this.log.info(
+                    `Container ${containerId} image changed, re-evaluating container`,
+                );
+            }
+            if (
+                containerInStore !== undefined &&
+                containerInStore.error === undefined &&
+                !imageChanged
+            ) {
+                const storeRegistryName =
+                    containerInStore.image?.registry?.name;
+                if (storeRegistryName && !hasRegistry(storeRegistryName)) {
+                    if (this.log && typeof this.log.info === 'function') {
+                        this.log.info(
+                            `Container ${containerId} registry (${storeRegistryName}) is no longer registered, re-evaluating container`,
+                        );
+                    }
+                } else {
+                    let isUpdated = false;
+                    if (containerInStore.watcher !== this.name) {
+                        containerInStore.watcher = this.name;
+                        isUpdated = true;
+                    }
+                    if (storeRegistryName) {
+                        const resolvedRegistry = getRegistry(storeRegistryName);
+                        if (
+                            resolvedRegistry?.getId &&
+                            typeof resolvedRegistry.getId === 'function' &&
+                            containerInStore.image?.registry?.name !==
+                                resolvedRegistry.getId()
+                        ) {
+                            containerInStore.image.registry.name =
+                                resolvedRegistry.getId();
+                            isUpdated = true;
+                        }
+                    }
+                    if (
+                        JSON.stringify(containerInStore.labels || {}) !==
+                        JSON.stringify(mergedLabels || {})
+                    ) {
+                        containerInStore.labels = mergedLabels;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.includeTags !== includeTags) {
+                        containerInStore.includeTags = includeTags;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.excludeTags !== excludeTags) {
+                        containerInStore.excludeTags = excludeTags;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.transformTags !== transformTags) {
+                        containerInStore.transformTags = transformTags;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.linkTemplate !== linkTemplate) {
+                        containerInStore.linkTemplate = linkTemplate;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.changelogUrl !== changelogUrl) {
+                        containerInStore.changelogUrl = changelogUrl;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.upstreamUrl !== upstreamUrl) {
+                        containerInStore.upstreamUrl = upstreamUrl;
+                        isUpdated = true;
+                    }
+                    if (
+                        containerInStore.documentationUrl !== documentationUrl
+                    ) {
+                        containerInStore.documentationUrl = documentationUrl;
+                        isUpdated = true;
+                    }
+                    const resolvedDisplayName = displayName || serviceName;
+                    if (containerInStore.displayName !== resolvedDisplayName) {
+                        containerInStore.displayName = resolvedDisplayName;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.displayIcon !== displayIcon) {
+                        containerInStore.displayIcon = displayIcon;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.triggerInclude !== triggerInclude) {
+                        containerInStore.triggerInclude = triggerInclude;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.triggerExclude !== triggerExclude) {
+                        containerInStore.triggerExclude = triggerExclude;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delay !== delay) {
+                        containerInStore.delay = delay;
+                        isUpdated = true;
+                    }
+                    const resolvedStack = stack || undefined;
+                    if (containerInStore.stack !== resolvedStack) {
+                        containerInStore.stack = resolvedStack;
+                        isUpdated = true;
+                    }
+                    if (
+                        containerInStore.image?.tag &&
+                        containerInStore.image.tag.semver !== isSemver
+                    ) {
+                        containerInStore.image.tag.semver = isSemver;
+                        isUpdated = true;
+                    }
+                    const ociVersion =
+                        typeof mergedLabels?.[
+                            'org.opencontainers.image.version'
+                        ] === 'string' &&
+                        mergedLabels[
+                            'org.opencontainers.image.version'
+                        ].trim() !== ''
+                            ? mergedLabels[
+                                  'org.opencontainers.image.version'
+                              ].trim()
+                            : undefined;
+                    if (
+                        containerInStore.image &&
+                        containerInStore.image.version !== ociVersion
+                    ) {
+                        containerInStore.image.version = ociVersion;
+                        isUpdated = true;
+                    }
+                    if (
+                        containerInStore.image?.digest &&
+                        containerInStore.image.digest.watch !== watchDigest
+                    ) {
+                        containerInStore.image.digest.watch = watchDigest;
+                        isUpdated = true;
+                    }
+
+                    resolveContainerMetadata(containerInStore);
+
+                    if (isUpdated) {
+                        storeContainer.updateContainer(containerInStore);
+                    }
+                    currentContainers.push(containerInStore);
+                    continue;
+                }
             }
 
             const rawContainer: any = {
@@ -374,6 +607,9 @@ export class Swarm extends Watcher {
                 excludeTags,
                 transformTags,
                 linkTemplate,
+                changelogUrl,
+                upstreamUrl,
+                documentationUrl,
                 displayName: displayName || serviceName,
                 displayIcon,
                 triggerInclude,
@@ -397,6 +633,17 @@ export class Swarm extends Watcher {
                     },
                     architecture,
                     os: 'linux',
+                    version:
+                        typeof mergedLabels?.[
+                            'org.opencontainers.image.version'
+                        ] === 'string' &&
+                        mergedLabels[
+                            'org.opencontainers.image.version'
+                        ].trim() !== ''
+                            ? mergedLabels[
+                                  'org.opencontainers.image.version'
+                              ].trim()
+                            : undefined,
                 },
                 labels: mergedLabels,
                 stack: stack || undefined,
@@ -445,15 +692,15 @@ export class Swarm extends Watcher {
         container: Container,
         logContainer: any = this.log.child({ container: fullName(container) }),
     ): Promise<any> {
-        const registryProvider =
-            registry.getState().registry[container.image.registry.name];
-        const result: any = { tag: container.image.tag.value };
-
-        if (!registryProvider) {
+        let registryProvider;
+        try {
+            registryProvider = getRegistry(container.image.registry.name);
+        } catch {
             throw new Error(
                 `Unsupported registry (${container.image.registry.name})`,
             );
         }
+        const result: any = { tag: container.image.tag.value };
 
         const watchDigestLabel = getLabelValue(
             container.labels,
@@ -462,14 +709,17 @@ export class Swarm extends Watcher {
         let watchDigest = false;
         if (watchDigestLabel !== undefined && watchDigestLabel !== '') {
             watchDigest = watchDigestLabel.toLowerCase() === 'true';
-        } else if (container.image.digest?.watch !== undefined) {
-            watchDigest = container.image.digest.watch;
         } else if (!container.image.tag.semver) {
             watchDigest = registryProvider.shouldWatchDigest(
                 undefined,
                 container.image.name,
                 this.configuration.watchdigestdefault,
             );
+        }
+        if (container.image.digest) {
+            container.image.digest.watch = watchDigest;
+        } else {
+            container.image.digest = { watch: watchDigest };
         }
 
         if (!container.image.tag.semver && !watchDigest) {
@@ -490,39 +740,119 @@ export class Swarm extends Watcher {
             logContainer,
         );
 
-        if (tagsCandidates.length > 0) {
-            result.tag = tagsCandidates[0];
+        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
+            await resolveCandidateTag(
+                registryProvider,
+                container.image,
+                tagsCandidates,
+                logContainer,
+            );
+
+        // Keep the best candidate per semver kind (major / minor / patch)
+        if (candidateTag && container.image.tag.semver) {
+            const candidatesByKind = await resolveUpdateCandidatesByKind(
+                registryProvider,
+                container,
+                tagsCandidates,
+                candidateTag,
+                logContainer,
+            );
+            if (Object.keys(candidatesByKind).length > 0) {
+                result.candidates = candidatesByKind;
+            }
+        }
+
+        if (candidateTag) {
+            result.tag = candidateTag;
+            if (candidateRemoteDigest?.digest) {
+                result.digest = candidateRemoteDigest.digest;
+                result.created = candidateRemoteDigest.created;
+                if (candidateRemoteDigest.indexDigest) {
+                    result.indexDigest = candidateRemoteDigest.indexDigest;
+                }
+            }
+            await resolveCandidateConfig({
+                registryProvider,
+                container,
+                candidateTag,
+                candidateRemoteDigest,
+                result,
+                logContainer,
+            });
         }
 
         if (watchDigest && container.image.digest.repo) {
             const imageToGetDigestFrom = JSON.parse(
                 JSON.stringify(container.image),
             );
-            if (tagsCandidates.length > 0) {
-                [imageToGetDigestFrom.tag.value] = tagsCandidates;
+            if (candidateTag) {
+                imageToGetDigestFrom.tag.value = candidateTag;
             }
-            const remoteDigest =
-                await registryProvider.getImageManifestDigest(
-                    imageToGetDigestFrom,
-                );
+            let remoteDigest = candidateRemoteDigest;
+            if (!remoteDigest) {
+                try {
+                    remoteDigest =
+                        await registryProvider.getImageManifestDigest(
+                            imageToGetDigestFrom,
+                        );
+                } catch (e: any) {
+                    if (isNonContainerArtifactError(e)) {
+                        logContainer.warn(
+                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
+                        );
+                        return result;
+                    }
+                    throw e;
+                }
+            }
             result.digest = remoteDigest.digest;
             result.created = remoteDigest.created;
+            if (remoteDigest.indexDigest) {
+                result.indexDigest = remoteDigest.indexDigest;
+            }
 
             if (remoteDigest.version === 2) {
-                const digestV2 = await registryProvider.getImageManifestDigest(
-                    imageToGetDigestFrom,
-                    container.image.digest.repo,
-                );
-                container.image.digest.value = digestV2.digest;
+                if (
+                    remoteDigest.indexDigest &&
+                    container.image.digest.repo === remoteDigest.indexDigest
+                ) {
+                    container.image.digest.value = remoteDigest.digest;
+                } else if (
+                    container.image.digest.repo === remoteDigest.digest
+                ) {
+                    container.image.digest.value = remoteDigest.digest;
+                } else {
+                    try {
+                        const digestV2 =
+                            await registryProvider.getImageManifestDigest(
+                                imageToGetDigestFrom,
+                                container.image.digest.repo,
+                            );
+                        container.image.digest.value =
+                            digestV2?.digest || container.image.digest.repo;
+                    } catch {
+                        container.image.digest.value =
+                            container.image.digest.repo;
+                    }
+                }
             } else {
                 container.image.digest.value = container.image.digest.repo;
             }
+
+            await resolveDigestConfig({
+                registryProvider,
+                container,
+                imageToGetDigestFrom,
+                remoteDigest,
+                result,
+                logContainer,
+            });
         }
 
         return result;
     }
 
-    async watchContainer(container: Container) {
+    protected async checkContainer(container: Container) {
         const logContainer = this.log.child({
             container: fullName(container),
         }) as Logger;
@@ -578,9 +908,20 @@ export class Swarm extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            const isUpdateAvailable = Boolean(
+                containerWithResult.updateAvailable,
+            );
+            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
+                containerInDb,
+                containerWithResult,
+            );
+            const resultChanged = Boolean(
+                containerInDb.resultChanged &&
+                containerInDb.resultChanged(containerReport.container),
+            );
             containerReport.changed =
-                containerInDb.resultChanged(containerReport.container) &&
-                containerWithResult.updateAvailable;
+                (resultChanged || transitionedOutOfCooldown) &&
+                isUpdateAvailable;
         }
         return containerReport;
     }
@@ -636,14 +977,22 @@ export class Swarm extends Watcher {
         let filteredTags = tags;
 
         if (container.includeTags) {
-            const includeTagsRegex = new RegExp(container.includeTags);
+            const includePattern = interpolateTagFilter(
+                container.includeTags,
+                container,
+            );
+            const includeTagsRegex = new RegExp(includePattern);
             filteredTags = filteredTags.filter((tag) =>
                 includeTagsRegex.test(tag),
             );
         }
 
         if (container.excludeTags) {
-            const excludeTagsRegex = new RegExp(container.excludeTags);
+            const excludePattern = interpolateTagFilter(
+                container.excludeTags,
+                container,
+            );
+            const excludeTagsRegex = new RegExp(excludePattern);
             filteredTags = filteredTags.filter(
                 (tag) => !excludeTagsRegex.test(tag),
             );
@@ -712,12 +1061,13 @@ export class Swarm extends Watcher {
 
             filteredTags = filteredTags.filter(
                 (tag) =>
-                    parseSemver(transformTag(container.transformTags, tag)) !==
-                    null,
+                    parseSemver(
+                        transformTag(container.transformTags, tag, container),
+                    ) !== null,
             );
 
-            // Keep only tags with the same number of numeric segments
-            if (currentComponents.version) {
+            // Keep only tags with the same number of numeric segments (when no custom includeTags regex is specified)
+            if (!container.includeTags && currentComponents.version) {
                 const referenceGroups =
                     currentComponents.version.split('.').length;
 
@@ -733,10 +1083,12 @@ export class Swarm extends Watcher {
                 const tagTransformed = transformTag(
                     container.transformTags,
                     tag,
+                    container,
                 );
                 const currentTransformed = transformTag(
                     container.transformTags,
                     container.image.tag.value,
+                    container,
                 );
                 return (
                     tagTransformed !== currentTransformed &&
@@ -746,8 +1098,8 @@ export class Swarm extends Watcher {
 
             filteredTags.sort((t1, t2) => {
                 const greater = isGreaterSemver(
-                    transformTag(container.transformTags, t2),
-                    transformTag(container.transformTags, t1),
+                    transformTag(container.transformTags, t2, container),
+                    transformTag(container.transformTags, t1, container),
                 );
                 return greater ? 1 : -1;
             });
@@ -760,9 +1112,10 @@ export class Swarm extends Watcher {
 
     private normalizeContainer(container: Container): Container {
         const containerWithNormalizedImage = container;
-        const registryProvider = Object.values(
-            registry.getState().registry,
-        ).find((provider) => provider.match(container.image.registry.url));
+        const registryProvider = findRegistryProvider(
+            container.image.registry.url,
+            getRegistries(),
+        );
         if (!registryProvider) {
             this.log.warn(
                 `${fullName(container)} - No Registry Provider found`,

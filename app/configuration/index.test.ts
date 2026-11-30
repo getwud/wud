@@ -1,5 +1,8 @@
 // @ts-nocheck
 import * as configuration from './index';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
 test('getVersion should return wud version', async () => {
     configuration.wudEnvVars.WUD_VERSION = 'x.y.z';
@@ -8,7 +11,7 @@ test('getVersion should return wud version', async () => {
 
 test('getVersion should fallback to package.json version when WUD_VERSION is not defined', async () => {
     delete configuration.wudEnvVars.WUD_VERSION;
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+
     const pkg = require('../package.json');
     expect(configuration.getVersion()).toStrictEqual(pkg.version);
 });
@@ -151,6 +154,16 @@ test('replaceSecrets must read secret in file', async () => {
     });
 });
 
+test('replaceSecrets must strip trailing newline from secret file', async () => {
+    const vars = {
+        WUD_SERVER_X__FILE: `${__dirname}/secret_with_newline.txt`,
+    };
+    configuration.replaceSecrets(vars);
+    expect(vars).toStrictEqual({
+        WUD_SERVER_X: 'super_secret',
+    });
+});
+
 test('getPrometheusConfiguration should result in enabled by default', () => {
     delete configuration.wudEnvVars.WUD_PROMETHEUS_ENABLED;
     delete configuration.wudEnvVars.WUD_PROMETHEUS_AUTH;
@@ -181,15 +194,37 @@ test('getPrometheusConfiguration should have auth disabled when overridden', () 
     delete configuration.wudEnvVars.WUD_PROMETHEUS_AUTH;
 });
 
-test('getAuthenticationConfigurations should return auth providers and exclude admin key', () => {
+test('getAuthenticationConfigurations should return auth providers and exclude reserved keys', () => {
     configuration.wudEnvVars.WUD_AUTH_ADMIN_USER = 'admin';
     configuration.wudEnvVars.WUD_AUTH_ADMIN_PASSWORD = 'password';
+    configuration.wudEnvVars.WUD_AUTH_SESSION_SECRET = 'a'.repeat(32);
     configuration.wudEnvVars.WUD_AUTH_OIDC_DISCOVERY =
         'https://oidc.example.com';
     const authConfigs = configuration.getAuthenticationConfigurations();
     expect(authConfigs).toHaveProperty('oidc');
     expect(authConfigs).not.toHaveProperty('admin');
+    expect(authConfigs).not.toHaveProperty('session');
     delete configuration.wudEnvVars.WUD_AUTH_ADMIN_USER;
     delete configuration.wudEnvVars.WUD_AUTH_ADMIN_PASSWORD;
+    delete configuration.wudEnvVars.WUD_AUTH_SESSION_SECRET;
     delete configuration.wudEnvVars.WUD_AUTH_OIDC_DISCOVERY;
+});
+
+test('watcher digest JSON is preserved through __FILE and environment parsing', () => {
+    const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'wud-container-digests-'),
+    );
+    const file = path.join(directory, 'digests.json');
+    const value =
+        '{"Service-A":{"watchdigest":true},"db":{"watchdigest":false}}';
+    try {
+        fs.writeFileSync(file, `${value}\n`);
+        const variables = { WUD_WATCHER_LOCAL_CONTAINERDIGESTS__FILE: file };
+        configuration.replaceSecrets(variables);
+        expect(configuration.get('wud.watcher', variables)).toEqual({
+            local: { containerdigests: value },
+        });
+    } finally {
+        fs.rmSync(directory, { recursive: true });
+    }
 });

@@ -29,6 +29,7 @@ jest.mock('./trigger', () => ({
     init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
 }));
 jest.mock('./registry', () => ({
+    initEvents: jest.fn(() => ({})),
     init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
 }));
 jest.mock('./authentication', () => ({
@@ -39,6 +40,7 @@ jest.mock('./auth', () => ({
 }));
 jest.mock('./log', () => ({
     init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
+    close: jest.fn(),
 }));
 jest.mock('./store', () => ({
     init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
@@ -51,6 +53,10 @@ jest.mock('./user', () => ({
 }));
 jest.mock('./profile', () => ({
     init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
+}));
+jest.mock('./event', () => ({
+    init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
+    close: jest.fn(),
 }));
 
 import * as api from './api';
@@ -84,6 +90,7 @@ describe('API Router', () => {
         const serverRouter = await import('./server');
         const userRouter = await import('./user');
         const profileRouter = await import('./profile');
+        const eventRouter = await import('./event');
 
         expect(appRouter.init).toHaveBeenCalled();
         expect(containerRouter.init).toHaveBeenCalled();
@@ -96,11 +103,24 @@ describe('API Router', () => {
         expect(serverRouter.init).toHaveBeenCalled();
         expect(userRouter.init).toHaveBeenCalled();
         expect(profileRouter.init).toHaveBeenCalled();
+        expect(eventRouter.init).toHaveBeenCalled();
     });
 
     test('should use requireAuthentication middleware', async () => {
         router = api.init();
         expect(router.use).toHaveBeenCalledWith(auth.requireAuthentication);
+    });
+
+    test('should mount /events router after requireAuthentication', async () => {
+        router = api.init();
+        const calls = router.use.mock.calls;
+        const authIndex = calls.findIndex(
+            (call) => call[0] === auth.requireAuthentication,
+        );
+        const eventIndex = calls.findIndex((call) => call[0] === '/events');
+
+        expect(authIndex).toBeGreaterThanOrEqual(0);
+        expect(eventIndex).toBeGreaterThan(authIndex);
     });
 
     test('should serve OpenAPI spec and Swagger UI', async () => {
@@ -111,5 +131,15 @@ describe('API Router', () => {
             '/openapi.yaml',
             expect.any(Function),
         );
+    });
+
+    test('should close event and log streaming routers on close()', async () => {
+        const eventRouter = await import('./event');
+        const logRouter = await import('./log');
+
+        api.close();
+
+        expect(eventRouter.close).toHaveBeenCalledTimes(1);
+        expect(logRouter.close).toHaveBeenCalledTimes(1);
     });
 });

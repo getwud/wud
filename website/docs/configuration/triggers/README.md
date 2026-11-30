@@ -28,7 +28,7 @@ You can configure multiple triggers of the same type (for example, multiple SMTP
 WUD supports 30+ triggers organized into three functional categories:
 
 - **⚡ [Auto-Update & Orchestration](./docker/README.md)**: Automatically pull new images and recreate containers or trigger orchestrator restarts ([Docker](./docker/README.md), [Docker Compose](./docker-compose/README.md), [Nomad](./nomad/README.md)).
-- **🔔 [Notifications & Chat](./discord/README.md)**: Send rich alert messages with update details ([Apprise](./apprise/README.md), [Bark](./bark/README.md), [Discord](./discord/README.md), [Gotify](./gotify/README.md), [IFTTT](./ifttt/README.md), [Matrix](./matrix/README.md), [Mattermost](./mattermost/README.md), [Ntfy](./ntfy/README.md), [Opsgenie](./opsgenie/README.md), [PagerDuty](./pagerduty/README.md), [Prowl](./prowl/README.md), [Pushover](./pushover/README.md), [Rocket.Chat](./rocketchat/README.md), [Signal](./signal/README.md), [Slack](./slack/README.md), [SMTP Email](./smtp/README.md), [Telegram](./telegram/README.md), [WhatsApp](./whatsapp/README.md), [Zulip](./zulip/README.md)).
+- **🔔 [Notifications & Chat](./discord/README.md)**: Send rich alert messages with update details ([Apprise](./apprise/README.md), [Bark](./bark/README.md), [Discord](./discord/README.md), [Gotify](./gotify/README.md), [IFTTT](./ifttt/README.md), [Matrix](./matrix/README.md), [Mattermost](./mattermost/README.md), [Ntfy](./ntfy/README.md), [Opsgenie](./opsgenie/README.md), [PagerDuty](./pagerduty/README.md), [Prowl](./prowl/README.md), [Pushover](./pushover/README.md), [Rocket.Chat](./rocketchat/README.md), [Signal](./signal/README.md), [Slack](./slack/README.md), [SMTP Email](./smtp/README.md), [Telegram](./telegram/README.md), [WhatsApp](./whatsapp/README.md), [XMPP](./xmpp/README.md), [Zulip](./zulip/README.md)).
 - **🛠 [Webhooks & Automation Pipelines](./http/README.md)**: Integrate with custom automation flows, Home Assistant, and message brokers ([AMQP (RabbitMQ)](./amqp/README.md), [Command](./command/README.md), [GitHub Actions](./githubactions/README.md), [GitLab CI](./gitlabci/README.md), [Home Assistant](./homeassistant/README.md), [HTTP Webhooks](./http/README.md), [Kafka](./kafka/README.md), [MQTT](./mqtt/README.md), [NATS](./nats/README.md), [Uptime Kuma](./uptimekuma/README.md)).
 
 ---
@@ -51,8 +51,35 @@ In addition to provider-specific settings, all triggers support the following co
     required={false}
     type="string"
     defaultValue="${containers.length} updates available"
-    supported="String template with `${count}` placeholder">
+    supported="String template with `${count}`, `${hostname}`, `${watcher}` placeholders">
     Template used to render the notification title in batch mode
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS"
+    required={false}
+    type="string"
+    defaultValue="available"
+    supported="Comma-separated string of `available`, `pre`, `success`, `failure`, `rollback`">
+    Subscribed container update lifecycle events. Can be overridden per container via `wud.trigger.events` or `wud.trigger.<name>.events`.
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_FAILUREBODY"
+    required={false}
+    type="string"
+    defaultValue="Container ${container.name} update failed: ${error}"
+    supported="JS string template with `container` object and `error` string">
+    Template used to render the notification body when an update fails
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_FAILURETITLE"
+    required={false}
+    type="string"
+    defaultValue="Update FAILED for ${container.name}"
+    supported="JS string template with `container` object">
+    Template used to render the notification title when an update fails
   </ConfigOption>
 
   <ConfigOption
@@ -60,7 +87,7 @@ In addition to provider-specific settings, all triggers support the following co
     required={false}
     type="boolean"
     defaultValue="true">
-    Associate trigger with all containers by default (`false` makes it opt-in via `wud.trigger.include`)
+    Associate trigger with all containers by default (`false` makes it opt-in via container labels or `wud.trigger.include`)
   </ConfigOption>
 
   <ConfigOption name="WUD_TRIGGER_{trigger_type}_{trigger_name}_MODE"
@@ -88,6 +115,24 @@ In addition to provider-specific settings, all triggers support the following co
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_ROLLBACKBODY"
+    required={false}
+    type="string"
+    defaultValue="Container ${name} was rolled back from ${newImageRef} to ${oldImageRef} (reason: ${reason})."
+    supported="JS string template with `name`, `scope`, `status`, `reason`, `oldImageRef`, `newImageRef`, `archiveName`, `error_step`, `error_message`, `services` and `container`">
+    Template used to render the body of a rollback notification (both success and failure are produced by the same template)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_ROLLBACKTITLE"
+    required={false}
+    type="string"
+    defaultValue="Rollback of ${name}"
+    supported="JS string template with `name`, `scope`, `status`, `reason`, `oldImageRef`, `newImageRef`, `archiveName`, `error_step`, `error_message`, `services` and `container`">
+    Template used to render the title of a rollback notification
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_TRIGGER_{trigger_type}_{trigger_name}_SIMPLEBODY"
     required={false}
     type="string"
@@ -103,6 +148,24 @@ In addition to provider-specific settings, all triggers support the following co
     defaultValue="New ${container.updateKind.kind} found for container ${container.name}"
     supported="JS string template with `container` object">
     Template used to render the notification title in simple mode
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_SUCCESSBODY"
+    required={false}
+    type="string"
+    defaultValue="Container ${container.name} has been successfully updated."
+    supported="JS string template with `container` object">
+    Template used to render the notification body when an update is successful
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_SUCCESSTITLE"
+    required={false}
+    type="string"
+    defaultValue="Update SUCCESS for ${container.name}"
+    supported="JS string template with `container` object">
+    Template used to render the notification title when an update is successful
   </ConfigOption>
 
   <ConfigOption name="WUD_TRIGGER_{trigger_type}_{trigger_name}_THRESHOLD"
@@ -123,11 +186,15 @@ In addition to provider-specific settings, all triggers support the following co
 - **`minor-only`**: Executes the trigger only for `minor` semver updates.
 - **`patch`**: Executes the trigger only for `patch` semver updates.
 
+:::tip[SemVer Evaluation for Digest Updates]
+When both the local image and remote image expose OCI version metadata (`org.opencontainers.image.version`), digest updates are also evaluated against SemVer thresholds. Equal versions detected by digest are classified as `rebuild` updates (matching `all`, `major`, `minor`, and `patch` thresholds, while excluded by `*-only` thresholds).
+:::
+
 ---
 
 ## 📝 Template Placeholders & Variables
 
-Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `BATCHBODY`) are evaluated as JavaScript template literals against the container update data.
+Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `BATCHBODY`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
 
 ### Simple Mode Variables
 
@@ -142,6 +209,11 @@ In simple mode (`MODE=simple`), all container properties are accessible via the 
 | `container.updateKind.localValue` | Current local tag or short digest | `1.25.0` |
 | `container.updateKind.remoteValue` | Target remote tag or short digest | `1.26.0` |
 | `container.updateKind.semverDiff` | Semver difference level | `major`, `minor`, `patch` |
+| `container.isOfficial` | Boolean indicating if the image is an official Docker Hub image (`true` or `false`) | `true` |
+| `container.documentationUrl` | Documentation URL (from label or Docker Hub official default) | `https://hub.docker.com/_/postgres` |
+| `container.changelogUrl` | Changelog or release notes URL (from label) | `https://github.com/postgres/postgres/releases` |
+| `container.upstreamUrl` | Upstream source code repository URL (from label) | `https://github.com/postgres/postgres` |
+| `container.link` | Preserved link fallback (pointing to `documentationUrl` or `upstreamUrl`) | `https://...` |
 | `container.result.link` | Changelog or registry link (if available) | `https://...` |
 
 :::tip[Multi-Host Notifications]
@@ -156,6 +228,64 @@ In batch mode (`MODE=batch`), multiple container updates are grouped into a sing
 | :--- | :--- | :--- |
 | `containers` | Array of updated `container` objects | `[ { name: 'web', ... }, ... ]` |
 | `containers.length` | Total number of containers with available updates | `3` |
+| `count` | Shorthand alias for `containers.length` | `3` |
+| `hostname` | Host name from `WUD_LOG_HOSTNAME` or system hostname | `server1` |
+| `watcher` | Common watcher name across containers (or first watcher) | `local`, `host1` |
+
+---
+
+## 🎯 Container Trigger Filtering & Precedence
+
+You can control which triggers execute for a given container by attaching labels (or annotations/metadata) directly to your workload.
+
+### Precedence Order
+
+When evaluating whether a trigger applies to a container, WUD checks rules in the following 3-level order:
+
+| Level | Rule | Example Label | Effect |
+| :--- | :--- | :--- | :--- |
+| **1. Specific Trigger** (Highest) | `wud.trigger.<type>.<name>.enabled` | `wud.trigger.docker.autoupdate.enabled=true` | Explicitly enables or disables this specific trigger instance, ignoring all lower-level settings. |
+| **2. Trigger Type** | `wud.trigger.<type>.enabled` | `wud.trigger.docker.enabled=false` | Enables or disables all triggers of that type (e.g. all `docker` updaters or all `telegram` notifications). |
+| **3. Global Filters & Defaults** | `wud.trigger.include` / `wud.trigger.exclude` / `INCLUDEBYDEFAULT` | `wud.trigger.include=docker.autoupdate` | Evaluates legacy include/exclude lists. If no labels apply, falls back to the trigger's `INCLUDEBYDEFAULT` configuration. |
+
+:::info[Supported Prefixes]
+Labels can be formatted using `wud.trigger.<...>` (Docker / Docker Compose), `getwud.app/trigger.<...>` (Kubernetes, Swarm, Nomad), or `trigger.<...>`.
+:::
+
+### Concrete Use Case: Targeted Auto-Update Opt-In
+
+A common workflow is to keep auto-updates disabled globally, while selectively enabling auto-updates for specific containers:
+
+1. **Configure your auto-update trigger with `INCLUDEBYDEFAULT=false`**:
+
+   ```bash
+   # Update trigger is registered, but does NOT run on containers by default
+   WUD_TRIGGER_DOCKER_AUTOUPDATE_AUTO=true
+   WUD_TRIGGER_DOCKER_AUTOUPDATE_INCLUDEBYDEFAULT=false
+
+   # Notification triggers remain enabled by default
+   WUD_TRIGGER_TELEGRAM_NOTIFY_AUTO=true
+   WUD_TRIGGER_TELEGRAM_NOTIFY_INCLUDEBYDEFAULT=true
+   ```
+
+2. **Opt-in specific containers using the granular label**:
+
+   ```yaml
+   services:
+     web:
+       image: nginx:latest
+       labels:
+         # Only this container is auto-updated; telegram notifications still fire for all containers
+         - "wud.trigger.docker.autoupdate.enabled=true"
+
+     database:
+       image: postgres:16
+       # No label: will receive telegram notification, but will NOT be auto-updated
+   ```
+
+:::tip[Granular Labels vs wud.trigger.include]
+The legacy `wud.trigger.include` label acts as an exclusive allowlist: setting `wud.trigger.include=docker.autoupdate` would disable all other triggers (including Telegram notifications) for that container. Granular labels (`wud.trigger.<type>.<name>.enabled=true|false`) allow targeted opt-in or opt-out without interfering with other triggers.
+:::
 
 ---
 

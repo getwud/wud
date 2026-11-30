@@ -71,6 +71,210 @@ describe('ContainersView', () => {
     expect(Array.isArray(wrapper.vm.updateKinds)).toBe(true);
   });
 
+  it('computes update kinds correctly including digest and semverDiff', async () => {
+    wrapper.vm.containers = [
+      {
+        id: '1',
+        updateAvailable: true,
+        updateKind: { kind: 'tag', semverDiff: 'minor' },
+      },
+      {
+        id: '2',
+        updateAvailable: true,
+        updateKind: { kind: 'tag', semverDiff: 'major' },
+      },
+      {
+        id: '3',
+        updateAvailable: true,
+        updateKind: { kind: 'digest' },
+      },
+      {
+        id: '4',
+        updateAvailable: false,
+        updateKind: { kind: 'tag', semverDiff: 'patch' },
+      },
+    ];
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.vm.updateKinds).toEqual(['digest', 'major', 'minor']);
+  });
+
+  it('filters containers by update kind when updateKindSelected is digest', async () => {
+    wrapper.vm.containers = [
+      {
+        id: '1',
+        displayName: 'Digest Container',
+        updateAvailable: true,
+        updateKind: { kind: 'digest' },
+      },
+      {
+        id: '2',
+        displayName: 'Tag Container',
+        updateAvailable: true,
+        updateKind: { kind: 'tag', semverDiff: 'minor' },
+      },
+      {
+        id: '3',
+        displayName: 'Up to date Container',
+        updateAvailable: false,
+      },
+    ];
+    wrapper.vm.updateKindSelected = ['digest'];
+    await wrapper.vm.$nextTick();
+
+    const filtered = wrapper.vm.containersFiltered;
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].id).toBe('1');
+  });
+
+  it('filters containers by update kind when updateKindSelected is a semverDiff', async () => {
+    wrapper.vm.containers = [
+      {
+        id: '1',
+        displayName: 'Digest Container',
+        updateAvailable: true,
+        updateKind: { kind: 'digest' },
+      },
+      {
+        id: '2',
+        displayName: 'Minor Tag Container',
+        updateAvailable: true,
+        updateKind: { kind: 'tag', semverDiff: 'minor' },
+      },
+    ];
+    wrapper.vm.updateKindSelected = ['minor'];
+    await wrapper.vm.$nextTick();
+
+    const filtered = wrapper.vm.containersFiltered;
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].id).toBe('2');
+  });
+
+  it('filters containers by update kind when updateKindSelected is rebuild for digest update', async () => {
+    wrapper.vm.containers = [
+      {
+        id: '1',
+        displayName: 'Rebuild Digest Container',
+        updateAvailable: true,
+        updateKind: { kind: 'digest', semverDiff: 'rebuild' },
+      },
+      {
+        id: '2',
+        displayName: 'Minor Tag Container',
+        updateAvailable: true,
+        updateKind: { kind: 'tag', semverDiff: 'minor' },
+      },
+    ];
+    wrapper.vm.updateKindSelected = ['rebuild'];
+    await wrapper.vm.$nextTick();
+
+    const filtered = wrapper.vm.containersFiltered;
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].id).toBe('1');
+    expect(wrapper.vm.getNewVersionClass(filtered[0])).toBe('info');
+  });
+
+  it('filters containers by several update kinds at once', async () => {
+    wrapper.vm.containers = [
+      { id: '1', updateAvailable: true, updateKind: { kind: 'tag', semverDiff: 'major' } },
+      { id: '2', updateAvailable: true, updateKind: { kind: 'tag', semverDiff: 'minor' } },
+      { id: '3', updateAvailable: true, updateKind: { kind: 'tag', semverDiff: 'patch' } },
+      { id: '4', updateAvailable: true, updateKind: { kind: 'digest' } },
+    ];
+    wrapper.vm.updateKindSelected = ['minor', 'patch'];
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.vm.containersFiltered.map((c) => c.id).sort()).toEqual(['2', '3']);
+  });
+
+  it('filters containers by digest and semver update kinds combined', async () => {
+    wrapper.vm.containers = [
+      { id: '1', updateAvailable: true, updateKind: { kind: 'tag', semverDiff: 'major' } },
+      { id: '2', updateAvailable: true, updateKind: { kind: 'tag', semverDiff: 'minor' } },
+      { id: '3', updateAvailable: true, updateKind: { kind: 'digest' } },
+    ];
+    wrapper.vm.updateKindSelected = ['digest', 'major'];
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.vm.containersFiltered.map((c) => c.id).sort()).toEqual(['1', '3']);
+  });
+
+  it('writes selected update kinds to the query as a comma-separated list', () => {
+    const push = jest.fn();
+    const testWrapper = mount(ContainersView, {
+      global: {
+        stubs: { 'container-filter': true, 'container-item': true },
+        mocks: { $router: { push } },
+      },
+    });
+    testWrapper.vm.onUpdateKindChanged(['minor', 'patch']);
+
+    expect(push).toHaveBeenCalledWith({
+      query: expect.objectContaining({ 'update-kind': 'minor,patch' }),
+    });
+    testWrapper.vm.onUpdateKindChanged([]);
+    expect(push.mock.calls[1][0].query).not.toHaveProperty('update-kind');
+    testWrapper.unmount();
+  });
+
+  it.each([
+    ['minor,patch', ['minor', 'patch']],
+    ['major', ['major']],
+  ])('reads update-kind=%s from the route query', async (queryValue, expected) => {
+    const next = jest.fn();
+    await ContainersView.beforeRouteEnter.call(
+      ContainersView,
+      { query: { 'update-kind': queryValue } },
+      {},
+      next,
+    );
+    const vm: any = { updateKindSelected: [] };
+    next.mock.calls[0][0](vm);
+
+    expect(vm.updateKindSelected).toEqual(expected);
+  });
+
+  it('lists other update candidates by kind, excluding the main update', () => {
+    expect(
+      wrapper.vm.getOtherUpdateCandidates({
+        result: {
+          tag: '2024.12.1',
+          candidates: { minor: '2024.12.1', patch: '2024.07.3', major: '2025.01.0' },
+        },
+      }),
+    ).toEqual([
+      { kind: 'major', tag: '2025.01.0' },
+      { kind: 'patch', tag: '2024.07.3' },
+    ]);
+    expect(wrapper.vm.getOtherUpdateCandidates({ result: { tag: '1.0.0' } })).toEqual([]);
+  });
+
+  it('includes candidate kinds in update kind options and filters by them', async () => {
+    wrapper.vm.containers = [
+      {
+        id: '1',
+        updateAvailable: true,
+        updateKind: { kind: 'tag', semverDiff: 'minor' },
+        result: { tag: '2024.12.1', candidates: { minor: '2024.12.1', patch: '2024.07.3' } },
+      },
+      { id: '2', updateAvailable: true, updateKind: { kind: 'tag', semverDiff: 'major' } },
+    ];
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.updateKinds).toEqual(['major', 'minor', 'patch']);
+
+    wrapper.vm.updateKindSelected = ['patch'];
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.containersFiltered.map((c) => c.id)).toEqual(['1']);
+  });
+
+  it('maps semver diffs to chip colors', () => {
+    expect(wrapper.vm.getSemverDiffColor('major')).toBe('error');
+    expect(wrapper.vm.getSemverDiffColor('minor')).toBe('warning');
+    expect(wrapper.vm.getSemverDiffColor('patch')).toBe('success');
+    expect(wrapper.vm.getSemverDiffColor('rebuild')).toBe('info');
+    expect(wrapper.vm.getSemverDiffColor(undefined)).toBe('info');
+  });
+
   it('computes all container labels correctly', () => {
     const labels = wrapper.vm.allContainerLabels;
     expect(labels).toContain('app');
@@ -151,6 +355,24 @@ describe('ContainersView', () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.vm.groupBy).toEqual([{ key: 'containerGroup', order: 'asc' }]);
+  });
+
+  it('configures v-data-table with page-by="auto" and dynamic key based on groupByLabel', async () => {
+    let dataTable = wrapper.findComponent({ name: 'VDataTable' });
+    if (!dataTable.exists()) {
+      dataTable = wrapper.findComponent('v-data-table');
+    }
+    expect(dataTable.exists()).toBe(true);
+    expect(dataTable.props('pageBy') || dataTable.attributes('page-by')).toBe('auto');
+
+    expect(wrapper.vm.groupByLabel).toBe('');
+    wrapper.vm.groupByLabel = 'app';
+    await wrapper.vm.$nextTick();
+
+    const updatedDataTable = wrapper.findComponent({ name: 'VDataTable' }).exists()
+      ? wrapper.findComponent({ name: 'VDataTable' })
+      : wrapper.findComponent('v-data-table');
+    expect(updatedDataTable.props('pageBy') || updatedDataTable.attributes('page-by')).toBe('auto');
   });
 
   it('correctly sets containerGroup and sorts items with dotted labels (e.g. com.docker.compose.project)', async () => {
@@ -395,7 +617,7 @@ describe('ContainersView', () => {
       wrapper.vm.watcherSelected = 'local';
       wrapper.vm.stackSelected = 'monitoring';
       wrapper.vm.searchQuery = 'test';
-      wrapper.vm.updateKindSelected = 'minor';
+      wrapper.vm.updateKindSelected = ['minor'];
       wrapper.vm.groupByLabel = 'app';
       wrapper.vm.updateAvailableSelected = true;
       wrapper.vm.oldestFirst = true;
@@ -406,7 +628,7 @@ describe('ContainersView', () => {
       expect(wrapper.vm.watcherSelected).toBe('');
       expect(wrapper.vm.stackSelected).toBe('');
       expect(wrapper.vm.searchQuery).toBe('');
-      expect(wrapper.vm.updateKindSelected).toBe('');
+      expect(wrapper.vm.updateKindSelected).toEqual([]);
       expect(wrapper.vm.groupByLabel).toBe('');
       expect(wrapper.vm.updateAvailableSelected).toBe(false);
       expect(wrapper.vm.oldestFirst).toBe(false);
@@ -696,6 +918,564 @@ describe('ContainersView', () => {
       await wrapper.vm.onSseWatchStop();
       expect(getAllContainers).toHaveBeenCalled();
       expect(wrapper.vm.containers).toEqual(refreshed);
+    });
+  });
+
+  describe('rich metadata & direct actions in container list', () => {
+    function mountWithSlotStubs() {
+      return mount(ContainersView, {
+        global: {
+          stubs: {
+            'container-filter': true,
+            'container-item': true,
+            'v-data-table': {
+              template: `
+                <div class="v-data-table">
+                  <div v-for="item in items" :key="item.id" class="table-row">
+                    <slot name="item.displayName" :item="item" />
+                    <slot name="item.currentVersion" :item="item" />
+                    <slot name="item.update" :item="item" />
+                    <slot name="item.actions" :item="item" />
+                  </div>
+                </div>
+              `,
+              props: ['items'],
+            },
+            'v-list-item': {
+              template: '<div class="v-list-item" :data-title="title" :data-href="href">{{ title }}<slot /></div>',
+              props: ['title', 'href'],
+            },
+            'v-tooltip': {
+              template: '<div class="v-tooltip"><slot name="activator" :props="{}" /><slot /></div>',
+            },
+            'v-btn': {
+              template: '<a class="v-btn" :href="href"><slot /></a>',
+              props: ['href'],
+            },
+          },
+        },
+      });
+    }
+
+    it('renders official badge icon for official images', async () => {
+      const testWrapper = mountWithSlotStubs();
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'official-1',
+          displayName: 'Official App',
+          watcher: 'local',
+          image: { tag: { value: '1.0.0' }, registry: { name: 'hub' } },
+          isOfficial: true,
+          updateAvailable: false,
+        },
+        {
+          id: 'unofficial-2',
+          displayName: 'Unofficial App',
+          watcher: 'local',
+          image: { tag: { value: '1.0.0' }, registry: { name: 'hub' } },
+          isOfficial: false,
+          updateAvailable: false,
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const html = testWrapper.html();
+      expect(html).toContain('Official App');
+      expect(html).toContain('Unofficial App');
+      expect(html).toContain('mdi-check-decagram');
+      expect(html).toContain('Official Docker Image');
+      testWrapper.unmount();
+    });
+
+    it('renders an upstream tracking indicator for locally built images (#664)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'upstream-1',
+          displayName: 'Caddy Porkbun',
+          watcher: 'local',
+          image: {
+            tag: { value: '2.9.1-alpine' },
+            registry: { name: 'hub' },
+            upstream: {
+              ref: 'caddy',
+              source: 'label',
+              name: 'library/caddy',
+              registry: { name: 'hub' },
+              tag: '2.9.1-alpine',
+            },
+          },
+          updateAvailable: false,
+        },
+        {
+          id: 'regular-2',
+          displayName: 'Regular App',
+          watcher: 'local',
+          image: { tag: { value: '1.0.0' }, registry: { name: 'hub' } },
+          updateAvailable: false,
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const html = testWrapper.html();
+      expect(html).toContain('Caddy Porkbun');
+      expect(html).toContain('mdi-source-branch');
+      expect(html).toContain('library/caddy:2.9.1-alpine');
+      expect((html.match(/mdi-source-branch/g) || []).length).toBe(1);
+      testWrapper.unmount();
+    });
+
+    it('matches the search query against the tracked upstream image (#664)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'upstream-1',
+          displayName: 'Porkbun Proxy',
+          name: 'porkbun-proxy',
+          watcher: 'local',
+          image: {
+            name: 'library/caddy-porkbun',
+            tag: { value: '2.9.1-alpine' },
+            registry: { name: 'hub' },
+            upstream: {
+              ref: 'caddy',
+              source: 'label',
+              name: 'library/caddy',
+              registry: { name: 'hub' },
+              tag: '2.9.1-alpine',
+            },
+          },
+          updateAvailable: false,
+        },
+        {
+          id: 'regular-2',
+          displayName: 'Regular App',
+          name: 'regular-app',
+          watcher: 'local',
+          image: { name: 'org/regular', tag: { value: '1.0.0' }, registry: { name: 'hub' } },
+          updateAvailable: false,
+        },
+      ]);
+      testWrapper.vm.searchQuery = 'library/caddy';
+      await testWrapper.vm.$nextTick();
+
+      const filtered = testWrapper.vm.containersFiltered;
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0].id).toBe('upstream-1');
+      testWrapper.unmount();
+    });
+
+    it('renders 1-click changelog button when updateAvailable is true and changelogUrl is present', async () => {
+      const testWrapper = mountWithSlotStubs();
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'updatable-with-changelog',
+          displayName: 'Changelog App',
+          watcher: 'local',
+          image: { tag: { value: '1.0.0' }, registry: { name: 'hub' } },
+          result: { tag: '2.0.0', changelogUrl: 'https://example.com/release-notes/2.0.0' },
+          updateAvailable: true,
+          changelogUrl: 'https://example.com/release-notes',
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const html = testWrapper.html();
+      expect(html).toContain('https://example.com/release-notes/2.0.0');
+      expect(html).toContain('View release notes for 2.0.0');
+      expect(html).toContain('Release notes (2.0.0)');
+      testWrapper.unmount();
+    });
+
+    it('renders context menu metadata links (docs, changelog, source)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'rich-meta-app',
+          displayName: 'Rich Meta App',
+          watcher: 'local',
+          image: { tag: { value: '1.0.0' }, registry: { name: 'hub' } },
+          documentationUrl: 'https://example.com/docs',
+          changelogUrl: 'https://example.com/changelog',
+          upstreamUrl: 'https://example.com/source',
+          updateAvailable: false,
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const html = testWrapper.html();
+      expect(html).toContain('Documentation');
+      expect(html).toContain('https://example.com/docs');
+      expect(html).toContain('Changelog');
+      expect(html).toContain('https://example.com/changelog');
+      expect(html).toContain('Source code');
+      expect(html).toContain('https://example.com/source');
+      testWrapper.unmount();
+    });
+
+    it('renders OCI version subtext for floating tags and digest updates (#1607)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const fullDigest =
+        'sha256:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c';
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'ha-stable',
+          displayName: 'Home Assistant',
+          watcher: 'local',
+          image: {
+            tag: { value: 'stable' },
+            version: '2026.11.2',
+            registry: { name: 'ghcr' },
+          },
+          result: {
+            version: '2026.11.3',
+            digest: fullDigest,
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'digest',
+            localValue: 'sha256:111122223333444455556666',
+            remoteValue: fullDigest,
+            semverDiff: 'patch',
+          },
+        },
+        {
+          id: 'traefik-dup',
+          displayName: 'Traefik',
+          watcher: 'local',
+          image: {
+            tag: { value: 'v3.2.0' },
+            version: '3.2.0',
+            registry: { name: 'hub' },
+          },
+          result: {
+            tag: 'v3.3.1',
+            version: '3.3.1',
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'tag',
+            localValue: 'v3.2.0',
+            remoteValue: 'v3.3.1',
+            semverDiff: 'minor',
+          },
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const rows = testWrapper.findAll('.table-row');
+      expect(rows).toHaveLength(2);
+
+      // Home Assistant row: tag "stable" + secondary "2026.11.2"; update "2026.11.3" + short digest
+      const haRow = rows[0];
+      expect(haRow.text()).toContain('stable');
+      expect(haRow.find('[data-testid="current-version-subtext"]').text()).toBe('2026.11.2');
+      expect(haRow.text()).toContain('2026.11.3');
+      expect(haRow.find('[data-testid="update-version-subtext"]').text()).toContain('sha256:9b8c7d6e');
+      expect(haRow.text()).toContain(fullDigest);
+
+      // Traefik row: duplicate version suppressed (no subtext in either column)
+      const traefikRow = rows[1];
+      expect(traefikRow.find('[data-testid="current-version-subtext"]').exists()).toBe(false);
+      expect(traefikRow.find('[data-testid="update-version-subtext"]').exists()).toBe(false);
+      expect(traefikRow.text()).toContain('v3.3.1');
+
+      testWrapper.unmount();
+    });
+
+    it('renders rebuild subtext for same-version digest updates and tooltip-only OCI version for tag updates (#1607)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const fullDigest = 'sha256:abcdef0123456789abcdef0123456789';
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'rebuild-app',
+          displayName: 'Alpha Rebuild',
+          watcher: 'local',
+          image: {
+            tag: { value: 'stable' },
+            version: '2026.11.2',
+            registry: { name: 'ghcr' },
+          },
+          result: {
+            version: '2026.11.2',
+            digest: fullDigest,
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'digest',
+            remoteValue: fullDigest,
+            semverDiff: 'rebuild',
+          },
+        },
+        {
+          id: 'tag-app',
+          displayName: 'Beta Tag',
+          watcher: 'local',
+          image: {
+            tag: { value: '16-alpine' },
+            version: '16.4.2',
+            registry: { name: 'hub' },
+          },
+          result: {
+            tag: '17-alpine',
+            version: '17.2.0',
+          },
+          updateAvailable: true,
+          updateKind: {
+            kind: 'tag',
+            localValue: '16-alpine',
+            remoteValue: '17-alpine',
+            semverDiff: 'major',
+          },
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const rows = testWrapper.findAll('.table-row');
+      expect(rows[0].find('[data-testid="update-version-subtext"]').text()).toContain('rebuild · sha256:abcdef01');
+      expect(rows[0].text()).toContain('Same version rebuilt');
+
+      // Tag update: no second line under update chip, OCI version shown in tooltip
+      expect(rows[1].find('[data-testid="current-version-subtext"]').text()).toBe('16.4.2');
+      expect(rows[1].find('[data-testid="update-version-subtext"]').exists()).toBe(false);
+      expect(rows[1].text()).toContain('17-alpine');
+      expect(rows[1].text()).toContain('Version: 17.2.0');
+
+      testWrapper.unmount();
+    });
+
+    it('formats snoozed digest versions cleanly using OCI version or shortened digest (#1607)', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const digestA = 'sha256:11112222333344445555666677778888';
+      const digestB = 'sha256:aaaa2222333344445555666677778888';
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          id: 'snoozed-with-version',
+          displayName: 'Alpha Snoozed',
+          watcher: 'local',
+          image: { tag: { value: 'stable' }, registry: { name: 'ghcr' } },
+          result: { digest: digestA, version: '2026.11.3' },
+          updateAvailable: false,
+          isSnoozed: true,
+          snoozedVersion: digestA,
+        },
+        {
+          id: 'snoozed-digest-only',
+          displayName: 'Beta Snoozed',
+          watcher: 'local',
+          image: { tag: { value: 'latest' }, registry: { name: 'hub' } },
+          result: { digest: digestB },
+          updateAvailable: false,
+          isSnoozed: true,
+          snoozedVersion: digestB,
+        },
+      ]);
+      await testWrapper.vm.$nextTick();
+
+      const rows = testWrapper.findAll('.table-row');
+      expect(rows[0].text()).toContain('Snoozed (2026.11.3)');
+      expect(rows[0].text()).toContain(digestA);
+      expect(rows[1].text()).toContain('Snoozed (sha256:aaaa2222');
+      expect(rows[1].text()).toContain(digestB);
+
+      testWrapper.unmount();
+    });
+
+    it('matches search queries against image.version, result.version, and image.tag.value (#1607)', async () => {
+      wrapper.vm.containers = [
+        {
+          id: 'c-1',
+          displayName: 'Home Assistant',
+          watcher: 'local',
+          image: { tag: { value: 'stable' }, version: '2026.11.2', registry: { name: 'ghcr' } },
+          result: { version: '2026.11.3' },
+          updateAvailable: true,
+        },
+        {
+          id: 'c-2',
+          displayName: 'Nginx',
+          watcher: 'local',
+          image: { tag: { value: '1.27-alpine' }, registry: { name: 'hub' } },
+          updateAvailable: false,
+        },
+      ];
+
+      wrapper.vm.searchQuery = '2026.11.2';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.containersFiltered.map((c: any) => c.id)).toEqual(['c-1']);
+
+      wrapper.vm.searchQuery = '2026.11.3';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.containersFiltered.map((c: any) => c.id)).toEqual(['c-1']);
+
+      wrapper.vm.searchQuery = '1.27-alpine';
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.containersFiltered.map((c: any) => c.id)).toEqual(['c-2']);
+    });
+
+    it('sorts digest updates by their OCI version in the Update column (#1607)', () => {
+      const updateHeader = wrapper.vm.headers.find((h: any) => h.key === 'update');
+      const itemA = {
+        updateAvailable: true,
+        image: { tag: { value: 'stable' } },
+        result: { version: '2026.2.0', digest: 'sha256:ffffffffffffffff' },
+        updateKind: { kind: 'digest', remoteValue: 'sha256:ffffffffffffffff' },
+      };
+      const itemB = {
+        updateAvailable: true,
+        image: { tag: { value: 'stable' } },
+        result: { version: '2026.10.0', digest: 'sha256:0000000000000000' },
+        updateKind: { kind: 'digest', remoteValue: 'sha256:0000000000000000' },
+      };
+
+      expect(updateHeader.sortRaw(itemA, itemB)).toBeLessThan(0);
+      expect(updateHeader.sortRaw(itemB, itemA)).toBeGreaterThan(0);
+    });
+  });
+
+  describe('batch selection', () => {
+    const stackContainers = [
+      { id: 'a', displayName: 'App', stack: 'shop', updateAvailable: true, image: { registry: { name: 'hub' } } },
+      { id: 'b', displayName: 'Db', stack: 'shop', updateAvailable: true, image: { registry: { name: 'hub' } } },
+      { id: 'c', displayName: 'Cache', stack: 'shop', updateAvailable: false, image: { registry: { name: 'hub' } } },
+      { id: 'd', displayName: 'Other', stack: 'blog', updateAvailable: true, image: { registry: { name: 'hub' } } },
+      { id: 'e', displayName: 'Loose', updateAvailable: true, image: { registry: { name: 'hub' } } },
+    ];
+
+    beforeEach(async () => {
+      // Fresh copies: onSseContainerUpdated replaces entries in place
+      wrapper.vm.containers = stackContainers.map((c) => ({ ...c }));
+      await wrapper.vm.$nextTick();
+    });
+
+    it('only allows selecting containers with a plain available update', () => {
+      expect(wrapper.vm.isSelectable(stackContainers[0])).toBe(true);
+      expect(wrapper.vm.isSelectable(stackContainers[2])).toBe(false);
+      expect(wrapper.vm.isSelectable(undefined)).toBe(false);
+      // cool-down overrides and snoozed versions stay on the single-container dialog
+      expect(wrapper.vm.isSelectable({ ...stackContainers[0], isCoolingDown: true })).toBe(false);
+      expect(wrapper.vm.isSelectable({ ...stackContainers[0], isSnoozed: true })).toBe(false);
+    });
+
+    it('exposes the selected containers and ignores ids that are not selectable', async () => {
+      wrapper.vm.selectedIds = ['a', 'c', 'unknown'];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedContainers.map((c) => c.id)).toEqual(['a']);
+    });
+
+    it('shows the selection bar only when something is selected', async () => {
+      expect(wrapper.find('[data-testid="selection-bar"]').exists()).toBe(false);
+      wrapper.vm.selectedIds = ['a'];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="selection-bar"]').exists()).toBe(true);
+      expect(wrapper.find('[data-testid="selection-bar"]').text()).toContain('1 selected');
+    });
+
+    it('offers to add the other updatable containers of the selected stacks', async () => {
+      wrapper.vm.selectedIds = ['a'];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedStacks).toEqual(['shop']);
+      expect(wrapper.vm.stackCompletionCandidates.map((c) => c.id)).toEqual(['b']);
+      expect(wrapper.find('[data-testid="add-stacks"]').exists()).toBe(true);
+
+      wrapper.vm.addStacksToSelection();
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedIds).toEqual(['a', 'b']);
+      expect(wrapper.vm.stackCompletionCandidates).toEqual([]);
+      expect(wrapper.find('[data-testid="add-stacks"]').exists()).toBe(false);
+    });
+
+    it('does not offer stack completion for containers without a stack', async () => {
+      wrapper.vm.selectedIds = ['e'];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedStacks).toEqual([]);
+      expect(wrapper.vm.stackCompletionCandidates).toEqual([]);
+    });
+
+    it('clears the selection', async () => {
+      wrapper.vm.selectedIds = ['a', 'd'];
+      await wrapper.vm.$nextTick();
+      await wrapper.find('[data-testid="clear-selection"]').trigger('click');
+      expect(wrapper.vm.selectedIds).toEqual([]);
+    });
+
+    it('opens the batch update dialog with the selected containers', async () => {
+      wrapper.vm.openBatchUpdateDialog();
+      expect(wrapper.vm.dialogBatchUpdate).toBe(false);
+
+      wrapper.vm.selectedIds = ['a', 'd'];
+      await wrapper.vm.$nextTick();
+      await wrapper.find('[data-testid="update-selected"]').trigger('click');
+      expect(wrapper.vm.dialogBatchUpdate).toBe(true);
+      expect(wrapper.vm.selectedContainers.map((c) => c.id)).toEqual(['a', 'd']);
+    });
+
+    it('clears the selection and refreshes after a batch update', async () => {
+      const refreshSpy = jest.spyOn(wrapper.vm, 'refreshContainers').mockResolvedValue(undefined);
+      wrapper.vm.selectedIds = ['a'];
+      await wrapper.vm.onBatchUpdated();
+      expect(wrapper.vm.selectedIds).toEqual([]);
+      expect(refreshSpy).toHaveBeenCalled();
+    });
+
+    it('prunes selected ids when containers lose their update or disappear', async () => {
+      wrapper.vm.selectedIds = ['a', 'b', 'd'];
+      await wrapper.vm.$nextTick();
+      wrapper.vm.containers = [
+        { ...stackContainers[0], updateAvailable: false },
+        stackContainers[1],
+      ];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedIds).toEqual(['b']);
+    });
+
+    it('prunes selected ids when an SSE update removes a container update in place', async () => {
+      wrapper.vm.selectedIds = ['a', 'b'];
+      await wrapper.vm.$nextTick();
+      // onSseContainerUpdated mutates the array in place: the shallow watcher does not fire
+      wrapper.vm.onSseContainerUpdated({ id: 'a', updateAvailable: false });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedIds).toEqual(['b']);
+      expect(wrapper.vm.containers.find((c) => c.id === 'a').updateAvailable).toBe(false);
+    });
+
+    it('keeps the selection when an SSE update leaves the container selectable', async () => {
+      wrapper.vm.selectedIds = ['a'];
+      await wrapper.vm.$nextTick();
+      wrapper.vm.onSseContainerUpdated({ id: 'a', displayName: 'App renamed' });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.selectedIds).toEqual(['a']);
+    });
+
+    it('hides the selection controls for read-only users', async () => {
+      wrapper.vm.currentUser = { username: 'viewer', role: 'ro' };
+      wrapper.vm.selectedIds = ['a'];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.canWrite).toBe(false);
+      expect(wrapper.find('[data-testid="selection-bar"]').exists()).toBe(false);
+      expect(wrapper.find('.v-data-table thead .v-selection-control').exists()).toBe(false);
+    });
+
+    it('scopes stack completion to the watcher of the selected containers', async () => {
+      wrapper.vm.containers = [
+        { ...stackContainers[0], watcher: 'local' },
+        { ...stackContainers[1], watcher: 'local' },
+        { id: 'remote-a', displayName: 'Remote App', stack: 'shop', watcher: 'remote', updateAvailable: true, image: { registry: { name: 'hub' } } },
+      ];
+      wrapper.vm.selectedIds = ['a'];
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.stackCompletionCandidates.map((c) => c.id)).toEqual(['b']);
+    });
+
+    it('does not open the drawer when the row click comes from the selection checkbox', () => {
+      const openSpy = jest.spyOn(wrapper.vm, 'openContainerDrawer');
+      const target = { closest: jest.fn(() => ({})) };
+      wrapper.vm.onRowClick({ target }, { item: stackContainers[0] });
+      expect(target.closest).toHaveBeenCalledWith('.v-selection-control');
+      expect(openSpy).not.toHaveBeenCalled();
+
+      wrapper.vm.onRowClick({ target: { closest: () => null } }, { item: stackContainers[0] });
+      expect(openSpy).toHaveBeenCalledWith(stackContainers[0]);
     });
   });
 });

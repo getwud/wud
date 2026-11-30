@@ -50,6 +50,34 @@
         {{ image.tag.value }}
       </v-list-item-subtitle>
     </v-list-item>
+    <v-list-item v-if="image.upstream">
+      <template v-slot:prepend>
+        <v-icon color="secondary">mdi-source-branch</v-icon>
+      </template>
+      <v-list-item-title>
+        Tracks upstream image &nbsp;<v-chip
+          size="x-small"
+          variant="outlined"
+          color="info"
+          label
+          >{{ image.upstream.source === "oci" ? "OCI base image" : "label" }}</v-chip
+        >
+      </v-list-item-title>
+      <v-list-item-subtitle>
+        {{ image.upstream.registry.name }} / {{ image.upstream.name }}:{{
+          image.upstream.tag
+        }}
+      </v-list-item-subtitle>
+    </v-list-item>
+    <v-list-item v-if="image.version">
+      <template v-slot:prepend>
+        <v-icon color="secondary">mdi-package-variant</v-icon>
+      </template>
+      <v-list-item-title>Version</v-list-item-title>
+      <v-list-item-subtitle>
+        {{ image.version }}
+      </v-list-item-subtitle>
+    </v-list-item>
     <v-list-item v-if="image.digest.value">
       <template v-slot:prepend>
         <v-icon color="secondary">mdi-function-variant</v-icon>
@@ -98,6 +126,7 @@
 
 <script lang="ts">
 import { getRegistryProviderIcon } from "@/services/registry";
+import { copyToClipboard } from "@/services/clipboard";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -130,9 +159,17 @@ export default defineComponent({
   },
 
   methods: {
-    copyToClipboard(kind: string, value: string) {
-      navigator.clipboard.writeText(value);
-      (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+    async copyToClipboard(kind: string, value: string) {
+      const copied = await copyToClipboard(value);
+      if (copied) {
+        (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
+      } else {
+        (this as any).$eventBus.emit(
+          "notify",
+          `Unable to copy ${kind} to clipboard`,
+          "warning"
+        );
+      }
     },
   },
 });

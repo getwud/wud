@@ -4,6 +4,7 @@ import axios from 'axios';
 
 jest.mock('axios');
 import Apprise from './Apprise';
+import Trigger from '../Trigger';
 
 const apprise = new Apprise();
 
@@ -31,7 +32,18 @@ beforeEach(async () => {
 test('validateConfiguration should return validated configuration when valid', async () => {
     const validatedConfiguration =
         apprise.validateConfiguration(configurationValid);
-    expect(validatedConfiguration).toStrictEqual(configurationValid);
+    expect(validatedConfiguration).toStrictEqual({
+        ...configurationValid,
+        preload: false,
+        rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
+        events: ['available'],
+        successtitle: 'Update SUCCESS for ${container.name}',
+        successbody:
+            'Container ${container.name} has been successfully updated.',
+        failuretitle: 'Update FAILED for ${container.name}',
+        failurebody: 'Container ${container.name} update failed: ${error}',
+        rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+    });
 });
 
 test('validateConfiguration should throw error when invalid', async () => {
@@ -40,7 +52,7 @@ test('validateConfiguration should throw error when invalid', async () => {
     };
     expect(() => {
         apprise.validateConfiguration(configuration);
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('validateConfiguration should throw error when urls and config are set at the same time', async () => {
@@ -50,7 +62,7 @@ test('validateConfiguration should throw error when urls and config are set at t
     };
     expect(() => {
         apprise.validateConfiguration(configuration);
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('trigger should send POST http request to notify endpoint', async () => {
@@ -177,6 +189,74 @@ test('triggerBatch should send batch notification', async () => {
     });
 });
 
+test('triggerBatch should use config and tag when configured', async () => {
+    apprise.configuration = {
+        url: 'http://xxx.com',
+        config: 'myconfig',
+        tag: 'mytag',
+    };
+
+    const containers = [
+        {
+            name: 'test1',
+            updateKind: { kind: 'tag', localValue: '1.0', remoteValue: '2.0' },
+        },
+        {
+            name: 'test2',
+            updateKind: { kind: 'tag', localValue: '1.1', remoteValue: '2.1' },
+        },
+    ];
+
+    axios.mockResolvedValue({ data: {} });
+    await apprise.triggerBatch(containers);
+
+    expect(axios).toHaveBeenCalledWith({
+        data: {
+            tag: 'mytag',
+            title: expect.any(String),
+            body: expect.any(String),
+            format: 'text',
+            type: 'info',
+        },
+
+        method: 'POST',
+        url: 'http://xxx.com/notify/myconfig',
+    });
+});
+
+test('triggerBatch should use config without tag', async () => {
+    apprise.configuration = {
+        url: 'http://xxx.com',
+        config: 'myconfig',
+    };
+
+    const containers = [
+        {
+            name: 'test1',
+            updateKind: { kind: 'tag', localValue: '1.0', remoteValue: '2.0' },
+        },
+        {
+            name: 'test2',
+            updateKind: { kind: 'tag', localValue: '1.1', remoteValue: '2.1' },
+        },
+    ];
+
+    axios.mockResolvedValue({ data: {} });
+    await apprise.triggerBatch(containers);
+
+    expect(axios).toHaveBeenCalledWith({
+        data: {
+            title: expect.any(String),
+            body: expect.any(String),
+            format: 'text',
+            type: 'info',
+        },
+
+        method: 'POST',
+        url: 'http://xxx.com/notify/myconfig',
+    });
+});
+
 test('maskConfiguration should mask urls', async () => {
     apprise.configuration = {
         url: 'http://xxx.com',
@@ -187,4 +267,83 @@ test('maskConfiguration should mask urls', async () => {
 
     expect(masked.url).toBe('http://xxx.com');
     expect(masked.urls).toBe('m*************************m');
+});
+
+test('maskConfiguration should mask password in url when username and password are provided', async () => {
+    apprise.configuration = {
+        url: 'https://user:password@example.com',
+        urls: 'mailto://secret@example.com',
+    };
+
+    const masked = apprise.maskConfiguration();
+
+    expect(masked.url).toBe('https://user:******@example.com');
+    expect(masked.urls).toBe('m*************************m');
+});
+
+test('maskConfiguration should leave url untouched when credentials are not present', async () => {
+    apprise.configuration = {
+        url: 'https://example.com/notify',
+        urls: 'mailto://secret@example.com',
+    };
+
+    const masked = apprise.maskConfiguration();
+
+    expect(masked.url).toBe('https://example.com/notify');
+});
+
+test('maskConfiguration should leave url untouched when only username is present', async () => {
+    apprise.configuration = {
+        url: 'https://user@example.com',
+        urls: 'mailto://secret@example.com',
+    };
+
+    const masked = apprise.maskConfiguration();
+
+    expect(masked.url).toBe('https://user@example.com');
+});
+
+test('maskConfiguration should handle malformed or invalid url format safely', async () => {
+    apprise.configuration = {
+        url: 'invalid-url',
+        urls: 'mailto://secret@example.com',
+    };
+
+    const masked = apprise.maskConfiguration();
+
+    expect(masked.url).toBe('invalid-url');
+});
+
+test('maskConfiguration should handle undefined url safely', async () => {
+    apprise.configuration = {
+        urls: 'mailto://secret@example.com',
+    };
+
+    const masked = apprise.maskConfiguration();
+
+    expect(masked.url).toBeUndefined();
+});
+
+test('triggerRollback should post the rollback report to Apprise', async () => {
+    apprise.configuration = configurationValid;
+    axios.mockResolvedValue({ data: 'ok' });
+
+    const report = {
+        scope: 'container',
+        container: { name: 'web' },
+        oldImageRef: 'test/web:1.0.0',
+        newImageRef: 'test/web:2.0.0',
+        reason: 'unhealthy',
+        status: 'succeeded',
+    };
+
+    await apprise.triggerRollback(report);
+
+    expect(axios).toHaveBeenCalledWith(
+        expect.objectContaining({
+            method: 'POST',
+            url: 'http://xxx.com/notify',
+            data: expect.objectContaining({ type: 'warning' }),
+        }),
+    );
 });

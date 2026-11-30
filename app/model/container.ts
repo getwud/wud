@@ -1,8 +1,32 @@
 import joi from 'joi';
+import semver from 'semver';
 import flat from 'flat';
 import { snakeCase } from 'snake-case';
+import logger from '../log';
 import * as tag from '../tag';
-const { parse: parseSemver, diff: diffSemver, transform: transformTag } = tag;
+
+const log = logger.child({ component: 'model-container' });
+
+const uriSchema = joi.string().uri();
+
+/**
+ * Validate whether a string is a valid URI.
+ *
+ * @param uri string | undefined | null
+ * @returns boolean
+ */
+export function isValidUri(uri: string | undefined | null): boolean {
+    if (!uri || typeof uri !== 'string' || uri.trim() === '') {
+        return false;
+    }
+    return !uriSchema.validate(uri.trim()).error;
+}
+const {
+    parse: parseSemver,
+    diff: diffSemver,
+    transform: transformTag,
+    extractSemverComponents,
+} = tag;
 
 export interface ContainerImage {
     id: string;
@@ -24,14 +48,46 @@ export interface ContainerImage {
     os: string;
     variant?: string;
     created?: string;
+    version?: string;
+    /**
+     * Upstream (base) image to look up in the registry instead of the
+     * container's own image. Set for locally built images that declare their
+     * base image via the `wud.image.name` label or, with the
+     * `wud.image.upstream.oci=true` opt-in, the OCI
+     * `org.opencontainers.image.base.name` annotation.
+     */
+    upstream?: ContainerImageUpstream;
+}
+
+export interface ContainerImageUpstream {
+    /** Raw reference as declared on the container. */
+    ref: string;
+    /** Where the reference comes from. */
+    source: 'label' | 'oci';
+    /** Normalized repository name used for registry lookups. */
+    name: string;
+    registry: {
+        name: string;
+        url: string;
+    };
+    /** Tag used as the comparison baseline for registry lookups. */
+    tag: string;
 }
 
 export interface ContainerResult {
     tag?: string;
     digest?: string;
+    indexDigest?: string;
     created?: string;
     version?: string;
     link?: string;
+    changelogUrl?: string;
+    preloaded?: boolean;
+    candidates?: {
+        major?: string;
+        minor?: string;
+        patch?: string;
+    };
     hook?: {
         phase: string;
         parentTrigger: string;
@@ -42,7 +98,14 @@ export interface ContainerUpdateKind {
     kind: 'tag' | 'digest' | 'unknown';
     localValue?: string;
     remoteValue?: string;
-    semverDiff?: 'major' | 'minor' | 'patch' | 'prerelease' | 'unknown';
+    semverDiff?:
+        | 'major'
+        | 'minor'
+        | 'patch'
+        | 'prerelease'
+        | 'rebuild'
+        | 'same'
+        | 'unknown';
 }
 
 export interface Container {
@@ -52,10 +115,15 @@ export interface Container {
     displayIcon: string;
     status: string;
     watcher: string;
+    isOfficial?: boolean;
+    documentationUrl?: string;
+    changelogUrl?: string;
+    upstreamUrl?: string;
     stack?: string;
     delay?: string;
     isCoolingDown?: boolean;
     coolingDownUntil?: number;
+    overrideCooldown?: boolean;
     includeTags?: string;
     excludeTags?: string;
     transformTags?: string;
@@ -75,6 +143,10 @@ export interface Container {
     snoozedVersion?: string;
     snoozedUntil?: number;
     isSnoozed?: boolean;
+    updateEvent?: string;
+    checkedAt?: string;
+    updatedAt?: string;
+    persistedUpdateAvailable?: boolean;
 }
 
 /**
@@ -149,10 +221,15 @@ const schema = joi.object({
     displayIcon: joi.string().default('mdi:docker'),
     status: joi.string().default('unknown'),
     watcher: joi.string().min(1).required(),
+    isOfficial: joi.boolean().default(false),
+    documentationUrl: joi.string().uri().optional().allow(''),
+    changelogUrl: joi.string().uri().optional().allow(''),
+    upstreamUrl: joi.string().uri().optional().allow(''),
     stack: joi.string().allow('').optional(),
     delay: joi.string().allow('', null).optional(),
     isCoolingDown: joi.boolean().default(false),
     coolingDownUntil: joi.number().optional(),
+    overrideCooldown: joi.boolean().optional(),
     includeTags: joi.string(),
     excludeTags: joi.string(),
     transformTags: joi.string(),
@@ -190,14 +267,39 @@ const schema = joi.object({
             os: joi.string().min(1).required(),
             variant: joi.string(),
             created: joi.string().isoDate(),
+            version: joi.string().optional().allow(null, ''),
+            upstream: joi
+                .object({
+                    ref: joi.string().min(1).required(),
+                    source: joi.string().valid('label', 'oci').required(),
+                    name: joi.string().min(1).required(),
+                    registry: joi
+                        .object({
+                            name: joi.string().min(1).required(),
+                            url: joi.string().allow('').required(),
+                        })
+                        .required(),
+                    tag: joi.string().min(1).required(),
+                })
+                .optional(),
         })
         .required(),
     result: joi.object({
         tag: joi.string().min(1),
         digest: joi.string(),
+        indexDigest: joi.string(),
         created: joi.string().isoDate(),
         version: joi.string(),
         link: joi.string(),
+        changelogUrl: joi.string().uri().optional().allow(''),
+        preloaded: joi.boolean().optional(),
+        candidates: joi
+            .object({
+                major: joi.string(),
+                minor: joi.string(),
+                patch: joi.string(),
+            })
+            .optional(),
         hook: joi.object({
             phase: joi.string().valid('pre', 'post'),
             parentTrigger: joi.string(),
@@ -214,12 +316,453 @@ const schema = joi.object({
             remoteValue: joi.string(),
             semverDiff: joi
                 .string()
-                .allow('major', 'minor', 'patch', 'prerelease', 'unknown'),
+                .allow(
+                    'major',
+                    'minor',
+                    'patch',
+                    'prerelease',
+                    'rebuild',
+                    'same',
+                    'unknown',
+                ),
         })
         .default({ kind: 'unknown' }),
     resultChanged: joi.function(),
     labels: joi.object(),
+    updateEvent: joi.string().optional(),
+    checkedAt: joi.string().allow(null, '').optional(),
+    updatedAt: joi.string().allow(null, '').optional(),
+    persistedUpdateAvailable: joi.boolean().optional(),
 });
+
+const CHANGELOG_LABEL_KEYS = [
+    'wud.link.changelog',
+    'getwud.app/link.changelog',
+    'wud/link.changelog',
+    'wud.getwud.io/link.changelog',
+];
+const UPSTREAM_LABEL_KEYS = [
+    'wud.link.upstream',
+    'getwud.app/link.upstream',
+    'wud/link.upstream',
+    'wud.getwud.io/link.upstream',
+];
+const DOC_LABEL_KEYS = [
+    'wud.link.doc',
+    'getwud.app/link.doc',
+    'wud/link.doc',
+    'wud.getwud.io/link.doc',
+];
+const TEMPLATE_LABEL_KEYS = [
+    'wud.link.template',
+    'getwud.app/link.template',
+    'wud/link.template',
+    'wud.getwud.io/link.template',
+];
+
+function getFirstLabel(
+    labels: Record<string, string> | undefined,
+    keys: string[],
+): string | undefined {
+    if (!labels) return undefined;
+    for (const key of keys) {
+        const val = labels[key];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+            return String(val).trim();
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Check whether an image is an official Docker Hub image.
+ *
+ * An image is considered official if:
+ * 1. The registry is Docker Hub (registry.name === 'hub' or docker.io).
+ * 2. The image name does not include a slash (e.g. postgres, redis, nginx),
+ *    OR starts explicitly with library/ (e.g. library/postgres).
+ * 3. It does not contain a private registry domain/port.
+ *
+ * @param image ContainerImage
+ * @returns boolean
+ */
+export function isDockerOfficialImage(image: ContainerImage): boolean {
+    if (!image || !image.name) {
+        return false;
+    }
+    // A locally built image tracking an upstream image is never the official
+    // image itself, even when its single-segment name looks like a `library/*`
+    // Docker Hub repository (e.g. `caddy-porkbun`).
+    if (image.upstream) {
+        return false;
+    }
+    const registryName = image.registry?.name?.toLowerCase();
+    const registryUrl = image.registry?.url?.toLowerCase() || '';
+    const isHub = registryName === 'hub' || registryUrl.includes('docker.io');
+    if (!isHub) {
+        return false;
+    }
+    const cleanName = image.name.trim().toLowerCase();
+    if (cleanName.startsWith('library/')) {
+        const repo = cleanName.slice('library/'.length);
+        return repo.length > 0 && !repo.includes('/');
+    }
+    return cleanName.length > 0 && !cleanName.includes('/');
+}
+
+const TOKEN_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$/;
+const METHOD_CALL_REGEX =
+    /^([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\.(padStart|padEnd)\(\s*(\d{1,2})(?:\s*,\s*(?:'([^'\\]{0,10})'|"([^"\\]{0,10})"))?\s*\)$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const ALLOWED_ROOTS = new Set([
+    'major',
+    'minor',
+    'patch',
+    'prerelease',
+    'version',
+    'original',
+    'raw',
+    'tag',
+    'transformed',
+    'image',
+    'container',
+    'result',
+]);
+
+/**
+ * Safely interpolate a template string using a restricted context object,
+ * preventing arbitrary code execution and prototype pollution.
+ *
+ * @param template string
+ * @param context Record<string, unknown>
+ * @returns string
+ */
+export function safeInterpolate(
+    template: string,
+    context: Record<string, unknown>,
+): string {
+    if (!template.includes('${')) {
+        return template;
+    }
+
+    const openMatches = template.match(/\$\{/g);
+    const openCount = openMatches ? openMatches.length : 0;
+    let replacedCount = 0;
+
+    const result = template.replace(/\$\{([^}]*)\}/g, (_match, expr) => {
+        replacedCount++;
+
+        let path: string;
+        let method: 'padStart' | 'padEnd' | undefined;
+        let padLen = 0;
+        let padChar: string | undefined;
+
+        if (TOKEN_REGEX.test(expr)) {
+            path = expr;
+        } else {
+            const methodMatch = expr.match(METHOD_CALL_REGEX);
+            if (methodMatch) {
+                path = methodMatch[1];
+                method = methodMatch[2] as 'padStart' | 'padEnd';
+                padLen = parseInt(methodMatch[3], 10);
+                if (methodMatch[4] !== undefined) {
+                    padChar = methodMatch[4];
+                } else if (methodMatch[5] !== undefined) {
+                    padChar = methodMatch[5];
+                }
+            } else {
+                throw new Error(
+                    `Syntax violation: invalid expression '\${${expr}}'`,
+                );
+            }
+        }
+
+        const segments = path.split('.');
+        for (const segment of segments) {
+            if (FORBIDDEN_KEYS.has(segment)) {
+                throw new Error(`Forbidden property access: '${segment}'`);
+            }
+        }
+
+        const rootVar = segments[0];
+        if (!ALLOWED_ROOTS.has(rootVar)) {
+            throw new Error(`Unauthorized root variable: '${rootVar}'`);
+        }
+
+        let current: unknown = context[rootVar];
+        for (let i = 1; i < segments.length; i++) {
+            if (
+                current === null ||
+                current === undefined ||
+                typeof current !== 'object'
+            ) {
+                current = undefined;
+                break;
+            }
+            current = (current as Record<string, unknown>)[segments[i]];
+        }
+
+        let currentStr: string;
+        if (
+            typeof current === 'string' ||
+            (typeof current === 'number' && !Number.isNaN(current)) ||
+            typeof current === 'boolean'
+        ) {
+            currentStr = String(current);
+        } else {
+            return '';
+        }
+
+        if (method === 'padStart') {
+            return padChar !== undefined
+                ? currentStr.padStart(padLen, padChar)
+                : currentStr.padStart(padLen);
+        }
+        if (method === 'padEnd') {
+            return padChar !== undefined
+                ? currentStr.padEnd(padLen, padChar)
+                : currentStr.padEnd(padLen);
+        }
+
+        return currentStr;
+    });
+
+    if (replacedCount !== openCount) {
+        throw new Error(
+            'Syntax violation: unclosed or malformed template expression',
+        );
+    }
+
+    return result;
+}
+
+/**
+ * Render a link template string with container variables.
+ *
+ * @param template string | undefined
+ * @param containerParam Container
+ * @param originalTagValue string
+ * @returns string | undefined
+ */
+export function renderLinkTemplate(
+    template: string | undefined,
+    containerParam: Container,
+    originalTagValue?: string,
+): string | undefined {
+    if (!template || typeof template !== 'string') {
+        return undefined;
+    }
+    const trimmed = template.trim();
+    if (!trimmed.includes('${')) {
+        return trimmed;
+    }
+
+    const currentTag =
+        originalTagValue !== undefined
+            ? originalTagValue
+            : containerParam.image?.tag?.value || '';
+
+    const raw = currentTag;
+    const original = currentTag;
+    const transformed =
+        containerParam.transformTags && currentTag
+            ? transformTag(
+                  containerParam.transformTags,
+                  currentTag,
+                  containerParam,
+              )
+            : currentTag;
+    let major = '';
+    let minor = '';
+    let patch = '';
+    let prerelease = '';
+    let version = '';
+
+    if (containerParam.image?.tag?.semver && transformed) {
+        const semverComponents = extractSemverComponents(transformed);
+        if (semverComponents) {
+            major = semverComponents.major;
+            minor = semverComponents.minor;
+            patch = semverComponents.patch;
+            prerelease = semverComponents.prerelease;
+            version = semverComponents.version;
+        }
+    }
+    // Export result for dynamic template interpolation (${result.tag}, etc.)
+    // Plain data properties copied to avoid triggering the result.link getter
+    const resultTag =
+        currentTag ||
+        containerParam.result?.tag ||
+        containerParam.image?.tag?.value ||
+        '';
+    const result: Record<string, unknown> = { tag: resultTag };
+    if (containerParam.result) {
+        if (containerParam.result.digest !== undefined) {
+            result.digest = containerParam.result.digest;
+        }
+        if (containerParam.result.created !== undefined) {
+            result.created = containerParam.result.created;
+        }
+        if (containerParam.result.version !== undefined) {
+            result.version = containerParam.result.version;
+        }
+        if (containerParam.result.changelogUrl !== undefined) {
+            result.changelogUrl = containerParam.result.changelogUrl;
+        }
+    }
+
+    const container = new Proxy(containerParam, {
+        get(target, prop, receiver) {
+            if (prop === 'result') {
+                return result;
+            }
+            return Reflect.get(target, prop, receiver);
+        },
+    });
+
+    const context: Record<string, unknown> = {
+        major,
+        minor,
+        patch,
+        prerelease,
+        version,
+        original,
+        raw,
+        tag: currentTag,
+        transformed,
+        image: containerParam.image,
+        container,
+        result,
+    };
+
+    try {
+        return safeInterpolate(trimmed, context);
+    } catch {
+        return trimmed;
+    }
+}
+
+/**
+ * Resolve container rich metadata adhering to precedence:
+ * 1) Explicit local container labels / annotations
+ * 2) Standalone defaults (official Docker Hub images)
+ * 3) Backward-compatibility link fallback
+ */
+export function resolveContainerMetadata(container: Container): Container {
+    if (!container) {
+        return container;
+    }
+    const labels = container.labels || {};
+    const image = container.image;
+
+    // 1. isOfficial resolution
+    let isOfficial = false;
+    if (container.isOfficial) {
+        isOfficial = true;
+    } else if (image) {
+        isOfficial = isDockerOfficialImage(image);
+    }
+    container.isOfficial = isOfficial;
+
+    // Preserve templated URLs on container labels so re-validations retain raw templates
+    if (
+        container.changelogUrl &&
+        container.changelogUrl.includes('${') &&
+        !getFirstLabel(labels, CHANGELOG_LABEL_KEYS)
+    ) {
+        labels['wud.link.changelog'] = container.changelogUrl;
+        container.labels = labels;
+    }
+    if (
+        container.upstreamUrl &&
+        container.upstreamUrl.includes('${') &&
+        !getFirstLabel(labels, UPSTREAM_LABEL_KEYS)
+    ) {
+        labels['wud.link.upstream'] = container.upstreamUrl;
+        container.labels = labels;
+    }
+    if (
+        container.documentationUrl &&
+        container.documentationUrl.includes('${') &&
+        !getFirstLabel(labels, DOC_LABEL_KEYS) &&
+        !container.linkTemplate
+    ) {
+        labels['wud.link.doc'] = container.documentationUrl;
+        container.labels = labels;
+    }
+
+    // 2. changelogUrl resolution
+    const rawChangelog =
+        getFirstLabel(labels, CHANGELOG_LABEL_KEYS) || container.changelogUrl;
+    let resolvedChangelog = renderLinkTemplate(rawChangelog, container);
+    if (resolvedChangelog && !isValidUri(resolvedChangelog)) {
+        log.warn(
+            `Invalid changelog URL "${resolvedChangelog}" for container ${container.name || container.id}, ignoring`,
+        );
+        resolvedChangelog = undefined;
+    }
+    container.changelogUrl = resolvedChangelog || undefined;
+
+    if (container.result && container.result.tag && rawChangelog) {
+        let candidateChangelog = renderLinkTemplate(
+            rawChangelog,
+            container,
+            container.result.tag,
+        );
+        if (candidateChangelog && !isValidUri(candidateChangelog)) {
+            candidateChangelog = undefined;
+        }
+        if (candidateChangelog) {
+            container.result.changelogUrl = candidateChangelog;
+        }
+    }
+
+    // 3. upstreamUrl resolution
+    const rawUpstream =
+        getFirstLabel(labels, UPSTREAM_LABEL_KEYS) || container.upstreamUrl;
+    let resolvedUpstream = renderLinkTemplate(rawUpstream, container);
+    if (resolvedUpstream && !isValidUri(resolvedUpstream)) {
+        log.warn(
+            `Invalid upstream URL "${resolvedUpstream}" for container ${container.name || container.id}, ignoring`,
+        );
+        resolvedUpstream = undefined;
+    }
+    container.upstreamUrl = resolvedUpstream || undefined;
+
+    // 4. documentationUrl resolution
+    const rawDoc =
+        getFirstLabel(labels, DOC_LABEL_KEYS) ||
+        getFirstLabel(labels, TEMPLATE_LABEL_KEYS) ||
+        container.linkTemplate ||
+        container.documentationUrl;
+    let resolvedDoc = renderLinkTemplate(rawDoc, container);
+    if (!resolvedDoc && container.isOfficial && image?.name) {
+        const repoName = image.name.trim().replace(/^library\//, '');
+        if (repoName) {
+            resolvedDoc = `https://hub.docker.com/_/${repoName}`;
+        }
+    }
+    if (resolvedDoc && !isValidUri(resolvedDoc)) {
+        log.warn(
+            `Invalid documentation URL "${resolvedDoc}" for container ${container.name || container.id}, ignoring`,
+        );
+        resolvedDoc = undefined;
+    }
+    container.documentationUrl = resolvedDoc || undefined;
+
+    // 5. Historical link fallback: documentationUrl || upstreamUrl || link
+    if (!container.linkTemplate) {
+        const descriptor = Object.getOwnPropertyDescriptor(container, 'link');
+        if (!descriptor || descriptor.writable || descriptor.set) {
+            container.link =
+                container.documentationUrl ||
+                container.upstreamUrl ||
+                container.link;
+        }
+    }
+
+    return container;
+}
 
 /**
  * Render Link template.
@@ -230,38 +773,11 @@ function getLink(container: Container, originalTagValue: string) {
     if (!container || !container.linkTemplate) {
         return undefined;
     }
-
-    // Export vars for dynamic template interpolation
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const raw = originalTagValue; // deprecated, kept for backward compatibility
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const original = originalTagValue;
-    const transformed = container.transformTags
-        ? transformTag(container.transformTags, originalTagValue)
-        : originalTagValue;
-    let major = '';
-    let minor = '';
-    let patch = '';
-    let prerelease = '';
-
-    if (container.image.tag.semver) {
-        const versionSemver = parseSemver(transformed);
-        if (versionSemver) {
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            major = String(versionSemver.major);
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            minor = String(versionSemver.minor);
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            patch = String(versionSemver.patch);
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            prerelease =
-                versionSemver.prerelease && versionSemver.prerelease.length > 0
-                    ? String(versionSemver.prerelease[0])
-                    : '';
-        }
-    }
-
-    return eval('`' + container.linkTemplate + '`');
+    return renderLinkTemplate(
+        container.linkTemplate,
+        container,
+        originalTagValue,
+    );
 }
 
 /**
@@ -286,6 +802,15 @@ function addIsSnoozedProperty(container: Container) {
 }
 
 /**
+ * Tag the registry result is compared against: the upstream tag when the
+ * container tracks an upstream image (the local tag of a locally built
+ * derivative may not be comparable), the container's own tag otherwise.
+ */
+export function getBaselineTag(container: Container): string {
+    return container.image.upstream?.tag ?? container.image.tag.value;
+}
+
+/**
  * Check whether a candidate update exists (different tag, digest, or created date).
  * @param container
  * @returns {boolean}
@@ -301,20 +826,52 @@ function isCandidateUpdateAvailable(container: Container): boolean {
         container.image.digest.value !== undefined &&
         container.result.digest !== undefined
     ) {
-        return container.image.digest.value !== container.result.digest;
+        // Direct match with resolved leaf manifest digest
+        if (container.image.digest.value === container.result.digest) {
+            return false;
+        }
+
+        // Direct match between local repo digest and remote leaf manifest digest
+        if (
+            container.image.digest.repo &&
+            container.image.digest.repo === container.result.digest
+        ) {
+            return false;
+        }
+
+        // Symmetrical match between local repo/value digest and remote index digest
+        if (
+            container.result.indexDigest &&
+            (container.image.digest.value === container.result.indexDigest ||
+                container.image.digest.repo === container.result.indexDigest)
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     // Compare tags otherwise
     let updateAvailable = false;
-    const localTag = transformTag(
-        container.transformTags,
-        container.image.tag.value,
-    );
-    const remoteTag = transformTag(
-        container.transformTags,
-        container.result.tag,
-    );
-    updateAvailable = localTag !== remoteTag;
+    if (
+        container.result.tag !== undefined &&
+        container.result.tag !== null &&
+        container.result.tag !== ''
+    ) {
+        // When tracking an upstream image, the baseline is the upstream tag
+        // (the local tag of a derivative image may not be comparable).
+        const localTag = transformTag(
+            container.transformTags,
+            getBaselineTag(container),
+            container,
+        );
+        const remoteTag = transformTag(
+            container.transformTags,
+            container.result.tag,
+            container,
+        );
+        updateAvailable = localTag !== remoteTag;
+    }
 
     // Fallback to image created date (especially for legacy v1 manifests)
     if (
@@ -369,7 +926,7 @@ function addUpdateAvailableProperty(container: Container) {
     Object.defineProperty(container, 'updateAvailable', {
         enumerable: true,
         get(this: Container) {
-            if (this.isCoolingDown) {
+            if (this.isCoolingDown && !this.overrideCooldown) {
                 return false;
             }
             if (this.isSnoozed) {
@@ -389,19 +946,51 @@ function addLinkProperty(container: Container) {
     if (container.linkTemplate) {
         Object.defineProperty(container, 'link', {
             enumerable: true,
+            configurable: true,
             get(this: Container) {
-                return getLink(container, container.image.tag.value);
+                return (
+                    getLink(container, container.image?.tag?.value || '') ||
+                    this.documentationUrl ||
+                    this.upstreamUrl ||
+                    this.changelogUrl
+                );
+            },
+            set(_val: string) {
+                // No-op setter to avoid 'only a getter' errors
             },
         });
+    } else if (!container.link) {
+        container.link =
+            container.documentationUrl ||
+            container.upstreamUrl ||
+            container.changelogUrl;
+    }
 
-        if (container.result) {
-            Object.defineProperty(container.result, 'link', {
-                enumerable: true,
-                get() {
-                    return getLink(container, container.result.tag ?? '');
-                },
-            });
-        }
+    if (container.result) {
+        const descriptor = Object.getOwnPropertyDescriptor(
+            container.result,
+            'link',
+        );
+        const rawResultLink =
+            descriptor && !descriptor.get ? descriptor.value : undefined;
+
+        Object.defineProperty(container.result, 'link', {
+            enumerable: true,
+            configurable: true,
+            get() {
+                return (
+                    (container.linkTemplate
+                        ? getLink(container, container.result?.tag ?? '')
+                        : undefined) ||
+                    container.result?.changelogUrl ||
+                    container.changelogUrl ||
+                    rawResultLink
+                );
+            },
+            set(_val: string) {
+                // No-op setter to avoid 'only a getter' errors
+            },
+        });
     }
 }
 
@@ -435,7 +1024,12 @@ function addUpdateKindProperty(container: Container) {
                 container.result !== undefined &&
                 container.updateAvailable
             ) {
-                if (container.image.tag.value !== container.result.tag) {
+                if (
+                    container.result.tag !== undefined &&
+                    container.result.tag !== null &&
+                    container.result.tag !== '' &&
+                    getBaselineTag(container) !== container.result.tag
+                ) {
                     updateKind.kind = 'tag';
                     let semverDiffWud: ContainerUpdateKind['semverDiff'] =
                         'unknown';
@@ -444,11 +1038,13 @@ function addUpdateKindProperty(container: Container) {
                         const semverDiff = diffSemver(
                             transformTag(
                                 container.transformTags,
-                                container.image.tag.value,
+                                getBaselineTag(container),
+                                container,
                             ),
                             transformTag(
                                 container.transformTags,
                                 container.result.tag,
+                                container,
                             ),
                         );
                         switch (semverDiff) {
@@ -481,6 +1077,55 @@ function addUpdateKindProperty(container: Container) {
                     updateKind.kind = 'digest';
                     updateKind.localValue = container.image.digest.value;
                     updateKind.remoteValue = container.result.digest;
+                    if (
+                        container.image.version !== undefined &&
+                        container.image.version !== null &&
+                        container.image.version !== '' &&
+                        container.result.version !== undefined &&
+                        container.result.version !== null &&
+                        container.result.version !== ''
+                    ) {
+                        try {
+                            const v1 = parseSemver(container.image.version);
+                            const v2 = parseSemver(container.result.version);
+                            if (!v1 || !v2) {
+                                updateKind.semverDiff = 'unknown';
+                            } else {
+                                const rawDiff = diffSemver(
+                                    container.image.version,
+                                    container.result.version,
+                                );
+                                if (rawDiff) {
+                                    switch (rawDiff) {
+                                        case 'major':
+                                        case 'premajor':
+                                            updateKind.semverDiff = 'major';
+                                            break;
+                                        case 'minor':
+                                        case 'preminor':
+                                            updateKind.semverDiff = 'minor';
+                                            break;
+                                        case 'patch':
+                                        case 'prepatch':
+                                            updateKind.semverDiff = 'patch';
+                                            break;
+                                        case 'prerelease':
+                                            updateKind.semverDiff =
+                                                'prerelease';
+                                            break;
+                                        default:
+                                            updateKind.semverDiff = 'unknown';
+                                    }
+                                } else if (semver.eq(v1, v2)) {
+                                    updateKind.semverDiff = 'rebuild';
+                                } else {
+                                    updateKind.semverDiff = 'unknown';
+                                }
+                            }
+                        } catch {
+                            updateKind.semverDiff = 'unknown';
+                        }
+                    }
                 }
             }
             return updateKind;
@@ -522,6 +1167,9 @@ function addResultChangedFunction(container: Container) {
  * @returns {*}
  */
 export function validate(container: any): Container {
+    if (container && typeof container === 'object') {
+        resolveContainerMetadata(container as Container);
+    }
     const validation = schema.validate(container);
     if (validation.error) {
         throw new Error(
@@ -538,7 +1186,80 @@ export function validate(container: any): Container {
 
     // Add computed functions
     addResultChangedFunction(containerValidated);
+
+    // Keep internal transition metadata properties non-enumerable
+    if (containerValidated.checkedAt !== undefined) {
+        Object.defineProperty(containerValidated, 'checkedAt', {
+            enumerable: false,
+            writable: true,
+            configurable: true,
+            value: containerValidated.checkedAt,
+        });
+    }
+    if (containerValidated.updatedAt !== undefined) {
+        Object.defineProperty(containerValidated, 'updatedAt', {
+            enumerable: false,
+            writable: true,
+            configurable: true,
+            value: containerValidated.updatedAt,
+        });
+    }
+    if (containerValidated.persistedUpdateAvailable !== undefined) {
+        Object.defineProperty(containerValidated, 'persistedUpdateAvailable', {
+            enumerable: false,
+            writable: true,
+            configurable: true,
+            value: containerValidated.persistedUpdateAvailable,
+        });
+    }
+
     return containerValidated;
+}
+
+/**
+ * Check whether a container transitioned out of cooldown.
+ * Handles dynamic getters by checking:
+ * 1. Explicit cooldown/update flags on containerInDb (e.g. from unit tests or mocks).
+ * 2. When containerInDb has dynamic getters, checking whether containerInDb was checked/updated
+ *    while cooldown was still active (checkedAt / updatedAt < coolingDownUntil).
+ * 3. Checking whether update was previously marked as unavailable in DB (persistedUpdateAvailable === false).
+ */
+export function hasTransitionedOutOfCooldown(
+    containerInDb: Container,
+    containerWithResult: Container,
+): boolean {
+    const isUpdateAvailable = Boolean(containerWithResult.updateAvailable);
+    if (!isUpdateAvailable) {
+        return false;
+    }
+
+    const lastCheckedStr = containerInDb.checkedAt || containerInDb.updatedAt;
+    const lastCheckedMs = lastCheckedStr
+        ? new Date(
+              lastCheckedStr.includes('T')
+                  ? lastCheckedStr
+                  : lastCheckedStr.replace(' ', 'T') +
+                        (lastCheckedStr.endsWith('Z') ? '' : 'Z'),
+          ).getTime()
+        : undefined;
+
+    const checkedDuringCooldown = Boolean(
+        containerInDb.coolingDownUntil !== undefined &&
+        lastCheckedMs !== undefined &&
+        !isNaN(lastCheckedMs) &&
+        lastCheckedMs < containerInDb.coolingDownUntil,
+    );
+
+    const wasCoolingDown =
+        Boolean(containerInDb.isCoolingDown) || checkedDuringCooldown;
+
+    const wasUpdateAvailable = checkedDuringCooldown
+        ? false
+        : containerInDb.persistedUpdateAvailable !== undefined
+          ? containerInDb.persistedUpdateAvailable
+          : Boolean(containerInDb.updateAvailable);
+
+    return (!wasUpdateAvailable || wasCoolingDown) && isUpdateAvailable;
 }
 
 /**
@@ -568,4 +1289,5 @@ export function fullName(container: Container) {
 export {
     getLink as testable_getLink,
     addUpdateKindProperty as testable_addUpdateKindProperty,
+    safeInterpolate as testable_safeInterpolate,
 };

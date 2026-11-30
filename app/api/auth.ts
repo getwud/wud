@@ -6,13 +6,90 @@ import { v5 as uuidV5 } from 'uuid';
 import getmac from 'getmac';
 import * as registry from '../registry';
 import log from '../log';
-import { getVersion } from '../configuration';
+import { getVersion, wudEnvVars } from '../configuration';
 import SqliteSessionStore from './SqliteSessionStore';
 import Authentication, {
     StrategyDescription,
 } from '../authentications/providers/Authentication';
-import { getUserById, countLocalUsers } from '../store/user';
+import {
+    getUserById,
+    countLocalUsers,
+    toSafeUser,
+    UserRole,
+    UserProvider,
+    UserPreferences,
+} from '../store/user';
 import { verifyToken } from '../store/token';
+
+export interface SessionUser {
+    id: string;
+    username: string;
+    role: UserRole;
+    provider: UserProvider;
+    preferences?: UserPreferences | null;
+}
+
+/**
+ * Rotate the current browser session ID and re-establish Passport session state.
+ * Returns the new session ID, or undefined when not using a cookie-backed session.
+ */
+export async function rotateSession(
+    req: express.Request,
+    sessionUser: SessionUser,
+): Promise<string | undefined> {
+    const authenticatedUser = (
+        req as express.Request & { user?: { token?: unknown } }
+    ).user;
+    if (authenticatedUser?.token || !req.session) {
+        return undefined;
+    }
+
+    if (typeof req.login === 'function') {
+        await new Promise<void>((resolve, reject) => {
+            req.login(sessionUser, (err) => {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            });
+        });
+        return req.sessionID;
+    }
+
+    if (typeof req.session.regenerate === 'function') {
+        await new Promise<void>((resolve, reject) => {
+            req.session.regenerate((err) => {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            });
+        });
+        (
+            req.session as session.Session & {
+                passport?: { user?: string };
+            }
+        ).passport = {
+            user: JSON.stringify(sessionUser),
+        };
+        if (typeof req.session.save === 'function') {
+            await new Promise<void>((resolve, reject) => {
+                req.session.save((err) => {
+                    if (err) {
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                });
+            });
+        }
+        return req.sessionID;
+    }
+
+    return req.sessionID;
+}
 
 const router = express.Router();
 
@@ -21,6 +98,9 @@ const STRATEGY_IDS: string[] = [];
 
 // Constant WUD namespace for uuid v5 bound sessions.
 const WUD_NAMESPACE = 'dee41e92-5fc4-460e-beec-528c9ea7d760';
+
+// express-session recommends a secret with at least 32 characters.
+const MIN_SESSION_SECRET_LENGTH = 32;
 
 /**
  * Get all strategies id.
@@ -100,9 +180,24 @@ function getCookieMaxAge(days: number) {
 }
 
 /**
- * Get session secret key (bound to wud version).
+ * Get the configured session secret, or the version and MAC-bound fallback.
  */
-function getSessionSecretKey() {
+export function getSessionSecretKey() {
+    const configuredSecret = (wudEnvVars as Record<string, unknown>)
+        .WUD_AUTH_SESSION_SECRET;
+    if (configuredSecret !== undefined) {
+        if (
+            typeof configuredSecret !== 'string' ||
+            configuredSecret.trim().length === 0 ||
+            configuredSecret.trim().length < MIN_SESSION_SECRET_LENGTH
+        ) {
+            throw new Error(
+                `WUD_AUTH_SESSION_SECRET must be a non-empty value of at least ${MIN_SESSION_SECRET_LENGTH} characters`,
+            );
+        }
+        return configuredSecret;
+    }
+
     const stringToHash = `wud.${getVersion()}.${getmac()}`;
     return uuidV5(stringToHash, WUD_NAMESPACE);
 }
@@ -177,8 +272,7 @@ function getUser(req, res) {
     if (!req.user) {
         return res.status(401).json({ error: 'Unauthorized' });
     }
-    const { passwordHash, ...safeUser } = req.user;
-    res.status(200).json(safeUser);
+    res.status(200).json(toSafeUser(req.user));
 }
 
 /**
@@ -251,11 +345,21 @@ export function init(app) {
         done(null, JSON.stringify(user));
     });
 
-    passport.deserializeUser(async (serialized: string, done) => {
+    passport.deserializeUser(async (serialized: unknown, done) => {
         try {
-            const parsed = JSON.parse(serialized);
-            if (parsed.id) {
-                const dbUser = await getUserById(parsed.id);
+            const parsed =
+                typeof serialized === 'string'
+                    ? JSON.parse(serialized)
+                    : serialized;
+            if (
+                parsed &&
+                typeof parsed === 'object' &&
+                'id' in parsed &&
+                (parsed as { id?: unknown }).id
+            ) {
+                const dbUser = await getUserById(
+                    String((parsed as { id: unknown }).id),
+                );
                 if (dbUser) {
                     return done(null, {
                         id: dbUser.id,
@@ -266,7 +370,7 @@ export function init(app) {
                     });
                 }
             }
-            return done(null, parsed);
+            return done(null, false);
         } catch (e) {
             return done(e);
         }

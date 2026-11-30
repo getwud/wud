@@ -88,6 +88,18 @@ describe('Container Store (SQLite)', () => {
         expect(history[1].tag).toBe('1.1.0');
     });
 
+    test('updateContainer should pass the previous container version to the event', () => {
+        container.insertContainer(sampleContainer);
+
+        const spyEvent = jest.spyOn(event, 'emitContainerUpdated');
+        container.updateContainer({ ...sampleContainer, name: 'renamed' });
+
+        expect(spyEvent).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'renamed' }),
+            expect.objectContaining({ name: 'test' }),
+        );
+    });
+
     test('updateContainer with same result should touch timestamp without duplicating history', () => {
         container.insertContainer(sampleContainer);
 
@@ -143,6 +155,47 @@ describe('Container Store (SQLite)', () => {
     test('getContainer should return undefined when not found', () => {
         const result = container.getContainer('non-existent-id');
         expect(result).toBeUndefined();
+    });
+
+    test('getContainers should filter by the installed image tag, not the update candidate', () => {
+        container.insertContainer(sampleContainer);
+        container.insertContainer({
+            ...sampleContainer,
+            id: 'other-tag',
+            image: {
+                ...sampleContainer.image,
+                tag: { value: '2.0.0', semver: true },
+            },
+        });
+
+        expect(
+            container.getContainers({ tag: '1.0.0' }).map((c) => c.id),
+        ).toEqual([sampleContainer.id]);
+        expect(container.getContainers({ tag: '1.1.0' })).toEqual([]);
+        expect(container.getContainers({ tag: 'missing' })).toEqual([]);
+    });
+
+    test('getContainers should combine image tag and existing query filters', () => {
+        container.insertContainer(sampleContainer);
+        container.insertContainer({
+            ...sampleContainer,
+            id: 'other-watcher',
+            watcher: 'remote',
+        });
+
+        expect(
+            container
+                .getContainers({
+                    tag: '1.0.0',
+                    watcher: 'docker-local',
+                    status: 'running',
+                    updateAvailable: true,
+                })
+                .map((c) => c.id),
+        ).toEqual([sampleContainer.id]);
+        expect(
+            container.getContainers({ tag: '1.0.0', status: 'exited' }),
+        ).toEqual([]);
     });
 
     test('deleteContainer should delete container and emit an event', () => {
@@ -465,5 +518,264 @@ describe('Container Store (SQLite)', () => {
             version: '2.0',
             release: 'candidate',
         });
+    });
+
+    test('getContainers and getContainer should gracefully handle invalid documentationUrl in labels or corrupt DB rows without crashing', () => {
+        const rawWithInvalidDoc = {
+            ...sampleContainer,
+            id: 'container-corrupt-doc',
+            labels: {
+                'wud.link.doc': 'not-a-valid-uri',
+            },
+        };
+
+        expect(() =>
+            container.insertContainer(rawWithInvalidDoc),
+        ).not.toThrow();
+
+        const fetched = container.getContainer('container-corrupt-doc');
+        expect(fetched).toBeDefined();
+        expect(fetched?.documentationUrl).toBeUndefined();
+
+        const allContainers = container.getContainers();
+        expect(
+            allContainers.some((c) => c.id === 'container-corrupt-doc'),
+        ).toBe(true);
+    });
+
+    test('cooldown transition in store should accurately reflect history and transition status (#1445)', async () => {
+        const { hasTransitionedOutOfCooldown } =
+            await import('../model/container');
+
+        // 1. Insert container during cooldown (created 1 hour ago, delay 2 days)
+        const initialCreated = new Date(Date.now() - 3600 * 1000).toISOString();
+        const containerDuringCooldown = {
+            ...sampleContainer,
+            id: 'container-cooldown-transition',
+            delay: '2d',
+            result: {
+                tag: '2.0.0',
+                created: initialCreated,
+            },
+        };
+
+        container.insertContainer(containerDuringCooldown);
+        const inDb1 = container.getContainer('container-cooldown-transition');
+        expect(inDb1).toBeDefined();
+        expect(inDb1?.isCoolingDown).toBe(true);
+        expect(inDb1?.updateAvailable).toBe(false);
+        expect(inDb1?.persistedUpdateAvailable).toBe(false);
+        expect(inDb1?.checkedAt).toBeDefined();
+
+        // 2. Cooldown expires: remote created is shifted to 3 days ago
+        const expiredCreated = new Date(
+            Date.now() - 3 * 24 * 3600 * 1000,
+        ).toISOString();
+        const containerWithExpiredCooldown = {
+            ...sampleContainer,
+            id: 'container-cooldown-transition',
+            delay: '2d',
+            result: {
+                tag: '2.0.0',
+                created: expiredCreated,
+            },
+        };
+
+        // When container in DB is checked against expired created:
+        // Set the result in DB to the expired one (as if watcher discovered it 3 days ago)
+        // With checkedAt from earlier (during cooldown)
+        const containerInDbDuringCooldown = {
+            ...inDb1,
+            result: {
+                tag: '2.0.0',
+                created: expiredCreated,
+            },
+            // checkedAt was recorded during cooldown (e.g. 2.5 days ago)
+            checkedAt: new Date(
+                Date.now() - 2.5 * 24 * 3600 * 1000,
+            ).toISOString(),
+        };
+
+        const validatedWithResult = (
+            await import('../model/container')
+        ).validate(containerWithExpiredCooldown);
+        expect(validatedWithResult.isCoolingDown).toBe(false);
+        expect(validatedWithResult.updateAvailable).toBe(true);
+
+        expect(
+            hasTransitionedOutOfCooldown(
+                containerInDbDuringCooldown as any,
+                validatedWithResult,
+            ),
+        ).toBe(true);
+
+        // 3. Store updates the container with the new result
+        container.updateContainer(validatedWithResult);
+
+        // 4. On subsequent check, container in DB has updated checkedAt and updateAvailable: true
+        const inDbAfterUpdate = container.getContainer(
+            'container-cooldown-transition',
+        );
+        expect(inDbAfterUpdate?.persistedUpdateAvailable).toBe(true);
+        expect(
+            hasTransitionedOutOfCooldown(
+                inDbAfterUpdate as any,
+                validatedWithResult,
+            ),
+        ).toBe(false);
+    });
+
+    test('insertContainer and updateContainer should persist update candidates per kind', () => {
+        const containerWithCandidates = {
+            ...sampleContainer,
+            id: 'container-candidates-store-test',
+            result: {
+                tag: '2024.12.1',
+                candidates: { minor: '2024.12.1', patch: '2024.07.3' },
+            },
+        };
+
+        container.insertContainer(containerWithCandidates);
+        expect(
+            container.getContainer('container-candidates-store-test')?.result
+                ?.candidates,
+        ).toEqual({ minor: '2024.12.1', patch: '2024.07.3' });
+
+        // Same main result (touch path) with new candidates
+        container.updateContainer({
+            ...containerWithCandidates,
+            result: {
+                tag: '2024.12.1',
+                candidates: { minor: '2024.12.1', patch: '2024.07.4' },
+            },
+        });
+        expect(
+            container.getContainer('container-candidates-store-test')?.result
+                ?.candidates,
+        ).toEqual({ minor: '2024.12.1', patch: '2024.07.4' });
+
+        // Candidates disappear when no longer reported
+        container.updateContainer({
+            ...containerWithCandidates,
+            result: { tag: '2024.12.1' },
+        });
+        expect(
+            container.getContainer('container-candidates-store-test')?.result
+                ?.candidates,
+        ).toBeUndefined();
+    });
+
+    test('insertContainer and updateContainer should persist and retrieve version on image and result', () => {
+        const containerWithVersion = {
+            ...sampleContainer,
+            id: 'container-version-store-test',
+            image: {
+                ...sampleContainer.image,
+                version: '1.2.3',
+            },
+            result: {
+                tag: 'latest',
+                digest: 'sha256:new',
+                version: '1.2.4',
+            },
+        };
+
+        const inserted = container.insertContainer(containerWithVersion);
+        expect(inserted.image.version).toBe('1.2.3');
+        expect(inserted.result?.version).toBe('1.2.4');
+
+        const fetched = container.getContainer('container-version-store-test');
+        expect(fetched?.image.version).toBe('1.2.3');
+        expect(fetched?.result?.version).toBe('1.2.4');
+
+        const history = container.getContainerHistory(
+            'container-version-store-test',
+        );
+        expect(history[0].version).toBe('1.2.4');
+
+        // Update container with new version
+        const updated = container.updateContainer({
+            ...containerWithVersion,
+            image: {
+                ...containerWithVersion.image,
+                version: '1.2.4',
+            },
+            result: {
+                tag: 'latest',
+                digest: 'sha256:newer',
+                version: '2.0.0',
+            },
+        });
+        expect(updated.image.version).toBe('1.2.4');
+        expect(updated.result?.version).toBe('2.0.0');
+
+        const fetchedUpdated = container.getContainer(
+            'container-version-store-test',
+        );
+        expect(fetchedUpdated?.image.version).toBe('1.2.4');
+        expect(fetchedUpdated?.result?.version).toBe('2.0.0');
+
+        const historyUpdated = container.getContainerHistory(
+            'container-version-store-test',
+        );
+        expect(historyUpdated.length).toBe(2);
+        expect(historyUpdated[0].version).toBe('2.0.0');
+    });
+
+    test('insertContainer and updateContainer should persist and retrieve image.upstream (#664)', () => {
+        const upstream = {
+            ref: 'caddy',
+            source: 'label',
+            name: 'library/caddy',
+            registry: { name: 'hub', url: 'https://registry-1.docker.io/v2' },
+            tag: '2.9.1-alpine',
+        };
+        const containerWithUpstream = {
+            ...sampleContainer,
+            id: 'container-upstream-store-test',
+            image: {
+                ...sampleContainer.image,
+                upstream,
+            },
+        };
+
+        const inserted = container.insertContainer(containerWithUpstream);
+        expect(inserted.image.upstream).toEqual(upstream);
+
+        const fetched = container.getContainer('container-upstream-store-test');
+        expect(fetched?.image.upstream).toEqual(upstream);
+
+        const updatedUpstream = {
+            ...upstream,
+            ref: 'caddy:2.9.2',
+            tag: '2.9.2',
+        };
+        const updated = container.updateContainer({
+            ...containerWithUpstream,
+            image: {
+                ...containerWithUpstream.image,
+                upstream: updatedUpstream,
+            },
+        });
+        expect(updated.image.upstream).toEqual(updatedUpstream);
+        expect(
+            container.getContainer('container-upstream-store-test')?.image
+                .upstream,
+        ).toEqual(updatedUpstream);
+
+        // Removing the declaration clears the persisted value
+        container.updateContainer({
+            ...containerWithUpstream,
+            image: { ...containerWithUpstream.image, upstream: undefined },
+        });
+        expect(
+            container.getContainer('container-upstream-store-test')?.image
+                .upstream,
+        ).toBeUndefined();
+
+        // The API shape keeps the field as well
+        expect(
+            container.completeContainerShapeForApi(inserted).image.upstream,
+        ).toEqual(upstream);
     });
 });

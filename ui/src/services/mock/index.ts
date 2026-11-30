@@ -203,14 +203,23 @@ export const mockService = {
       configuration: {
         threshold: t.configuration.threshold || "all",
       },
+      supportsBatch: t.type !== "mqtt",
     }));
   },
 
-  async runContainerTrigger({ containerId, triggerType, triggerName }: any) {
+  async runContainerTrigger({ containerId, triggerType, triggerName, overrideCooldown }: any) {
     await delay(500);
     return {
       status: 200,
-      message: `Trigger ${triggerType}.${triggerName} executed for container ${containerId}`,
+      message: `Trigger ${triggerType}.${triggerName} executed for container ${containerId}${overrideCooldown ? ' (cooldown overridden)' : ''}`,
+    };
+  },
+
+  async runContainerTriggerBatch({ containerIds, triggerType, triggerName, overrideCooldown }: any) {
+    await delay(500);
+    return {
+      status: 200,
+      message: `Trigger ${triggerType}.${triggerName} executed for containers ${(containerIds || []).join(', ')}${overrideCooldown ? ' (cooldown overridden)' : ''}`,
     };
   },
 
@@ -277,6 +286,9 @@ export const mockService = {
 
   async updateUser(id: string, data: any): Promise<UserItem> {
     await delay(100);
+    if (data?.revokeTokens === true) {
+      tokensState = tokensState.filter((t) => t.userId !== id);
+    }
     const found = usersState.find((u) => u.id === id);
     if (found) {
       if (data.role) found.role = data.role;
@@ -287,6 +299,16 @@ export const mockService = {
       username: "updated-user",
       role: (data.role as "admin" | "rw" | "ro") || "ro",
       provider: "local",
+    };
+  },
+
+  async revokeUserTokens(id: string): Promise<{ message: string; revokedCount: number }> {
+    await delay(100);
+    const before = tokensState.length;
+    tokensState = tokensState.filter((t) => t.userId !== id);
+    return {
+      message: "API tokens revoked successfully",
+      revokedCount: before - tokensState.length,
     };
   },
 
@@ -311,11 +333,24 @@ export const mockService = {
     return { ...currentUser };
   },
 
-  async updatePassword(currentPassword?: string, newPassword?: string) {
+  async updatePassword(
+    currentPassword?: string,
+    newPassword?: string,
+    options?: { revokeTokens?: boolean },
+  ) {
     void currentPassword;
     void newPassword;
     await delay(100);
+    if (options?.revokeTokens === true) {
+      const currentId = currentUser?.id || "user-admin-1";
+      tokensState = tokensState.filter((t) => t.userId !== currentId);
+    }
     return { message: "Password updated successfully" };
+  },
+
+  async revokeOtherSessions(): Promise<{ message: string; revokedCount: number }> {
+    await delay(100);
+    return { message: "Other sessions revoked successfully", revokedCount: 0 };
   },
 
   async listTokens(): Promise<ApiTokenItem[]> {

@@ -1,10 +1,12 @@
 import fs from 'fs/promises';
 import mqtt, { IClientOptions, MqttClient } from 'mqtt';
-import Trigger, { TriggerConfiguration } from '../Trigger';
+import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
 import Hass from './Hass';
 import {
     registerContainerAdded,
     registerContainerUpdated,
+    unregisterContainerAdded,
+    unregisterContainerUpdated,
 } from '../../../event';
 import { Container, flatten } from '../../../model/container';
 import { isOneshot } from '../../../runtime/mode';
@@ -33,6 +35,8 @@ export interface MqqtConfiguration extends TriggerConfiguration {
         enabled: boolean;
         prefix: string;
         discovery: boolean;
+        entities: 'all' | 'summary';
+        discovery_entities?: 'all' | 'summary';
         deviceid: string;
         devicename: string;
     };
@@ -74,6 +78,23 @@ class Mqtt extends Trigger {
                         is: true,
                         then: this.joi.boolean().default(true),
                     }),
+                    entities: this.joi
+                        .string()
+                        .valid('all', 'summary')
+                        .when('discovery_entities', {
+                            is: this.joi.exist(),
+                            then: this.joi
+                                .string()
+                                .valid('all', 'summary')
+                                .default(this.joi.ref('discovery_entities')),
+                            otherwise: this.joi
+                                .string()
+                                .valid('all', 'summary')
+                                .default('all'),
+                        }),
+                    discovery_entities: this.joi
+                        .string()
+                        .valid('all', 'summary'),
                     deviceid: this.joi.string().default('wud'),
                     devicename: this.joi.string().default('wud'),
                 })
@@ -81,6 +102,8 @@ class Mqtt extends Trigger {
                     enabled: false,
                     prefix: hassDefaultPrefix,
                     discovery: false,
+                    entities: 'all',
+                    discovery_entities: 'all',
                     deviceid: 'wud',
                     devicename: 'wud',
                 }),
@@ -181,7 +204,13 @@ class Mqtt extends Trigger {
         });
 
         this.client.on('error', (error: mqtt.ErrorWithReasonCode) => {
-            this.log.debug(`MQTT client error ${error.code}`);
+            const message =
+                error?.code &&
+                error?.message &&
+                !error.message.includes(error.code.toString())
+                    ? `${error.message} (${error.code})`
+                    : error?.message || error?.code || error;
+            this.log.error(`MQTT client error (${message})`);
         });
 
         this.client.on('end', () => {
@@ -193,9 +222,35 @@ class Mqtt extends Trigger {
         if (this.hass) {
             this.hass.init(this.client);
         }
-        registerContainerAdded((container) => this.trigger(container));
-        registerContainerUpdated((container) => this.trigger(container));
+        registerContainerAdded(this.onContainerAdded);
+        registerContainerUpdated(this.onContainerUpdated);
     }
+
+    private onContainerAdded = async (container: Container): Promise<void> => {
+        try {
+            await this.trigger(container);
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.warn(
+                `Cannot publish container added to MQTT (${message})`,
+            );
+            this.log.debug(e);
+        }
+    };
+
+    private onContainerUpdated = async (
+        container: Container,
+    ): Promise<void> => {
+        try {
+            await this.trigger(container);
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.warn(
+                `Cannot publish container updated to MQTT (${message})`,
+            );
+            this.log.debug(e);
+        }
+    };
 
     /**
      * Send an MQTT message with new image version details.
@@ -203,19 +258,31 @@ class Mqtt extends Trigger {
      * @param container the container
      */
     async trigger(container: Container) {
+        if (!this.client || !this.client.connected) {
+            throw new Error('MQTT client is not connected');
+        }
         const containerTopic = getContainerTopic({
             baseTopic: this.configuration.topic,
             container,
         });
 
         this.log.debug(`Publish container result to ${containerTopic}`);
-        this.client.publish(
-            containerTopic,
-            JSON.stringify(flatten(container)),
-            {
-                retain: true,
-            },
-        );
+        return new Promise<void>((resolve, reject) => {
+            this.client.publish(
+                containerTopic,
+                JSON.stringify(flatten(container)),
+                {
+                    retain: true,
+                },
+                (err) => {
+                    if (err) {
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                },
+            );
+        });
     }
 
     /**
@@ -227,13 +294,41 @@ class Mqtt extends Trigger {
     }
 
     /**
+     * MQTT publishes one topic per container: no batch execution.
+     */
+    supportsBatch(): boolean {
+        return false;
+    }
+
+    /**
+     * This trigger supports rollback notifications.
+     */
+    supportsRollbackNotifications(): boolean {
+        return true;
+    }
+
+    /**
+     * Publish a rollback report on the `<topic>/rollback` MQTT topic.
+     * @param rollbackReport the rollback report
+     */
+    async triggerRollback(rollbackReport: RollbackReport) {
+        const rollbackTopic = `${this.configuration.topic}/rollback`;
+        this.log.debug(`Publish rollback report to ${rollbackTopic}`);
+        this.client.publish(rollbackTopic, JSON.stringify(rollbackReport));
+    }
+
+    /**
      * Deregister the component
      */
     async deregisterComponent(): Promise<void> {
+        unregisterContainerAdded(this.onContainerAdded);
+        unregisterContainerUpdated(this.onContainerUpdated);
         if (this.hass && !isOneshot()) {
             this.hass.updateConnectionStatusSensor(false);
         }
-        this.client.end(true);
+        if (this.client && typeof this.client.end === 'function') {
+            this.client.end(true);
+        }
     }
 }
 

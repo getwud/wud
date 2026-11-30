@@ -19,6 +19,22 @@ export function createCollections() {
     log.debug('Using SQLite store: tables managed via DDL migrations');
 }
 
+/**
+ * Normalize SQLite CURRENT_TIMESTAMP string to standard ISO-8601 string.
+ */
+export function normalizeSqliteTimestamp(
+    ts?: string | null,
+): string | undefined {
+    if (!ts) {
+        return undefined;
+    }
+    const isoString = ts.includes('T')
+        ? ts
+        : ts.replace(' ', 'T') + (ts.endsWith('Z') ? '' : 'Z');
+    const parsed = new Date(isoString).getTime();
+    return isNaN(parsed) ? undefined : new Date(parsed).toISOString();
+}
+
 function buildContainerFromRows(
     containerRow: typeof schema.containers.$inferSelect,
     imageRow?: typeof schema.containerImages.$inferSelect,
@@ -43,6 +59,7 @@ function buildContainerFromRows(
         snoozedVersion: containerRow.snoozedVersion ?? undefined,
         snoozedUntil: containerRow.snoozedUntil ?? undefined,
         delay: containerRow.delay ?? undefined,
+        updatedAt: normalizeSqliteTimestamp(containerRow.updatedAt),
     };
 
     if (imageRow) {
@@ -66,6 +83,8 @@ function buildContainerFromRows(
             os: imageRow.os,
             variant: imageRow.variant ?? undefined,
             created: imageRow.created ?? undefined,
+            version: imageRow.version ?? undefined,
+            upstream: imageRow.upstream ?? undefined,
         };
     }
 
@@ -75,7 +94,9 @@ function buildContainerFromRows(
                 tag: historyRow.tag ?? undefined,
                 digest: historyRow.digest ?? undefined,
                 created: historyRow.created ?? undefined,
+                version: historyRow.version ?? undefined,
                 link: historyRow.link ?? undefined,
+                candidates: historyRow.candidates ?? undefined,
             };
         }
         if (historyRow.errorMessage) {
@@ -83,11 +104,15 @@ function buildContainerFromRows(
                 message: historyRow.errorMessage,
             };
         }
+        if (historyRow.checkedAt) {
+            raw.checkedAt = normalizeSqliteTimestamp(historyRow.checkedAt);
+        }
         if (
             historyRow.updateAvailable !== undefined &&
             historyRow.updateAvailable !== null
         ) {
             raw.updateAvailable = Boolean(historyRow.updateAvailable);
+            raw.persistedUpdateAvailable = Boolean(historyRow.updateAvailable);
         }
         if (historyRow.updateKind) {
             raw.updateKind = {
@@ -99,7 +124,21 @@ function buildContainerFromRows(
         }
     }
 
-    return validateContainer(raw);
+    try {
+        return validateContainer(raw);
+    } catch (e: any) {
+        log.warn(
+            `Error validating container ${containerRow.id} from database: ${e.message}. Attempting recovery without invalid URL fields.`,
+        );
+        delete raw.documentationUrl;
+        delete raw.changelogUrl;
+        delete raw.upstreamUrl;
+        if (raw.result) {
+            delete raw.result.changelogUrl;
+            delete raw.result.link;
+        }
+        return validateContainer(raw);
+    }
 }
 
 /**
@@ -154,6 +193,8 @@ export function completeContainerShapeForApi(container: Container): Container {
             os: container.image.os,
             variant: container.image.variant ?? undefined,
             created: container.image.created ?? undefined,
+            version: container.image.version ?? undefined,
+            upstream: container.image.upstream ?? undefined,
         };
     }
 
@@ -162,7 +203,9 @@ export function completeContainerShapeForApi(container: Container): Container {
             tag: container.result.tag ?? undefined,
             digest: container.result.digest ?? undefined,
             created: container.result.created ?? undefined,
+            version: container.result.version ?? undefined,
             link: container.result.link ?? undefined,
+            candidates: container.result.candidates ?? undefined,
         };
     }
 
@@ -173,6 +216,15 @@ export function completeContainerShapeForApi(container: Container): Container {
     }
 
     raw.updateAvailable = container.updateAvailable;
+    if (container.checkedAt) {
+        raw.checkedAt = container.checkedAt;
+    }
+    if (container.updatedAt) {
+        raw.updatedAt = container.updatedAt;
+    }
+    if (container.persistedUpdateAvailable !== undefined) {
+        raw.persistedUpdateAvailable = container.persistedUpdateAvailable;
+    }
     if (container.updateKind) {
         raw.updateKind = {
             kind: container.updateKind.kind,
@@ -234,6 +286,8 @@ export function insertContainer(container: any): Container {
                 os: containerToSave.image.os,
                 variant: containerToSave.image.variant,
                 created: containerToSave.image.created,
+                version: containerToSave.image.version,
+                upstream: containerToSave.image.upstream,
             })
             .run();
     }
@@ -246,7 +300,9 @@ export function insertContainer(container: any): Container {
                 tag: containerToSave.result?.tag,
                 digest: containerToSave.result?.digest,
                 created: containerToSave.result?.created,
+                version: containerToSave.result?.version,
                 link: containerToSave.result?.link,
+                candidates: containerToSave.result?.candidates,
                 updateAvailable: containerToSave.updateAvailable,
                 updateKind: containerToSave.updateKind?.kind,
                 localValue: containerToSave.updateKind?.localValue,
@@ -267,6 +323,8 @@ export function insertContainer(container: any): Container {
 export function updateContainer(container: any): Container {
     const containerToReturn = validateContainer(container);
     const db = getDb();
+    // Listeners keyed by name (MQTT topics) need the old one to clean up after a rename.
+    const previousContainer = getContainer(containerToReturn.id);
 
     // 1. Update or upsert container record
     db.insert(schema.containers)
@@ -340,6 +398,8 @@ export function updateContainer(container: any): Container {
                 os: containerToReturn.image.os,
                 variant: containerToReturn.image.variant,
                 created: containerToReturn.image.created,
+                version: containerToReturn.image.version,
+                upstream: containerToReturn.image.upstream,
             })
             .onConflictDoUpdate({
                 target: schema.containerImages.containerId,
@@ -357,6 +417,9 @@ export function updateContainer(container: any): Container {
                     os: containerToReturn.image.os,
                     variant: containerToReturn.image.variant,
                     created: containerToReturn.image.created,
+                    version: containerToReturn.image.version,
+                    // null (not undefined) so a removed declaration is cleared
+                    upstream: containerToReturn.image.upstream ?? null,
                 },
             })
             .run();
@@ -386,9 +449,19 @@ export function updateContainer(container: any): Container {
                 (containerToReturn.error?.message ?? null);
 
         if (isSameAsLatest) {
-            // Simply update checked_at on the existing record
+            // Simply update checked_at on the existing record, and keep result metadata and updateAvailable in sync
             db.update(schema.containerResultsHistory)
-                .set({ checkedAt: sql`CURRENT_TIMESTAMP` })
+                .set({
+                    checkedAt: sql`CURRENT_TIMESTAMP`,
+                    created: containerToReturn.result?.created,
+                    version: containerToReturn.result?.version,
+                    candidates: containerToReturn.result?.candidates ?? null,
+                    updateAvailable: containerToReturn.updateAvailable,
+                    updateKind: containerToReturn.updateKind?.kind,
+                    localValue: containerToReturn.updateKind?.localValue,
+                    remoteValue: containerToReturn.updateKind?.remoteValue,
+                    semverDiff: containerToReturn.updateKind?.semverDiff,
+                })
                 .where(eq(schema.containerResultsHistory.id, latestHistory.id))
                 .run();
         } else {
@@ -399,7 +472,9 @@ export function updateContainer(container: any): Container {
                     tag: containerToReturn.result?.tag,
                     digest: containerToReturn.result?.digest,
                     created: containerToReturn.result?.created,
+                    version: containerToReturn.result?.version,
                     link: containerToReturn.result?.link,
+                    candidates: containerToReturn.result?.candidates,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
                     localValue: containerToReturn.updateKind?.localValue,
@@ -411,7 +486,7 @@ export function updateContainer(container: any): Container {
         }
     }
 
-    emitContainerUpdated(containerToReturn);
+    emitContainerUpdated(containerToReturn, previousContainer);
     return containerToReturn;
 }
 
@@ -450,7 +525,12 @@ export function getContainer(id: string): Container | undefined {
         .limit(1)
         .get();
 
-    return buildContainerFromRows(containerRow, imageRow, historyRow);
+    try {
+        return buildContainerFromRows(containerRow, imageRow, historyRow);
+    } catch (e: any) {
+        log.warn(`Corrupted container ${id} in store: ${e.message}`);
+        return undefined;
+    }
 }
 
 /**
@@ -466,32 +546,48 @@ export function getContainers(query: Record<string, any> = {}): Container[] {
 
     const containerRows = db.select().from(schema.containers).all();
 
-    let containerList = containerRows.map((containerRow) => {
-        const imageRow = db
-            .select()
-            .from(schema.containerImages)
-            .where(eq(schema.containerImages.containerId, containerRow.id))
-            .get();
+    let containerList: Container[] = [];
+    for (const containerRow of containerRows) {
+        try {
+            const imageRow = db
+                .select()
+                .from(schema.containerImages)
+                .where(eq(schema.containerImages.containerId, containerRow.id))
+                .get();
 
-        const historyRow = db
-            .select()
-            .from(schema.containerResultsHistory)
-            .where(
-                eq(schema.containerResultsHistory.containerId, containerRow.id),
-            )
-            .orderBy(desc(schema.containerResultsHistory.id))
-            .limit(1)
-            .get();
+            const historyRow = db
+                .select()
+                .from(schema.containerResultsHistory)
+                .where(
+                    eq(
+                        schema.containerResultsHistory.containerId,
+                        containerRow.id,
+                    ),
+                )
+                .orderBy(desc(schema.containerResultsHistory.id))
+                .limit(1)
+                .get();
 
-        return buildContainerFromRows(containerRow, imageRow, historyRow);
-    });
+            containerList.push(
+                buildContainerFromRows(containerRow, imageRow, historyRow),
+            );
+        } catch (e: any) {
+            log.warn(
+                `Skipping corrupted container record ${containerRow.id} from store: ${e.message}`,
+            );
+        }
+    }
 
     // In-memory filter for any query attributes
     if (query && Object.keys(query).length > 0) {
         containerList = containerList.filter((container) => {
-            return Object.entries(query).every(
-                ([k, v]) => (container as any)[k] === v,
-            );
+            return Object.entries(query).every(([key, value]) => {
+                const actual =
+                    key === 'tag'
+                        ? container.image?.tag?.value
+                        : container[key as keyof Container];
+                return actual === value;
+            });
         });
     }
 

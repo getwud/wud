@@ -5,9 +5,19 @@ import Docker, {
     reconcileLabels,
     reconcileCmd,
     reconcileEntrypoint,
+    areHealthcheckValuesEqual,
+    reconcileHealthcheck,
+    createPullProgressLogger,
+    isPullRateLimited,
+    getPullRetryAfterMs,
+    getEndpointIPv4Address,
+    isDockerGeneratedMacAddress,
+    shouldForwardMacAddress,
 } from './Docker';
 import { HookManager } from '../../hooks/HookManager';
 import log from '../../../log';
+import Trigger from '../Trigger';
+import * as event from '../../../event';
 
 const configurationValid = {
     prune: false,
@@ -20,6 +30,10 @@ const configurationValid = {
     autoremovetimeout: 10000,
     selfupdate: false,
     selfupdatetimeout: 120000,
+    rollback: false,
+    rollbackwindow: 300000,
+    rollbackinterval: 10000,
+    rollbackgrace: 10000,
     simpletitle:
         'New ${container.updateKind.kind} found for container ${container.name}',
     simplebody:
@@ -114,8 +128,10 @@ jest.mock('../../../registry', () => ({
             registry: {
                 hub: {
                     getAuthPull: async () => undefined,
+                    withPullPermit: (pull) => pull(),
+                    deferPulls: () => undefined,
                     getImageFullName: (image, tagOrDigest) =>
-                        `${image.registry.url}/${image.name}:${tagOrDigest}`,
+                        `${image.registry.url}/${image.name}${tagOrDigest && tagOrDigest.includes(':') ? '@' : ':'}${tagOrDigest}`,
                 },
             },
         };
@@ -129,7 +145,18 @@ beforeEach(async () => {
 test('validateConfiguration should return validated configuration when valid', async () => {
     const validatedConfiguration =
         docker.validateConfiguration(configurationValid);
-    expect(validatedConfiguration).toStrictEqual(configurationValid);
+    expect(validatedConfiguration).toStrictEqual({
+        ...configurationValid,
+        preload: false,
+        rollbacktitle: Trigger.DEFAULT_ROLLBACK_TITLE,
+        events: ['available'],
+        successtitle: 'Update SUCCESS for ${container.name}',
+        successbody:
+            'Container ${container.name} has been successfully updated.',
+        failuretitle: 'Update FAILED for ${container.name}',
+        failurebody: 'Container ${container.name} update failed: ${error}',
+        rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+    });
 });
 
 test('validateConfiguration should throw error when invalid', async () => {
@@ -138,7 +165,7 @@ test('validateConfiguration should throw error when invalid', async () => {
     };
     expect(() => {
         docker.validateConfiguration(configuration);
-    }).toThrowError(ValidationError);
+    }).toThrow(ValidationError);
 });
 
 test('getWatcher should return watcher responsible for a container', async () => {
@@ -170,7 +197,7 @@ test('getCurrentContainer should throw error when error occurs', async () => {
                 id: 'unknown',
             },
         ),
-    ).rejects.toThrowError('Error when getting container');
+    ).rejects.toThrow('Error when getting container');
 });
 
 test('inspectContainer should return container details from dockerApi', async () => {
@@ -192,7 +219,7 @@ test('inspectContainer should throw error when error occurs', async () => {
             },
             log,
         ),
-    ).rejects.toThrowError('No container');
+    ).rejects.toThrow('No container');
 });
 
 test('stopContainer should stop container from dockerApi', async () => {
@@ -218,7 +245,7 @@ test('stopContainer should throw error when error occurs', async () => {
             'id',
             log,
         ),
-    ).rejects.toThrowError('No container');
+    ).rejects.toThrow('No container');
 });
 
 test('removeContainer should stop container from dockerApi', async () => {
@@ -244,7 +271,7 @@ test('removeContainer should throw error when error occurs', async () => {
             'id',
             log,
         ),
-    ).rejects.toThrowError('No container');
+    ).rejects.toThrow('No container');
 });
 
 test('waitContainerRemoved should wait for the container to be removed from dockerApi', async () => {
@@ -270,7 +297,7 @@ test('waitContainerRemoved should throw error when error occurs', async () => {
             'id',
             log,
         ),
-    ).rejects.toThrowError('No container');
+    ).rejects.toThrow('No container');
 });
 
 test('startContainer should stop container from dockerApi', async () => {
@@ -294,7 +321,7 @@ test('startContainer should throw error when error occurs', async () => {
             'name',
             log,
         ),
-    ).rejects.toThrowError('No container');
+    ).rejects.toThrow('No container');
 });
 
 test('createContainer should stop container from dockerApi', async () => {
@@ -320,7 +347,7 @@ test('createContainer should throw error when error occurs', async () => {
             'name',
             log,
         ),
-    ).rejects.toThrowError('Error when creating container');
+    ).rejects.toThrow('Error when creating container');
 });
 
 test('pull should pull image from dockerApi', async () => {
@@ -342,7 +369,368 @@ test('pull should throw error when error occurs', async () => {
             'test/test:unknown',
             log,
         ),
-    ).rejects.toThrowError('Error when pulling image');
+    ).rejects.toThrow('Error when pulling image');
+});
+
+test('pullImage should throw error when followProgress encounters a stream error', async () => {
+    const streamError = new Error('Stream connection lost');
+    const mockDockerApi = {
+        pull: jest.fn().mockResolvedValue({}),
+        modem: {
+            followProgress: jest.fn((_stream, onFinished) => {
+                onFinished(streamError);
+            }),
+        },
+    };
+
+    await expect(
+        docker.pullImage(mockDockerApi, undefined, 'test/test:1.2.3', log),
+    ).rejects.toThrow('Stream connection lost');
+});
+
+test('pullImage should throw error when followProgress output contains error', async () => {
+    const mockDockerApi = {
+        pull: jest.fn().mockResolvedValue({}),
+        modem: {
+            followProgress: jest.fn((_stream, onFinished) => {
+                onFinished(null, [
+                    { status: 'Pulling fs layer' },
+                    {
+                        error: 'toomanyrequests: You have reached your pull rate limit.',
+                    },
+                ]);
+            }),
+        },
+    };
+
+    await expect(
+        docker.pullImage(mockDockerApi, undefined, 'test/test:1.2.3', log),
+    ).rejects.toThrow(
+        'toomanyrequests: You have reached your pull rate limit.',
+    );
+});
+
+test('pullImage should throw error when followProgress output contains errorDetail', async () => {
+    const mockDockerApi = {
+        pull: jest.fn().mockResolvedValue({}),
+        modem: {
+            followProgress: jest.fn((_stream, onFinished) => {
+                onFinished(null, [
+                    { status: 'Pulling fs layer' },
+                    {
+                        errorDetail: {
+                            message: 'failed to register layer: untar error',
+                        },
+                    },
+                ]);
+            }),
+        },
+    };
+
+    await expect(
+        docker.pullImage(mockDockerApi, undefined, 'test/test:1.2.3', log),
+    ).rejects.toThrow('failed to register layer: untar error');
+});
+
+test('pullImage should resolve when pull stream completes successfully without errors', async () => {
+    const mockDockerApi = {
+        pull: jest.fn().mockResolvedValue({}),
+        modem: {
+            followProgress: jest.fn((_stream, onFinished) => {
+                onFinished(null, [
+                    { status: 'Pulling fs layer' },
+                    { status: 'Downloading' },
+                    { status: 'Download complete' },
+                ]);
+            }),
+        },
+    };
+
+    await expect(
+        docker.pullImage(mockDockerApi, undefined, 'test/test:1.2.3', log),
+    ).resolves.toBeUndefined();
+});
+
+test('pullImage should pass onProgress callback to followProgress and log progress', async () => {
+    let capturedOnProgress;
+    const mockDockerApi = {
+        pull: jest.fn().mockResolvedValue({}),
+        modem: {
+            followProgress: jest.fn((_stream, onFinished, onProgress) => {
+                capturedOnProgress = onProgress;
+                if (onProgress) {
+                    onProgress({
+                        id: 'layer1',
+                        status: 'Downloading',
+                        progress: '[====> ] 20MB/50MB',
+                    });
+                    onProgress({
+                        id: 'layer1',
+                        status: 'Download complete',
+                    });
+                }
+                onFinished(null, [{ status: 'Download complete' }]);
+            }),
+        },
+    };
+
+    const mockLog = {
+        info: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+        debug: jest.fn(),
+    };
+
+    await docker.pullImage(
+        mockDockerApi,
+        undefined,
+        'test/test:1.2.3',
+        mockLog,
+    );
+
+    expect(capturedOnProgress).toBeDefined();
+    expect(mockLog.info).toHaveBeenCalledWith('Pull image test/test:1.2.3');
+    expect(mockLog.info).toHaveBeenCalledWith(
+        'Layer layer1: Downloading [====> ] 20MB/50MB',
+    );
+    expect(mockLog.info).toHaveBeenCalledWith(
+        'Layer layer1: Download complete',
+    );
+    expect(mockLog.info).toHaveBeenCalledWith(
+        'Image test/test:1.2.3 pulled with success',
+    );
+});
+
+describe('createPullProgressLogger', () => {
+    let mockLogger;
+
+    beforeEach(() => {
+        mockLogger = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+            debug: jest.fn(),
+        };
+    });
+
+    test('should ignore empty, null, or undefined events', () => {
+        const logger = createPullProgressLogger(mockLogger);
+        logger(null);
+        logger(undefined);
+        logger({});
+        expect(mockLogger.info).not.toHaveBeenCalled();
+    });
+
+    test('should log layer status changes immediately', () => {
+        const logger = createPullProgressLogger(mockLogger);
+        logger({ id: 'layer1', status: 'Pulling fs layer' });
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[=> ] 10MB/50MB',
+        });
+        logger({ id: 'layer1', status: 'Download complete' });
+        logger({
+            id: 'layer1',
+            status: 'Extracting',
+            progress: '[==> ] 20MB/50MB',
+        });
+        logger({ id: 'layer1', status: 'Pull complete' });
+
+        expect(mockLogger.info).toHaveBeenCalledTimes(5);
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            1,
+            'Layer layer1: Pulling fs layer',
+        );
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            2,
+            'Layer layer1: Downloading [=> ] 10MB/50MB',
+        );
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            3,
+            'Layer layer1: Download complete',
+        );
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            4,
+            'Layer layer1: Extracting [==> ] 20MB/50MB',
+        );
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            5,
+            'Layer layer1: Pull complete',
+        );
+    });
+
+    test('should calculate percentage when progressDetail is provided without progress string', () => {
+        const logger = createPullProgressLogger(mockLogger);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progressDetail: { current: 250, total: 1000 },
+        });
+
+        expect(mockLogger.info).toHaveBeenCalledWith(
+            'Layer layer1: Downloading [25%]',
+        );
+    });
+
+    test('should handle layer event without status', () => {
+        const logger = createPullProgressLogger(mockLogger);
+        logger({ id: 'layer1', progress: '[===> ] 30MB/50MB' });
+
+        expect(mockLogger.info).toHaveBeenCalledWith(
+            'Layer layer1 [===> ] 30MB/50MB',
+        );
+    });
+
+    test('should throttle in-progress updates within throttleMs', () => {
+        const nowSpy = jest.spyOn(Date, 'now');
+        nowSpy.mockReturnValue(10000);
+
+        const logger = createPullProgressLogger(mockLogger, 2000);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[> ] 10MB/50MB',
+        });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        // 500ms later: same status, updated progress -> throttled
+        nowSpy.mockReturnValue(10500);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[=> ] 15MB/50MB',
+        });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        // 1900ms later: same status, updated progress -> throttled
+        nowSpy.mockReturnValue(11900);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[==> ] 20MB/50MB',
+        });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        // 2000ms later: >= throttleMs -> logged
+        nowSpy.mockReturnValue(12000);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[===> ] 30MB/50MB',
+        });
+        expect(mockLogger.info).toHaveBeenCalledTimes(2);
+        expect(mockLogger.info).toHaveBeenLastCalledWith(
+            'Layer layer1: Downloading [===> ] 30MB/50MB',
+        );
+
+        nowSpy.mockRestore();
+    });
+
+    test('should not log duplicate events with same progress', () => {
+        const nowSpy = jest.spyOn(Date, 'now');
+        nowSpy.mockReturnValue(10000);
+
+        const logger = createPullProgressLogger(mockLogger, 2000);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[> ] 10MB/50MB',
+        });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        // 3000ms later, but exact same progress -> not logged
+        nowSpy.mockReturnValue(13000);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[> ] 10MB/50MB',
+        });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        nowSpy.mockRestore();
+    });
+
+    test('should not throttle when throttleMs is 0', () => {
+        const logger = createPullProgressLogger(mockLogger, 0);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[> ] 10MB/50MB',
+        });
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[=> ] 15MB/50MB',
+        });
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[==> ] 20MB/50MB',
+        });
+
+        expect(mockLogger.info).toHaveBeenCalledTimes(3);
+    });
+
+    test('should track multiple layers independently', () => {
+        const logger = createPullProgressLogger(mockLogger, 2000);
+        logger({
+            id: 'layer1',
+            status: 'Downloading',
+            progress: '[> ] 10MB/50MB',
+        });
+        logger({
+            id: 'layer2',
+            status: 'Downloading',
+            progress: '[> ] 5MB/20MB',
+        });
+
+        expect(mockLogger.info).toHaveBeenCalledWith(
+            'Layer layer1: Downloading [> ] 10MB/50MB',
+        );
+        expect(mockLogger.info).toHaveBeenCalledWith(
+            'Layer layer2: Downloading [> ] 5MB/20MB',
+        );
+    });
+
+    test('should log global status events and handle Status: prefix', () => {
+        const logger = createPullProgressLogger(mockLogger);
+        logger({ status: 'Pulling from library/ubuntu' });
+        logger({ status: 'Digest: sha256:123456' });
+        logger({ status: 'Status: Downloaded newer image for ubuntu:latest' });
+
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            1,
+            'Status: Pulling from library/ubuntu',
+        );
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            2,
+            'Status: Digest: sha256:123456',
+        );
+        expect(mockLogger.info).toHaveBeenNthCalledWith(
+            3,
+            'Status: Downloaded newer image for ubuntu:latest',
+        );
+    });
+
+    test('should throttle repeated global status events', () => {
+        const nowSpy = jest.spyOn(Date, 'now');
+        nowSpy.mockReturnValue(10000);
+
+        const logger = createPullProgressLogger(mockLogger, 2000);
+        logger({ status: 'Downloading', progress: '10%' });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        nowSpy.mockReturnValue(10500);
+        logger({ status: 'Downloading', progress: '15%' });
+        expect(mockLogger.info).toHaveBeenCalledTimes(1);
+
+        nowSpy.mockReturnValue(12500);
+        logger({ status: 'Downloading', progress: '25%' });
+        expect(mockLogger.info).toHaveBeenCalledTimes(2);
+
+        nowSpy.mockRestore();
+    });
 });
 
 test('removeImage should pull image from dockerApi', async () => {
@@ -362,7 +750,7 @@ test('removeImage should throw error when error occurs', async () => {
             'test/test:unknown',
             log,
         ),
-    ).rejects.toThrowError('Error when removing image');
+    ).rejects.toThrow('Error when removing image');
 });
 
 test('clone should clone an existing container spec', async () => {
@@ -393,7 +781,7 @@ test('clone should clone an existing container spec', async () => {
             a: 'a',
             b: 'b',
         },
-        Image: 'test/test:2.0.0',
+        Image: 'docker.io/test/test:2.0.0',
         configA: 'a',
         configB: 'b',
         name: 'test',
@@ -433,6 +821,312 @@ test('clone should remove hostname and exposed ports when network mode is contai
     expect(clone.Hostname).toBeUndefined();
     expect(clone.ExposedPorts).toBeUndefined();
     expect(clone.HostConfig.NetworkMode).toEqual('container:sidecar');
+});
+
+describe('MAC address handling on recreate (#1461)', () => {
+    // Docker derives the MAC of a bridge endpoint from its IPv4 address: 02:42:<ip as hex>
+    const generatedFor = (ip) =>
+        `02:42:${ip
+            .split('.')
+            .map((o) => Number(o).toString(16).padStart(2, '0'))
+            .join(':')}`;
+
+    describe('getEndpointIPv4Address', () => {
+        test('should prefer the live address over the IPAM request', () => {
+            expect(
+                getEndpointIPv4Address({
+                    IPAddress: '172.19.0.6',
+                    IPAMConfig: { IPv4Address: '172.19.0.50' },
+                }),
+            ).toEqual('172.19.0.6');
+        });
+
+        test('should fall back to the IPAM request when the container is stopped', () => {
+            expect(
+                getEndpointIPv4Address({
+                    IPAddress: '',
+                    IPAMConfig: { IPv4Address: '172.19.0.50' },
+                }),
+            ).toEqual('172.19.0.50');
+        });
+
+        test('should return undefined when there is no IPv4 address', () => {
+            expect(getEndpointIPv4Address(undefined)).toBeUndefined();
+            expect(getEndpointIPv4Address({ IPAddress: '' })).toBeUndefined();
+            expect(
+                getEndpointIPv4Address({
+                    GlobalIPv6Address: 'fd00::6',
+                    IPAMConfig: { IPv6Address: 'fd00::6' },
+                }),
+            ).toBeUndefined();
+        });
+    });
+
+    describe('isDockerGeneratedMacAddress', () => {
+        test('should recognize the MAC Docker derives from the IPv4 address', () => {
+            expect(
+                isDockerGeneratedMacAddress('02:42:ac:13:00:0c', '172.19.0.12'),
+            ).toBe(true);
+            expect(
+                isDockerGeneratedMacAddress('02:42:AC:13:00:0C', '172.19.0.12'),
+            ).toBe(true);
+            expect(
+                isDockerGeneratedMacAddress(
+                    '02:42:c0:a8:01:e7',
+                    '192.168.1.231',
+                ),
+            ).toBe(true);
+        });
+
+        test('should not match a MAC derived from a different address', () => {
+            expect(
+                isDockerGeneratedMacAddress('02:42:ac:13:00:0c', '172.19.0.6'),
+            ).toBe(false);
+        });
+
+        test('should not match a user-configured MAC', () => {
+            expect(
+                isDockerGeneratedMacAddress('de:ad:be:ef:00:01', '172.19.0.12'),
+            ).toBe(false);
+            expect(
+                isDockerGeneratedMacAddress('02:42:ac:13:00:0d', '172.19.0.12'),
+            ).toBe(false);
+        });
+
+        test('should return false when the MAC or the address is missing or malformed', () => {
+            expect(isDockerGeneratedMacAddress(undefined, '172.19.0.12')).toBe(
+                false,
+            );
+            expect(isDockerGeneratedMacAddress('', '172.19.0.12')).toBe(false);
+            expect(
+                isDockerGeneratedMacAddress('02:42:ac:13:00:0c', undefined),
+            ).toBe(false);
+            expect(isDockerGeneratedMacAddress('02:42:ac:13:00:0c', '')).toBe(
+                false,
+            );
+            expect(
+                isDockerGeneratedMacAddress('02:42:ac:13:00:0c', 'fd00::c'),
+            ).toBe(false);
+            expect(
+                isDockerGeneratedMacAddress('02:42:ac:13:00:0c', '172.19.0'),
+            ).toBe(false);
+            expect(
+                isDockerGeneratedMacAddress(
+                    '02:42:ac:13:00:0c',
+                    '172.19.0.999',
+                ),
+            ).toBe(false);
+        });
+    });
+
+    describe('shouldForwardMacAddress', () => {
+        test('should drop a Docker-generated MAC', () => {
+            expect(
+                shouldForwardMacAddress('02:42:ac:13:00:0c', '172.19.0.12'),
+            ).toBe(false);
+        });
+
+        test('should keep a user-configured MAC', () => {
+            expect(
+                shouldForwardMacAddress('de:ad:be:ef:00:01', '172.19.0.12'),
+            ).toBe(true);
+        });
+
+        test('should keep a MAC when the address is unknown (cannot prove it was generated)', () => {
+            expect(
+                shouldForwardMacAddress('02:42:ac:13:00:0c', undefined),
+            ).toBe(true);
+        });
+
+        test('should not forward an empty MAC', () => {
+            expect(shouldForwardMacAddress(undefined, '172.19.0.12')).toBe(
+                false,
+            );
+            expect(shouldForwardMacAddress('', '172.19.0.12')).toBe(false);
+        });
+    });
+
+    describe('cloneContainer', () => {
+        const inspectWith = (networks, config = {}) => ({
+            Name: '/sonarr',
+            Id: 'abcdef123456',
+            HostConfig: { NetworkMode: 'media' },
+            Config: { Image: 'lscr.io/linuxserver/sonarr:latest', ...config },
+            NetworkSettings: { Networks: networks },
+        });
+
+        test('should drop the Docker-generated MAC of a bridge endpoint so the new container derives its own', () => {
+            const clone = docker.cloneContainer(
+                inspectWith({
+                    media: {
+                        IPAddress: '172.19.0.12',
+                        MacAddress: generatedFor('172.19.0.12'),
+                        Aliases: ['abcdef123456', 'sonarr'],
+                    },
+                }),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.media.MacAddress,
+            ).toBeUndefined();
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.media.Aliases,
+            ).toEqual(['sonarr']);
+            expect(clone.MacAddress).toBeUndefined();
+        });
+
+        test('should drop the generated MAC on every endpoint of a multi-network container', () => {
+            const clone = docker.cloneContainer(
+                inspectWith({
+                    media: {
+                        IPAddress: '172.19.0.12',
+                        MacAddress: generatedFor('172.19.0.12'),
+                    },
+                    management: {
+                        IPAddress: '172.20.0.5',
+                        MacAddress: generatedFor('172.20.0.5'),
+                    },
+                }),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.media.MacAddress,
+            ).toBeUndefined();
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.management.MacAddress,
+            ).toBeUndefined();
+        });
+
+        test('should keep a user-configured MAC (mac_address / macvlan DHCP reservation)', () => {
+            const clone = docker.cloneContainer(
+                inspectWith({
+                    lan: {
+                        IPAddress: '192.168.1.50',
+                        MacAddress: 'de:ad:be:ef:00:01',
+                    },
+                }),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.lan.MacAddress,
+            ).toEqual('de:ad:be:ef:00:01');
+        });
+
+        test('should keep the MAC of an endpoint whose IPv4 address is unknown', () => {
+            const clone = docker.cloneContainer(
+                inspectWith({
+                    v6only: {
+                        IPAddress: '',
+                        GlobalIPv6Address: 'fd00::c',
+                        MacAddress: '02:42:ac:13:00:0c',
+                    },
+                }),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.v6only.MacAddress,
+            ).toEqual('02:42:ac:13:00:0c');
+        });
+
+        test('should drop the legacy Config.MacAddress when it was generated for one of the endpoints', () => {
+            const clone = docker.cloneContainer(
+                inspectWith(
+                    {
+                        media: {
+                            IPAddress: '172.19.0.12',
+                            MacAddress: generatedFor('172.19.0.12'),
+                        },
+                    },
+                    { MacAddress: generatedFor('172.19.0.12') },
+                ),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(clone.MacAddress).toBeUndefined();
+        });
+
+        test('should keep the legacy Config.MacAddress when the user set it', () => {
+            const clone = docker.cloneContainer(
+                inspectWith(
+                    {
+                        media: {
+                            IPAddress: '172.19.0.12',
+                            MacAddress: 'de:ad:be:ef:00:01',
+                        },
+                    },
+                    { MacAddress: 'de:ad:be:ef:00:01' },
+                ),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(clone.MacAddress).toEqual('de:ad:be:ef:00:01');
+            expect(
+                clone.NetworkingConfig.EndpointsConfig.media.MacAddress,
+            ).toEqual('de:ad:be:ef:00:01');
+        });
+
+        test('should leave endpoints without a MAC untouched', () => {
+            const clone = docker.cloneContainer(
+                inspectWith({
+                    media: { IPAddress: '172.19.0.12', Aliases: ['sonarr'] },
+                }),
+                'lscr.io/linuxserver/sonarr:latest',
+            );
+            expect(clone.NetworkingConfig.EndpointsConfig.media).toEqual({
+                IPAddress: '172.19.0.12',
+                Aliases: ['sonarr'],
+            });
+        });
+    });
+
+    describe('sanitizeEndpointConfig', () => {
+        test('should drop a Docker-generated MAC', () => {
+            const sanitized = docker.sanitizeEndpointConfig(
+                {
+                    IPAddress: '172.19.0.12',
+                    MacAddress: generatedFor('172.19.0.12'),
+                    Aliases: ['sonarr'],
+                },
+                'abcdef123456',
+            );
+            expect(sanitized.MacAddress).toBeUndefined();
+            expect(sanitized.Aliases).toEqual(['sonarr']);
+        });
+
+        test('should keep a user-configured MAC', () => {
+            const sanitized = docker.sanitizeEndpointConfig(
+                {
+                    IPAddress: '172.19.0.12',
+                    MacAddress: 'de:ad:be:ef:00:01',
+                },
+                'abcdef123456',
+            );
+            expect(sanitized.MacAddress).toEqual('de:ad:be:ef:00:01');
+        });
+
+        test('should judge the MAC of a stopped container by its static IPAM address', () => {
+            // generated for the requested static IP => still Docker's own, drop it
+            expect(
+                docker.sanitizeEndpointConfig(
+                    {
+                        IPAddress: '',
+                        IPAMConfig: { IPv4Address: '172.19.0.50' },
+                        MacAddress: generatedFor('172.19.0.50'),
+                    },
+                    'abcdef123456',
+                ).MacAddress,
+            ).toBeUndefined();
+            // user-chosen MAC on a static IP => keep
+            expect(
+                docker.sanitizeEndpointConfig(
+                    {
+                        IPAddress: '',
+                        IPAMConfig: { IPv4Address: '172.19.0.50' },
+                        MacAddress: 'de:ad:be:ef:00:01',
+                    },
+                    'abcdef123456',
+                ).MacAddress,
+            ).toEqual('de:ad:be:ef:00:01');
+        });
+    });
 });
 
 describe('reconcileEnv', () => {
@@ -619,6 +1313,343 @@ describe('reconcileCmd & reconcileEntrypoint', () => {
     });
 });
 
+describe('reconcileHealthcheck', () => {
+    test('areHealthcheckValuesEqual should treat unset values as equal and compare arrays and primitives strictly', () => {
+        expect(areHealthcheckValuesEqual(undefined, 0)).toBe(true);
+        expect(areHealthcheckValuesEqual(null, [])).toBe(true);
+        expect(areHealthcheckValuesEqual(0, null)).toBe(true);
+        expect(
+            areHealthcheckValuesEqual(['CMD', 'true'], ['CMD', 'true']),
+        ).toBe(true);
+        expect(
+            areHealthcheckValuesEqual(['CMD', 'true'], ['CMD', 'false']),
+        ).toBe(false);
+        expect(areHealthcheckValuesEqual(['CMD'], ['CMD', 'true'])).toBe(false);
+        expect(areHealthcheckValuesEqual(30000000000, 30000000000)).toBe(true);
+        expect(areHealthcheckValuesEqual(30000000000, 0)).toBe(false);
+    });
+
+    test('should keep the fields the user overrode and adopt the new image values for the inherited ones', () => {
+        // Docker merges a partial healthcheck override with the image
+        // HEALTHCHECK field by field: here the user only set the interval.
+        const containerHealthcheck = {
+            Test: ['CMD-SHELL', 'exec su-exec node sh /healthcheck.sh'],
+            Interval: 10000000000,
+            Timeout: 5000000000,
+            StartPeriod: 30000000000,
+        };
+        const oldImageHealthcheck = {
+            Test: ['CMD-SHELL', 'exec su-exec node sh /healthcheck.sh'],
+            Interval: 60000000000,
+            Timeout: 5000000000,
+            StartPeriod: 30000000000,
+        };
+        const newImageHealthcheck = {
+            Test: ['CMD-SHELL', 'sh /healthcheck.sh'],
+            Interval: 60000000000,
+            Timeout: 3000000000,
+            StartPeriod: 30000000000,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual({
+            Test: ['CMD-SHELL', 'sh /healthcheck.sh'],
+            Interval: 10000000000,
+            Timeout: 3000000000,
+            StartPeriod: 30000000000,
+        });
+    });
+
+    test('should keep the healthcheck disabled without leaking timing fields when the user disabled it', () => {
+        // What `docker run --no-healthcheck` stores on top of an image HEALTHCHECK.
+        const containerHealthcheck = {
+            Test: ['NONE'],
+            Interval: 60000000000,
+            Timeout: 5000000000,
+            StartPeriod: 30000000000,
+        };
+        const oldImageHealthcheck = {
+            Test: ['CMD-SHELL', 'exec su-exec node sh /healthcheck.sh'],
+            Interval: 60000000000,
+            Timeout: 5000000000,
+            StartPeriod: 30000000000,
+        };
+        const newImageHealthcheck = {
+            Test: ['CMD-SHELL', 'sh /healthcheck.sh'],
+            Interval: 30000000000,
+            Timeout: 3000000000,
+            Retries: 5,
+            StartInterval: 2000000000,
+            StartPeriod: 15000000000,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual({ Test: ['NONE'] });
+
+        // Case-insensitive NONE should also normalize to ['NONE']
+        expect(
+            reconcileHealthcheck(
+                { ...containerHealthcheck, Test: ['none'] },
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual({ Test: ['NONE'] });
+    });
+
+    test('should return undefined when user only overrode timing fields and new image drops HEALTHCHECK', () => {
+        const containerHealthcheck = {
+            Test: ['CMD-SHELL', 'curl -f http://localhost/'],
+            Interval: 10000000000,
+            Timeout: 5000000000,
+        };
+        const oldImageHealthcheck = {
+            Test: ['CMD-SHELL', 'curl -f http://localhost/'],
+            Interval: 30000000000,
+            Timeout: 5000000000,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                undefined,
+            ),
+        ).toBeUndefined();
+    });
+
+    test('should return { Test: ["NONE"] } without orphaned timing fields when user only overrode timing fields and new image disables HEALTHCHECK', () => {
+        const containerHealthcheck = {
+            Test: ['CMD-SHELL', 'curl -f http://localhost/'],
+            Interval: 10000000000,
+            Timeout: 5000000000,
+        };
+        const oldImageHealthcheck = {
+            Test: ['CMD-SHELL', 'curl -f http://localhost/'],
+            Interval: 30000000000,
+            Timeout: 5000000000,
+        };
+        const newImageHealthcheck = {
+            Test: ['NONE'],
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual({ Test: ['NONE'] });
+    });
+
+    test('should adopt a real HEALTHCHECK from the new image when the container inherited HEALTHCHECK NONE from the old image', () => {
+        const containerHealthcheck = { Test: ['NONE'] };
+        const oldImageHealthcheck = { Test: ['NONE'] };
+        const newImageHealthcheck = {
+            Test: ['CMD-SHELL', 'curl -f http://localhost/health'],
+            Interval: 30000000000,
+            Timeout: 5000000000,
+            Retries: 3,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual(newImageHealthcheck);
+    });
+
+    test('should preserve user custom HEALTHCHECK and merge unset timing fields from a newly added image HEALTHCHECK', () => {
+        const containerHealthcheck = {
+            Test: ['CMD-SHELL', 'custom-probe'],
+            Interval: 15000000000,
+        };
+        const newImageHealthcheck = {
+            Test: ['CMD-SHELL', 'image-probe'],
+            Interval: 60000000000,
+            Timeout: 5000000000,
+            Retries: 4,
+            StartPeriod: 20000000000,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                undefined,
+                newImageHealthcheck,
+            ),
+        ).toEqual({
+            Test: ['CMD-SHELL', 'custom-probe'],
+            Interval: 15000000000,
+            Timeout: 5000000000,
+            Retries: 4,
+            StartPeriod: 20000000000,
+        });
+    });
+
+    test('should reconcile Retries and StartInterval fields', () => {
+        const containerHealthcheck = {
+            Test: ['CMD-SHELL', 'old-probe'],
+            Retries: 10,
+            StartInterval: 5000000000,
+        };
+        const oldImageHealthcheck = {
+            Test: ['CMD-SHELL', 'old-probe'],
+            Retries: 3,
+            StartInterval: 5000000000,
+        };
+        const newImageHealthcheck = {
+            Test: ['CMD-SHELL', 'new-probe'],
+            Retries: 5,
+            StartInterval: 2000000000,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual({
+            Test: ['CMD-SHELL', 'new-probe'],
+            Retries: 10,
+            StartInterval: 2000000000,
+        });
+    });
+
+    test('should ignore unset values (0, null, [], undefined) on container and image specs', () => {
+        // Container has explicit zero/null/empty fields while old image omits them
+        const containerHealthcheck = {
+            Test: ['CMD', 'true'],
+            Interval: 0,
+            Timeout: null,
+            Retries: 0,
+            StartPeriod: undefined,
+            StartInterval: 0,
+        };
+        const oldImageHealthcheck = {
+            Test: ['CMD', 'true'],
+        };
+        const newImageHealthcheck = {
+            Test: ['CMD', 'new-check'],
+            Interval: 30000000000,
+            Timeout: 5000000000,
+            Retries: 3,
+            StartPeriod: 10000000000,
+            StartInterval: 1000000000,
+        };
+
+        expect(
+            reconcileHealthcheck(
+                containerHealthcheck,
+                oldImageHealthcheck,
+                newImageHealthcheck,
+            ),
+        ).toEqual(newImageHealthcheck);
+
+        // Unset values alone should not produce a spurious healthcheck
+        expect(
+            reconcileHealthcheck(
+                {
+                    Test: [],
+                    Interval: 0,
+                    Timeout: null,
+                    Retries: 0,
+                    StartPeriod: undefined,
+                },
+                undefined,
+                {
+                    Test: [],
+                    Interval: 0,
+                },
+            ),
+        ).toBeUndefined();
+
+        // Unset values on newImageHealthcheck should be stripped
+        expect(
+            reconcileHealthcheck(undefined, undefined, {
+                Test: ['CMD', 'true'],
+                Interval: 0,
+                Timeout: null,
+                Retries: 0,
+                StartPeriod: undefined,
+            }),
+        ).toEqual({ Test: ['CMD', 'true'] });
+
+        // Setting a non-zero value when old image had 0 should be recognized as user override
+        expect(
+            reconcileHealthcheck(
+                {
+                    Test: ['CMD', 'true'],
+                    Interval: 15000000000,
+                },
+                {
+                    Test: ['CMD', 'true'],
+                    Interval: 0,
+                },
+                {
+                    Test: ['CMD', 'new-check'],
+                    Interval: 30000000000,
+                },
+            ),
+        ).toEqual({
+            Test: ['CMD', 'new-check'],
+            Interval: 15000000000,
+        });
+    });
+
+    test('should clone Test arrays so mutating the reconciled result does not mutate input specs', () => {
+        const containerTest = ['CMD-SHELL', 'custom-check'];
+        const newImageTest = ['CMD-SHELL', 'image-check'];
+
+        const fromNewImage = reconcileHealthcheck(
+            { Test: ['CMD-SHELL', 'old-check'] },
+            { Test: ['CMD-SHELL', 'old-check'] },
+            { Test: newImageTest },
+        );
+        fromNewImage.Test.push('--mutated');
+        expect(newImageTest).toEqual(['CMD-SHELL', 'image-check']);
+
+        const fromUserOverride = reconcileHealthcheck(
+            { Test: containerTest },
+            { Test: ['CMD-SHELL', 'old-check'] },
+            { Test: newImageTest },
+        );
+        fromUserOverride.Test.push('--mutated');
+        expect(containerTest).toEqual(['CMD-SHELL', 'custom-check']);
+    });
+
+    test('should handle undefined and null arguments', () => {
+        expect(
+            reconcileHealthcheck(undefined, undefined, {
+                Test: ['CMD', 'true'],
+            }),
+        ).toEqual({ Test: ['CMD', 'true'] });
+        expect(
+            reconcileHealthcheck(
+                { Test: ['CMD', 'true'] },
+                undefined,
+                undefined,
+            ),
+        ).toEqual({ Test: ['CMD', 'true'] });
+        expect(
+            reconcileHealthcheck(undefined, undefined, undefined),
+        ).toBeUndefined();
+        expect(reconcileHealthcheck(null, null, null)).toBeUndefined();
+    });
+});
+
 describe('inspectImage', () => {
     test('should return undefined when imageRef is undefined', async () => {
         const result = await docker.inspectImage({}, undefined, log);
@@ -720,7 +1751,7 @@ describe('cloneContainer with image reconciliation', () => {
         );
 
         expect(clone.name).toEqual('my-app');
-        expect(clone.Image).toEqual('my-app:2.0.0');
+        expect(clone.Image).toEqual('docker.io/library/my-app:2.0.0');
         expect(clone.Env).toEqual([
             'PATH=/usr/local/bin:/bin',
             'VERSION=2.0.0',
@@ -774,6 +1805,241 @@ describe('cloneContainer with image reconciliation', () => {
         expect(clone.Labels).toEqual(baseContainer.Config.Labels);
         expect(clone.Cmd).toEqual(baseContainer.Config.Cmd);
         expect(clone.Entrypoint).toEqual(baseContainer.Config.Entrypoint);
+    });
+
+    describe('Healthcheck reconciliation', () => {
+        // Docker copies the image HEALTHCHECK into Config.Healthcheck when it
+        // creates a container, so an inherited healthcheck looks like this.
+        const oldImageHealthcheck = {
+            Test: ['CMD-SHELL', 'exec su-exec node sh /healthcheck.sh'],
+            Interval: 60000000000,
+            Timeout: 5000000000,
+            StartPeriod: 30000000000,
+        };
+        const containerWithInheritedHealthcheck = {
+            ...baseContainer,
+            Config: {
+                ...baseContainer.Config,
+                Healthcheck: {
+                    Test: ['CMD-SHELL', 'exec su-exec node sh /healthcheck.sh'],
+                    Interval: 60000000000,
+                    Timeout: 5000000000,
+                    StartPeriod: 30000000000,
+                },
+            },
+        };
+
+        test('should adopt the new image healthcheck when the container inherited it from the old image', () => {
+            const clone = docker.cloneContainer(
+                containerWithInheritedHealthcheck,
+                'my-app:2.0.0',
+                { Config: { Healthcheck: oldImageHealthcheck } },
+                {
+                    Config: {
+                        Healthcheck: {
+                            Test: ['CMD-SHELL', 'sh /healthcheck.sh'],
+                            Interval: 30000000000,
+                            Timeout: 5000000000,
+                            StartPeriod: 30000000000,
+                        },
+                    },
+                },
+            );
+
+            expect(clone.Healthcheck).toEqual({
+                Test: ['CMD-SHELL', 'sh /healthcheck.sh'],
+                Interval: 30000000000,
+                Timeout: 5000000000,
+                StartPeriod: 30000000000,
+            });
+        });
+
+        test('should drop an inherited healthcheck when the new image defines none', () => {
+            const clone = docker.cloneContainer(
+                containerWithInheritedHealthcheck,
+                'my-app:2.0.0',
+                { Config: { Healthcheck: oldImageHealthcheck } },
+                { Config: {} },
+            );
+
+            expect(clone.Healthcheck).toBeUndefined();
+            expect('Healthcheck' in clone).toBe(false);
+        });
+
+        test('should delete Healthcheck when user only overrode timing fields and the new image drops HEALTHCHECK', () => {
+            const containerWithIntervalOverride = {
+                ...baseContainer,
+                Config: {
+                    ...baseContainer.Config,
+                    Healthcheck: {
+                        ...oldImageHealthcheck,
+                        Interval: 10000000000,
+                    },
+                },
+            };
+
+            const clone = docker.cloneContainer(
+                containerWithIntervalOverride,
+                'my-app:2.0.0',
+                { Config: { Healthcheck: oldImageHealthcheck } },
+                { Config: {} },
+            );
+
+            expect(clone.Healthcheck).toBeUndefined();
+            expect('Healthcheck' in clone).toBe(false);
+        });
+
+        test('should preserve existing Healthcheck when oldImageSpec or newImageSpec is missing', () => {
+            const cloneWithoutOldSpec = docker.cloneContainer(
+                containerWithInheritedHealthcheck,
+                'my-app:2.0.0',
+                undefined,
+                {
+                    Config: {
+                        Healthcheck: {
+                            Test: ['CMD-SHELL', 'sh /healthcheck.sh'],
+                        },
+                    },
+                },
+            );
+            expect(cloneWithoutOldSpec.Healthcheck).toEqual(
+                containerWithInheritedHealthcheck.Config.Healthcheck,
+            );
+
+            const cloneWithoutNewSpec = docker.cloneContainer(
+                containerWithInheritedHealthcheck,
+                'my-app:2.0.0',
+                { Config: { Healthcheck: oldImageHealthcheck } },
+                undefined,
+            );
+            expect(cloneWithoutNewSpec.Healthcheck).toEqual(
+                containerWithInheritedHealthcheck.Config.Healthcheck,
+            );
+        });
+    });
+
+    describe('Docker Compose label synchronization (#1422)', () => {
+        test('should update com.docker.compose.image to newImageSpec.Id when present', () => {
+            const composeContainer = {
+                ...baseContainer,
+                Config: {
+                    ...baseContainer.Config,
+                    Labels: {
+                        'com.docker.compose.project': 'my-project',
+                        'com.docker.compose.service': 'web',
+                        'com.docker.compose.image': 'sha256:oldimageid123456',
+                        'com.docker.compose.config-hash': 'abcde12345hash',
+                    },
+                },
+            };
+            const oldImageSpec = {
+                Id: 'sha256:oldimageid123456',
+                Config: {
+                    Labels: {},
+                },
+            };
+            const newImageSpec = {
+                Id: 'sha256:newimageid789012',
+                Config: {
+                    Labels: {},
+                },
+            };
+
+            const clone = docker.cloneContainer(
+                composeContainer as any,
+                'my-app:2.0.0',
+                oldImageSpec as any,
+                newImageSpec as any,
+            );
+
+            expect(clone.Labels).toBeDefined();
+            expect(clone.Labels?.['com.docker.compose.image']).toEqual(
+                'sha256:newimageid789012',
+            );
+            expect(clone.Labels?.['com.docker.compose.config-hash']).toEqual(
+                'abcde12345hash',
+            );
+            expect(clone.Labels?.['com.docker.compose.project']).toEqual(
+                'my-project',
+            );
+            expect(clone.Labels?.['com.docker.compose.service']).toEqual('web');
+        });
+
+        test('should preserve other compose labels such as config-hash and service name', () => {
+            const composeContainer = {
+                ...baseContainer,
+                Config: {
+                    ...baseContainer.Config,
+                    Labels: {
+                        'com.docker.compose.config-hash': 'cfghash98765',
+                        'com.docker.compose.container-number': '1',
+                        'com.docker.compose.oneoff': 'False',
+                        'com.docker.compose.project': 'stack',
+                        'com.docker.compose.service': 'app',
+                        'com.docker.compose.version': '2.24.0',
+                        'com.docker.compose.image': 'sha256:old111',
+                    },
+                },
+            };
+            const newImageSpec = {
+                Id: 'sha256:new222',
+                Config: {
+                    Labels: {},
+                },
+            };
+
+            const clone = docker.cloneContainer(
+                composeContainer as any,
+                'my-app:2.0.0',
+                undefined,
+                newImageSpec as any,
+            );
+
+            expect(clone.Labels?.['com.docker.compose.image']).toEqual(
+                'sha256:new222',
+            );
+            expect(clone.Labels?.['com.docker.compose.config-hash']).toEqual(
+                'cfghash98765',
+            );
+            expect(clone.Labels?.['com.docker.compose.project']).toEqual(
+                'stack',
+            );
+            expect(clone.Labels?.['com.docker.compose.service']).toEqual('app');
+        });
+
+        test('should leave normal containers without compose labels unaffected', () => {
+            const normalContainer = {
+                ...baseContainer,
+                Config: {
+                    ...baseContainer.Config,
+                    Labels: {
+                        'app.version': '1.0.0',
+                        maintainer: 'dev@example.com',
+                    },
+                },
+            };
+            const newImageSpec = {
+                Id: 'sha256:newimageid789012',
+                Config: {
+                    Labels: {
+                        'app.version': '2.0.0',
+                    },
+                },
+            };
+
+            const clone = docker.cloneContainer(
+                normalContainer as any,
+                'my-app:2.0.0',
+                undefined,
+                newImageSpec as any,
+            );
+
+            expect(clone.Labels).toEqual({
+                'app.version': '1.0.0',
+                maintainer: 'dev@example.com',
+            });
+            expect(clone.Labels?.['com.docker.compose.image']).toBeUndefined();
+        });
     });
 });
 
@@ -1079,6 +2345,125 @@ test('trigger should skip and return without error when updateAvailable is false
     watcherSpy.mockRestore();
 });
 
+test('trigger should skip and return when newTag is null or not resolvable (fixes #1007)', async () => {
+    const watcherSpy = jest.spyOn(docker, 'getWatcher');
+    await expect(
+        docker.trigger({
+            updateAvailable: true,
+            watcher: 'test',
+            id: '123456789',
+            name: 'container-name',
+            image: {
+                name: 'test/test',
+                tag: { value: '1.0.0' },
+                registry: {
+                    name: 'hub',
+                    url: 'my-registry',
+                },
+            },
+            result: {
+                tag: null,
+            },
+            updateKind: {
+                kind: 'tag',
+                remoteValue: null,
+            },
+        }),
+    ).resolves.toBeUndefined();
+
+    expect(watcherSpy).not.toHaveBeenCalled();
+    watcherSpy.mockRestore();
+});
+
+test('trigger should skip when updateKind is unknown and remote tag equals current tag (fixes #1007)', async () => {
+    const watcherSpy = jest.spyOn(docker, 'getWatcher');
+    await expect(
+        docker.trigger({
+            updateAvailable: true,
+            watcher: 'test',
+            id: '123456789',
+            name: 'container-name',
+            image: {
+                name: 'test/test',
+                tag: { value: '1.0.0' },
+                registry: {
+                    name: 'hub',
+                    url: 'my-registry',
+                },
+            },
+            result: {
+                tag: '1.0.0',
+            },
+            updateKind: {
+                kind: 'unknown',
+            },
+        }),
+    ).resolves.toBeUndefined();
+
+    expect(watcherSpy).not.toHaveBeenCalled();
+    watcherSpy.mockRestore();
+});
+
+test('trigger should skip when container is already running the latest image (fixes #1007)', async () => {
+    const createContainer = jest.fn();
+    const dockerApi = {
+        getContainer: jest.fn(() => ({
+            inspect: () =>
+                Promise.resolve({
+                    Name: '/container-name',
+                    Id: '123456798',
+                    Image: 'sha256:same-image-hash',
+                    State: { Running: true },
+                }),
+            stop: jest.fn(),
+            remove: jest.fn(),
+            start: jest.fn(),
+        })),
+        createContainer,
+        pull: jest.fn(() => Promise.resolve()),
+        getImage: jest.fn((imageRef) => ({
+            inspect: () =>
+                Promise.resolve({
+                    Id: 'sha256:same-image-hash',
+                }),
+        })),
+        modem: {
+            followProgress: (pullStream: any, res: any) => res(),
+        },
+    };
+
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+    } as any);
+
+    await expect(
+        docker.trigger({
+            updateAvailable: true,
+            watcher: 'test',
+            id: '123456789',
+            name: 'container-name',
+            image: {
+                name: 'test/test',
+                tag: { value: '1.0.0' },
+                registry: {
+                    name: 'hub',
+                    url: 'my-registry',
+                },
+            },
+            result: {
+                tag: '2.0.0',
+            },
+            updateKind: {
+                kind: 'tag',
+                remoteValue: '2.0.0',
+            },
+        }),
+    ).resolves.toBeUndefined();
+
+    watcherSpy.mockRestore();
+    expect(createContainer).not.toHaveBeenCalled();
+});
+
 test('trigger should throw when watcher is not found', async () => {
     const watcherSpy = jest
         .spyOn(docker, 'getWatcher')
@@ -1227,13 +2612,34 @@ test('trigger should refuse to replace the container WUD runs in by default', as
         .mockResolvedValue('123456798');
 
     await expect(docker.trigger(selfContainer)).rejects.toThrow(
-        /Refusing to update the container WUD runs in/,
+        'Refusing to update the container WUD runs in: stopping it would abort the update and leave the container down. Enable it with WUD_TRIGGER_DOCKER_{trigger_name}_SELFUPDATE=true, or exclude WUD from this trigger with the wud.trigger.exclude label and update it externally.',
     );
 
     // The whole point: the container must not be touched.
     expect(stop).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
 
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
+test('trigger should format error message with trigger type when selfupdate is disabled', async () => {
+    const { dockerApi } = buildSelfUpdateDockerApi();
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: { socket: '/var/run/docker.sock' },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    const originalType = docker.type;
+    docker.type = 'custom';
+
+    await expect(docker.trigger(selfContainer)).rejects.toThrow(
+        'Refusing to update the container WUD runs in: stopping it would abort the update and leave the container down. Enable it with WUD_TRIGGER_CUSTOM_{trigger_name}_SELFUPDATE=true, or exclude WUD from this trigger with the wud.trigger.exclude label and update it externally.',
+    );
+
+    docker.type = originalType;
     watcherSpy.mockRestore();
     selfSpy.mockRestore();
 });
@@ -1259,6 +2665,7 @@ test('trigger should delegate to a helper container when selfupdate is enabled',
     expect(createContainer).toHaveBeenCalledTimes(1);
     const helperSpec = createContainer.mock.calls[0][0];
     expect(helperSpec.name).toEqual('wud-self-update');
+    expect(helperSpec.Labels).toEqual({ 'wud.watch': 'false' });
     // The helper runs the image WUD runs right now, not the one being installed.
     expect(helperSpec.Image).toEqual('sha256:currentimage');
     // Kept after the run: its logs are the only record if the swap fails.
@@ -1328,6 +2735,11 @@ test('trigger should reconcile container configuration with old and new image sp
             Labels: { 'com.example.version': '1.0.0' },
             Cmd: ['npm', 'start'],
             Entrypoint: ['/entrypoint.sh'],
+            Healthcheck: {
+                Test: ['CMD-SHELL', 'old-healthcheck'],
+                Interval: 60000000000,
+                Timeout: 5000000000,
+            },
         },
     };
     const newImageInspect = {
@@ -1344,6 +2756,11 @@ test('trigger should reconcile container configuration with old and new image sp
             },
             Cmd: ['node', 'index.js'],
             Entrypoint: ['/docker-entrypoint.sh'],
+            Healthcheck: {
+                Test: ['CMD-SHELL', 'new-healthcheck'],
+                Interval: 60000000000,
+                Timeout: 3000000000,
+            },
         },
     };
 
@@ -1392,6 +2809,11 @@ test('trigger should reconcile container configuration with old and new image sp
                             },
                             Cmd: ['npm', 'start'],
                             Entrypoint: ['/entrypoint.sh'],
+                            Healthcheck: {
+                                Test: ['CMD-SHELL', 'old-healthcheck'],
+                                Interval: 15000000000,
+                                Timeout: 5000000000,
+                            },
                         },
                         HostConfig: {
                             RestartPolicy: { Name: 'always' },
@@ -1449,6 +2871,11 @@ test('trigger should reconcile container configuration with old and new image sp
     });
     expect(createdOptions.Cmd).toEqual(['node', 'index.js']);
     expect(createdOptions.Entrypoint).toEqual(['/docker-entrypoint.sh']);
+    expect(createdOptions.Healthcheck).toEqual({
+        Test: ['CMD-SHELL', 'new-healthcheck'],
+        Interval: 15000000000,
+        Timeout: 3000000000,
+    });
 
     watcherSpy.mockRestore();
 });
@@ -1534,4 +2961,1485 @@ test('trigger should abort and NOT stop container if pre-hook fails (Quality Gat
     expect(stopSpy).not.toHaveBeenCalled();
     preSpy.mockRestore();
     stopSpy.mockRestore();
+});
+
+describe('performUpdate rollback branch', () => {
+    const buildGatedMocks = ({
+        healthStatus = 'healthy',
+        hasHealth = true,
+        autoRemove = false,
+    } = {}) => {
+        const currentContainer = {
+            inspect: () =>
+                Promise.resolve({
+                    Id: 'aaaaaaaaaaaa',
+                    Name: '/container-name',
+                    State: { Running: true },
+                    HostConfig: { AutoRemove: autoRemove },
+                    Config: {},
+                    NetworkSettings: { Networks: {} },
+                }),
+            rename: jest.fn(() => Promise.resolve()),
+            remove: jest.fn(() => Promise.resolve()),
+            start: jest.fn(() => Promise.resolve()),
+            stop: jest.fn(() => Promise.resolve()),
+            wait: jest.fn(() => Promise.resolve()),
+        };
+        const newContainer = {
+            id: 'new-container-id',
+            inspect: () =>
+                Promise.resolve({
+                    State: {
+                        Running: true,
+                        ...(hasHealth
+                            ? { Health: { Status: healthStatus } }
+                            : {}),
+                    },
+                }),
+            start: jest.fn(() => Promise.resolve()),
+            stop: jest.fn(() => Promise.resolve()),
+            remove: jest.fn(() => Promise.resolve()),
+        };
+        const dockerApi = {
+            getContainer: jest.fn(() => Promise.resolve(currentContainer)),
+            createContainer: jest.fn(() => Promise.resolve(newContainer)),
+            pull: () => Promise.resolve(),
+            listImages: jest.fn(() => Promise.resolve([])),
+            getImage: jest.fn(() => ({
+                remove: () => Promise.resolve(),
+                inspect: () =>
+                    Promise.resolve({
+                        Config: {
+                            Env: [],
+                            Labels: [],
+                            Cmd: [],
+                            Entrypoint: [],
+                        },
+                    }),
+            })),
+            modem: { followProgress: (pullStream, res) => res() },
+        };
+        return { dockerApi, currentContainer, newContainer };
+    };
+
+    const gatedContainer = (labels = {}) => ({
+        updateAvailable: true,
+        watcher: 'test',
+        id: '123456789',
+        name: 'container-name',
+        labels,
+        image: {
+            name: 'test/test',
+            tag: { value: '1.2.3' },
+            digest: { repo: 'test/test' },
+            registry: { name: 'hub', url: 'my-registry' },
+        },
+        updateKind: { kind: 'tag', localValue: '1.2.3', remoteValue: '4.5.6' },
+    });
+
+    test('should use the gated path when rollback is enabled by label', async () => {
+        const { dockerApi, currentContainer, newContainer } = buildGatedMocks();
+        const watcherSpy = jest
+            .spyOn(docker, 'getWatcher')
+            .mockReturnValue({ dockerApi });
+
+        await docker.trigger(gatedContainer({ 'wud.rollback.enable': 'true' }));
+
+        watcherSpy.mockRestore();
+
+        expect(currentContainer.rename).toHaveBeenCalledTimes(1);
+        expect(String(currentContainer.rename.mock.calls[0][0].name)).toMatch(
+            /-wud-old-\d+$/,
+        );
+        expect(newContainer.start).toHaveBeenCalled();
+        // Healthy verdict => archive removed.
+        expect(currentContainer.remove).toHaveBeenCalled();
+    });
+
+    test('should use the gated path when rollback is enabled at trigger level', async () => {
+        docker.configuration = { ...configurationValid, rollback: true };
+        const { dockerApi, currentContainer } = buildGatedMocks();
+        const watcherSpy = jest
+            .spyOn(docker, 'getWatcher')
+            .mockReturnValue({ dockerApi });
+
+        await docker.trigger(gatedContainer());
+
+        watcherSpy.mockRestore();
+        docker.configuration = configurationValid;
+
+        expect(currentContainer.rename).toHaveBeenCalledTimes(1);
+    });
+
+    test('should fall back to the plain path when AutoRemove is enabled', async () => {
+        const { dockerApi, currentContainer } = buildGatedMocks({
+            autoRemove: true,
+        });
+        const watcherSpy = jest
+            .spyOn(docker, 'getWatcher')
+            .mockReturnValue({ dockerApi });
+
+        await docker.trigger(gatedContainer({ 'wud.rollback.enable': 'true' }));
+
+        watcherSpy.mockRestore();
+
+        expect(currentContainer.rename).not.toHaveBeenCalled();
+        expect(currentContainer.wait).toHaveBeenCalled();
+    });
+
+    test('should not replace anything in dry-run mode', async () => {
+        docker.configuration = {
+            ...configurationValid,
+            rollback: true,
+            dryrun: true,
+        };
+        const { dockerApi, currentContainer } = buildGatedMocks();
+        const watcherSpy = jest
+            .spyOn(docker, 'getWatcher')
+            .mockReturnValue({ dockerApi });
+
+        await docker.trigger(gatedContainer());
+
+        watcherSpy.mockRestore();
+        docker.configuration = configurationValid;
+
+        expect(currentContainer.rename).not.toHaveBeenCalled();
+        expect(dockerApi.createContainer).not.toHaveBeenCalled();
+    });
+
+    test('should defer the old-image prune until after a healthy verdict', async () => {
+        docker.configuration = {
+            ...configurationValid,
+            rollback: true,
+            prune: true,
+        };
+        const { dockerApi, currentContainer } = buildGatedMocks();
+        const watcherSpy = jest
+            .spyOn(docker, 'getWatcher')
+            .mockReturnValue({ dockerApi });
+
+        await docker.trigger(gatedContainer());
+
+        watcherSpy.mockRestore();
+        docker.configuration = configurationValid;
+
+        expect(dockerApi.getImage).toHaveBeenCalledWith(
+            'my-registry/test/test:1.2.3',
+        );
+        expect(currentContainer.remove).toHaveBeenCalled();
+    });
+
+    describe('Issue #1393 - Post-update reconciliation in trigger', () => {
+        test('should call watcher.reconcileContainer on plain update success', async () => {
+            const { dockerApi } = buildGatedMocks();
+            const reconcileContainerMock = jest.fn(() => Promise.resolve());
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    reconcileContainer: reconcileContainerMock,
+                });
+
+            await docker.performUpdate(gatedContainer());
+
+            expect(reconcileContainerMock).toHaveBeenCalledWith(
+                'new-container-id',
+                {
+                    oldContainerId: 'aaaaaaaaaaaa',
+                    forceRefresh: true,
+                },
+            );
+
+            watcherSpy.mockRestore();
+        });
+
+        test('should call watcher.reconcileContainer on gated update success', async () => {
+            const { dockerApi } = buildGatedMocks({ healthStatus: 'healthy' });
+            const reconcileContainerMock = jest.fn(() => Promise.resolve());
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    reconcileContainer: reconcileContainerMock,
+                });
+
+            await docker.performUpdate(
+                gatedContainer({ 'wud.rollback.enable': 'true' }),
+                {
+                    gate: {
+                        enabled: true,
+                        window: 100,
+                        interval: 10,
+                        grace: 10,
+                    },
+                },
+            );
+
+            expect(reconcileContainerMock).toHaveBeenCalledWith(
+                'new-container-id',
+                {
+                    oldContainerId: 'aaaaaaaaaaaa',
+                    forceRefresh: true,
+                },
+            );
+
+            watcherSpy.mockRestore();
+        });
+
+        test('should call watcher.reconcileContainer on rollback outcome', async () => {
+            const { dockerApi } = buildGatedMocks({
+                healthStatus: 'unhealthy',
+            });
+            const reconcileContainerMock = jest.fn(() => Promise.resolve());
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    reconcileContainer: reconcileContainerMock,
+                });
+
+            await docker.performUpdate(
+                gatedContainer({ 'wud.rollback.enable': 'true' }),
+                {
+                    gate: {
+                        enabled: true,
+                        window: 100,
+                        interval: 10,
+                        grace: 10,
+                    },
+                },
+            );
+
+            expect(reconcileContainerMock).toHaveBeenCalledWith(
+                'aaaaaaaaaaaa',
+                {
+                    forceRefresh: true,
+                },
+            );
+
+            watcherSpy.mockRestore();
+        });
+    });
+
+    describe('emitEvents option (#1491)', () => {
+        test('should suppress pre, success, and failure events when emitEvents is false', async () => {
+            const { dockerApi } = buildGatedMocks();
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    reconcileContainer: jest.fn(() => Promise.resolve()),
+                });
+            const preSpy = jest
+                .spyOn(event, 'emitContainerUpdatePre')
+                .mockImplementation(() => {});
+            const successSpy = jest
+                .spyOn(event, 'emitContainerUpdateSuccess')
+                .mockImplementation(() => {});
+            const failureSpy = jest
+                .spyOn(event, 'emitContainerUpdateFailure')
+                .mockImplementation(() => {});
+
+            await docker.performUpdate(gatedContainer(), { emitEvents: false });
+
+            expect(preSpy).not.toHaveBeenCalled();
+            expect(successSpy).not.toHaveBeenCalled();
+            expect(failureSpy).not.toHaveBeenCalled();
+
+            preSpy.mockRestore();
+            successSpy.mockRestore();
+            failureSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('should emit pre and success events by default when emitEvents is omitted', async () => {
+            const { dockerApi } = buildGatedMocks();
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    reconcileContainer: jest.fn(() => Promise.resolve()),
+                });
+            const preSpy = jest
+                .spyOn(event, 'emitContainerUpdatePre')
+                .mockImplementation(() => {});
+            const successSpy = jest
+                .spyOn(event, 'emitContainerUpdateSuccess')
+                .mockImplementation(() => {});
+            const failureSpy = jest
+                .spyOn(event, 'emitContainerUpdateFailure')
+                .mockImplementation(() => {});
+
+            await docker.performUpdate(gatedContainer());
+
+            expect(preSpy).toHaveBeenCalledTimes(1);
+            expect(successSpy).toHaveBeenCalledTimes(1);
+            expect(failureSpy).not.toHaveBeenCalled();
+
+            preSpy.mockRestore();
+            successSpy.mockRestore();
+            failureSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('should suppress failure event when emitEvents is false and update fails', async () => {
+            const { dockerApi } = buildGatedMocks();
+            dockerApi.createContainer = jest.fn(() =>
+                Promise.reject(new Error('create error')),
+            );
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    reconcileContainer: jest.fn(() => Promise.resolve()),
+                });
+            const preSpy = jest
+                .spyOn(event, 'emitContainerUpdatePre')
+                .mockImplementation(() => {});
+            const successSpy = jest
+                .spyOn(event, 'emitContainerUpdateSuccess')
+                .mockImplementation(() => {});
+            const failureSpy = jest
+                .spyOn(event, 'emitContainerUpdateFailure')
+                .mockImplementation(() => {});
+
+            await expect(
+                docker.performUpdate(gatedContainer(), { emitEvents: false }),
+            ).rejects.toThrow('create error');
+
+            expect(preSpy).not.toHaveBeenCalled();
+            expect(successSpy).not.toHaveBeenCalled();
+            expect(failureSpy).not.toHaveBeenCalled();
+
+            preSpy.mockRestore();
+            successSpy.mockRestore();
+            failureSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+    });
+});
+
+describe('Docker 29 containerd store & fully qualified image (#1081)', () => {
+    describe('getFullyQualifiedImage', () => {
+        test('should return empty string for empty/undefined input', () => {
+            expect(docker.getFullyQualifiedImage(undefined)).toEqual('');
+            expect(docker.getFullyQualifiedImage('')).toEqual('');
+        });
+
+        test('should qualify official Docker Hub images without tag', () => {
+            expect(docker.getFullyQualifiedImage('nginx')).toEqual(
+                'docker.io/library/nginx',
+            );
+        });
+
+        test('should qualify official Docker Hub images with tag', () => {
+            expect(docker.getFullyQualifiedImage('nginx:1.31.2')).toEqual(
+                'docker.io/library/nginx:1.31.2',
+            );
+        });
+
+        test('should qualify official Docker Hub images with library prefix', () => {
+            expect(
+                docker.getFullyQualifiedImage('library/nginx:1.31.2'),
+            ).toEqual('docker.io/library/nginx:1.31.2');
+        });
+
+        test('should qualify user/org Docker Hub images', () => {
+            expect(docker.getFullyQualifiedImage('bitnami/redis:7.0')).toEqual(
+                'docker.io/bitnami/redis:7.0',
+            );
+        });
+
+        test('should qualify docker.io official images missing library prefix', () => {
+            expect(
+                docker.getFullyQualifiedImage('docker.io/nginx:1.31.2'),
+            ).toEqual('docker.io/library/nginx:1.31.2');
+        });
+
+        test('should preserve already fully qualified docker.io images', () => {
+            expect(
+                docker.getFullyQualifiedImage('docker.io/library/nginx:1.31.2'),
+            ).toEqual('docker.io/library/nginx:1.31.2');
+            expect(
+                docker.getFullyQualifiedImage('docker.io/bitnami/redis:7.0'),
+            ).toEqual('docker.io/bitnami/redis:7.0');
+        });
+
+        test('should preserve third-party registries', () => {
+            expect(
+                docker.getFullyQualifiedImage('ghcr.io/owner/repo:1.0.0'),
+            ).toEqual('ghcr.io/owner/repo:1.0.0');
+            expect(
+                docker.getFullyQualifiedImage('quay.io/coreos/etcd:v3.5'),
+            ).toEqual('quay.io/coreos/etcd:v3.5');
+        });
+
+        test('should preserve registry domain with custom port', () => {
+            expect(
+                docker.getFullyQualifiedImage('localhost:5000/my-image:v1'),
+            ).toEqual('localhost:5000/my-image:v1');
+            expect(
+                docker.getFullyQualifiedImage(
+                    'registry.internal:5000/team/app:1.0',
+                ),
+            ).toEqual('registry.internal:5000/team/app:1.0');
+        });
+
+        test('should qualify official images pinned by digest', () => {
+            expect(
+                docker.getFullyQualifiedImage(
+                    'nginx@sha256:45b23d064c0fc53ff7b79ac61ac134e3f4f7ac9b284debc1aaf80d3f539f66fa',
+                ),
+            ).toEqual(
+                'docker.io/library/nginx@sha256:45b23d064c0fc53ff7b79ac61ac134e3f4f7ac9b284debc1aaf80d3f539f66fa',
+            );
+        });
+
+        test('should qualify user images pinned by digest', () => {
+            expect(
+                docker.getFullyQualifiedImage(
+                    'bitnami/redis@sha256:45b23d064c0fc53ff7b79ac61ac134e3f4f7ac9b284debc1aaf80d3f539f66fa',
+                ),
+            ).toEqual(
+                'docker.io/bitnami/redis@sha256:45b23d064c0fc53ff7b79ac61ac134e3f4f7ac9b284debc1aaf80d3f539f66fa',
+            );
+        });
+
+        test('should adopt matching RepoTag from imageSpec if available', () => {
+            const imageSpec = {
+                RepoTags: [
+                    'docker.io/library/nginx:1.31.2',
+                    'docker.io/library/nginx:latest',
+                ],
+            } as any;
+            expect(
+                docker.getFullyQualifiedImage('nginx:1.31.2', imageSpec),
+            ).toEqual('docker.io/library/nginx:1.31.2');
+        });
+
+        test('should adopt exact RepoTag from imageSpec when identical', () => {
+            const imageSpec = {
+                RepoTags: ['custom-registry.io/app:v2'],
+            } as any;
+            expect(
+                docker.getFullyQualifiedImage(
+                    'custom-registry.io/app:v2',
+                    imageSpec,
+                ),
+            ).toEqual('custom-registry.io/app:v2');
+        });
+    });
+
+    describe('cloneContainer with Docker 29 containerd store', () => {
+        test('should set Image to fully qualified name when recreating container with unqualified image (#1081)', () => {
+            const base = {
+                Name: '/local_nginx',
+                Id: 'abc123456789',
+                Config: {
+                    Image: 'nginx:1.31.0',
+                    Env: ['FOO=bar'],
+                },
+                HostConfig: {},
+                NetworkSettings: { Networks: {} },
+            } as any;
+
+            const clone = docker.cloneContainer(base, 'nginx:1.31.2');
+            expect(clone.Image).toEqual('docker.io/library/nginx:1.31.2');
+        });
+
+        test('should use RepoTag from newImageSpec when recreating container (#1081)', () => {
+            const base = {
+                Name: '/local_nginx',
+                Id: 'abc123456789',
+                Config: { Image: 'nginx:1.31.0' },
+                HostConfig: {},
+                NetworkSettings: { Networks: {} },
+            } as any;
+
+            const newImageSpec = {
+                RepoTags: ['docker.io/library/nginx:1.31.2'],
+                Config: {},
+            } as any;
+
+            const clone = docker.cloneContainer(
+                base,
+                'nginx:1.31.2',
+                undefined,
+                newImageSpec,
+            );
+            expect(clone.Image).toEqual('docker.io/library/nginx:1.31.2');
+        });
+    });
+
+    describe('createContainer with Docker 29 containerd store', () => {
+        test('should ensure Image is fully qualified when sent to dockerApi.createContainer (#1081)', async () => {
+            let capturedOptions: any;
+            const mockDockerApi = {
+                createContainer: jest.fn((opts) => {
+                    capturedOptions = opts;
+                    return Promise.resolve({ id: 'new-container-id' });
+                }),
+            };
+
+            await docker.createContainer(
+                mockDockerApi as any,
+                {
+                    name: 'local_nginx',
+                    Image: 'nginx:1.31.2',
+                },
+                'local_nginx',
+                log,
+            );
+
+            expect(mockDockerApi.createContainer).toHaveBeenCalledTimes(1);
+            expect(capturedOptions.Image).toEqual(
+                'docker.io/library/nginx:1.31.2',
+            );
+        });
+    });
+
+    describe('inspectImage fallback on Docker 29', () => {
+        test('should fall back to fully qualified ref when unqualified ref fails with not found (#1081)', async () => {
+            const mockInspect = {
+                Id: 'sha256:pulled123',
+                RepoTags: ['docker.io/library/nginx:1.31.2'],
+            };
+            const mockDockerApi = {
+                getImage: jest.fn((ref) => {
+                    if (ref === 'nginx:1.31.2') {
+                        return {
+                            inspect: jest.fn(() =>
+                                Promise.reject(
+                                    new Error(
+                                        '(HTTP code 404) no such image: nginx:1.31.2',
+                                    ),
+                                ),
+                            ),
+                        };
+                    }
+                    if (ref === 'docker.io/library/nginx:1.31.2') {
+                        return {
+                            inspect: jest.fn(() =>
+                                Promise.resolve(mockInspect),
+                            ),
+                        };
+                    }
+                    return {
+                        inspect: jest.fn(() =>
+                            Promise.reject(new Error('not found')),
+                        ),
+                    };
+                }),
+            };
+
+            const result = await docker.inspectImage(
+                mockDockerApi as any,
+                'nginx:1.31.2',
+                log,
+            );
+
+            expect(result).toEqual(mockInspect);
+            expect(mockDockerApi.getImage).toHaveBeenCalledWith('nginx:1.31.2');
+            expect(mockDockerApi.getImage).toHaveBeenCalledWith(
+                'docker.io/library/nginx:1.31.2',
+            );
+        });
+    });
+});
+
+describe('pull rate limiting', () => {
+    const ghcrRateLimit = () =>
+        new Error(
+            'toomanyrequests: retry-after: 267.922µs, allowed: 44000/minute',
+        );
+    const fakeRegistry = () => ({
+        withPullPermit: jest.fn((pull) => pull()),
+        deferPulls: jest.fn(),
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    test('isPullRateLimited should recognize 429s from the daemon and the pull stream', () => {
+        expect(isPullRateLimited({ statusCode: 429, message: 'x' })).toBe(true);
+        expect(isPullRateLimited(ghcrRateLimit())).toBe(true);
+        expect(
+            isPullRateLimited(
+                new Error('(HTTP code 429) unexpected - toomanyrequests'),
+            ),
+        ).toBe(true);
+        expect(isPullRateLimited(new Error('manifest unknown'))).toBe(false);
+        expect(
+            isPullRateLimited(
+                new Error('manifest for test/test:1.429 not found'),
+            ),
+        ).toBe(false);
+        expect(isPullRateLimited(undefined)).toBe(false);
+    });
+
+    test('getPullRetryAfterMs should read the retry-after in the message', () => {
+        expect(getPullRetryAfterMs(ghcrRateLimit())).toBeCloseTo(0.267922);
+        expect(
+            getPullRetryAfterMs(
+                new Error('toomanyrequests: retry-after: 250ms'),
+            ),
+        ).toBe(250);
+        expect(
+            getPullRetryAfterMs(new Error('toomanyrequests: retry-after: 3s')),
+        ).toBe(3000);
+        expect(
+            getPullRetryAfterMs(new Error('toomanyrequests: retry-after: 5')),
+        ).toBe(5000);
+        expect(getPullRetryAfterMs(new Error('toomanyrequests'))).toBe(
+            undefined,
+        );
+    });
+
+    test('pullImage should queue the pull with the registry', async () => {
+        const registry = fakeRegistry();
+        const pullImageOnce = jest
+            .spyOn(docker, 'pullImageOnce')
+            .mockResolvedValue(undefined);
+
+        await docker.pullImage({}, undefined, 'test/test:1.2.3', log, registry);
+
+        expect(registry.withPullPermit).toHaveBeenCalledTimes(1);
+        expect(pullImageOnce).toHaveBeenCalledWith(
+            {},
+            undefined,
+            'test/test:1.2.3',
+            log,
+        );
+        expect(registry.deferPulls).not.toHaveBeenCalled();
+    });
+
+    test('pullImage should defer the registry and retry a rate-limited pull', async () => {
+        const registry = fakeRegistry();
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        const pullImageOnce = jest
+            .spyOn(docker, 'pullImageOnce')
+            .mockRejectedValueOnce(ghcrRateLimit())
+            .mockRejectedValueOnce({ statusCode: 429, message: 'HTTP 429' })
+            .mockResolvedValueOnce(undefined);
+
+        await expect(
+            docker.pullImage({}, undefined, 'test/test:1.2.3', log, registry),
+        ).resolves.toBeUndefined();
+
+        expect(pullImageOnce).toHaveBeenCalledTimes(3);
+        // GHCR's microsecond retry-after is only a floor under the backoff.
+        expect(registry.deferPulls.mock.calls.map(([delay]) => delay)).toEqual([
+            1500, 3000,
+        ]);
+    });
+
+    test('pullImage should give up after three retries with the original error', async () => {
+        const registry = fakeRegistry();
+        const error = ghcrRateLimit();
+        const pullImageOnce = jest
+            .spyOn(docker, 'pullImageOnce')
+            .mockRejectedValue(error);
+
+        await expect(
+            docker.pullImage({}, undefined, 'test/test:1.2.3', log, registry),
+        ).rejects.toBe(error);
+
+        expect(pullImageOnce).toHaveBeenCalledTimes(4);
+        expect(registry.deferPulls).toHaveBeenCalledTimes(3);
+    });
+
+    test('pullImage should not retry other errors or a retry-after over one minute', async () => {
+        const registry = fakeRegistry();
+        const notFound = new Error('manifest unknown');
+        const pullImageOnce = jest
+            .spyOn(docker, 'pullImageOnce')
+            .mockRejectedValueOnce(notFound);
+
+        await expect(
+            docker.pullImage({}, undefined, 'test/test:1.2.3', log, registry),
+        ).rejects.toBe(notFound);
+
+        const longWait = new Error('toomanyrequests: retry-after: 120s');
+        pullImageOnce.mockRejectedValueOnce(longWait);
+        await expect(
+            docker.pullImage({}, undefined, 'test/test:1.2.3', log, registry),
+        ).rejects.toBe(longWait);
+
+        expect(pullImageOnce).toHaveBeenCalledTimes(2);
+        expect(registry.deferPulls).not.toHaveBeenCalled();
+    });
+
+    test('pullImage without a registry should pull directly', async () => {
+        const pullImageOnce = jest
+            .spyOn(docker, 'pullImageOnce')
+            .mockResolvedValue(undefined);
+
+        await docker.pullImage({}, undefined, 'test/test:1.2.3', log);
+
+        expect(pullImageOnce).toHaveBeenCalledTimes(1);
+    });
+
+    test('pullImage should defer queued pulls before releasing the permit on rate limit', async () => {
+        const events = [];
+        const pending = [];
+        let active = 0;
+        let resolveQueueCheck;
+        const secondQueued = new Promise((resolve) => {
+            resolveQueueCheck = resolve;
+        });
+
+        const registry = {
+            withPullPermit: jest.fn(async (pull) => {
+                if (active >= 1) {
+                    await new Promise((resolve) => {
+                        pending.push(resolve);
+                        resolveQueueCheck();
+                    });
+                } else {
+                    active += 1;
+                }
+                try {
+                    return await pull();
+                } finally {
+                    const next = pending.shift();
+                    if (next) {
+                        next();
+                    } else {
+                        active -= 1;
+                    }
+                }
+            }),
+            deferPulls: jest.fn((delay) => {
+                events.push(`deferPulls:${delay}`);
+            }),
+        };
+
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        let pull1Attempts = 0;
+        const pullImageOnce = jest
+            .spyOn(docker, 'pullImageOnce')
+            .mockImplementation(async (_api, _auth, image) => {
+                if (image === 'image1') {
+                    pull1Attempts += 1;
+                    if (pull1Attempts === 1) {
+                        await secondQueued;
+                        throw ghcrRateLimit();
+                    }
+                    events.push('pull1Retried');
+                    return;
+                }
+                if (image === 'image2') {
+                    events.push('pull2Started');
+                    expect(registry.deferPulls).toHaveBeenCalledWith(1500);
+                    return;
+                }
+            });
+
+        const pull1Promise = docker.pullImage(
+            {},
+            undefined,
+            'image1',
+            log,
+            registry,
+        );
+        const pull2Promise = docker.pullImage(
+            {},
+            undefined,
+            'image2',
+            log,
+            registry,
+        );
+
+        await Promise.all([pull1Promise, pull2Promise]);
+
+        expect(pullImageOnce).toHaveBeenCalledTimes(3);
+        expect(events[0]).toBe('deferPulls:1500');
+        expect(events[1]).toBe('pull2Started');
+        expect(events[2]).toBe('pull1Retried');
+    });
+
+    describe('preload', () => {
+        let pullImageSpy;
+
+        beforeEach(() => {
+            pullImageSpy = jest
+                .spyOn(docker, 'pullImage')
+                .mockResolvedValue(undefined);
+        });
+
+        test('supportsPreload should return true', () => {
+            expect(docker.supportsPreload()).toBe(true);
+        });
+
+        test('preload should skip when updateAvailable is false', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: false,
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.1.0' },
+            };
+            await docker.preload(container);
+            expect(pullImageSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBeUndefined();
+        });
+
+        test('preload should skip when hasResolvableUpdate is false', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '1.0.0' },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.0.0' },
+            };
+            await docker.preload(container);
+            expect(pullImageSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBeUndefined();
+        });
+
+        test('preload should throw when watcher is missing', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'unknown',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '1.1.0' },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.1.0' },
+            };
+            await expect(docker.preload(container)).rejects.toThrow(
+                /Watcher unknown not found/,
+            );
+        });
+
+        test('preload should pull candidate tag for semver image and mark preloaded', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: {
+                    kind: 'tag',
+                    remoteValue: '1.1.0',
+                    semverDiff: 'minor',
+                },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.1.0' },
+            };
+            await docker.preload(container);
+            expect(pullImageSpy).toHaveBeenCalledWith(
+                expect.anything(),
+                undefined,
+                'hub.docker.com/test:1.1.0',
+                expect.anything(),
+                expect.anything(),
+            );
+            expect(container.result.preloaded).toBe(true);
+        });
+
+        test('preload should pull by manifest digest for floating tag image', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: {
+                    kind: 'digest',
+                    remoteValue: 'sha256:remote-digest-123',
+                },
+                image: {
+                    name: 'test',
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: false, value: 'sha256:local-digest-000' },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: 'latest', digest: 'sha256:remote-digest-123' },
+            };
+            await docker.preload(container);
+            expect(pullImageSpy).toHaveBeenCalledWith(
+                expect.anything(),
+                undefined,
+                'hub.docker.com/test@sha256:remote-digest-123',
+                expect.anything(),
+                expect.anything(),
+            );
+            expect(container.result.preloaded).toBe(true);
+        });
+
+        test('preload should pull by manifest digest when digest watch is enabled on semver image', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: {
+                    kind: 'digest',
+                    remoteValue: 'sha256:digest-abc',
+                },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: true, value: 'sha256:digest-old' },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.0.0', digest: 'sha256:digest-abc' },
+            };
+            await docker.preload(container);
+            expect(pullImageSpy).toHaveBeenCalledWith(
+                expect.anything(),
+                undefined,
+                'hub.docker.com/test@sha256:digest-abc',
+                expect.anything(),
+                expect.anything(),
+            );
+            expect(container.result.preloaded).toBe(true);
+        });
+
+        test('preload should never call container stop, remove, or createContainer', async () => {
+            const watcher = docker.getWatcher({ watcher: 'test' });
+            const createSpy = jest.spyOn(watcher.dockerApi, 'createContainer');
+
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '1.1.0' },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.1.0' },
+            };
+
+            await docker.preload(container);
+            expect(createSpy).not.toHaveBeenCalled();
+        });
+    });
+});
+
+describe('Upstream image tracking (#664)', () => {
+    const upstreamContainer = {
+        id: 'c-upstream',
+        name: 'caddy',
+        watcher: 'test',
+        updateAvailable: true,
+        image: {
+            name: 'library/caddy-porkbun',
+            registry: { name: 'hub', url: 'my-registry' },
+            tag: { value: '2.9.1-alpine', semver: true },
+            digest: { watch: false },
+            upstream: {
+                ref: 'caddy',
+                source: 'label',
+                name: 'library/caddy',
+                registry: { name: 'hub', url: 'my-registry' },
+                tag: '2.9.1-alpine',
+            },
+        },
+        result: { tag: '2.9.2-alpine' },
+        updateKind: { kind: 'tag', remoteValue: '2.9.2-alpine' },
+    };
+
+    test('getUpstreamRefusalReason should be undefined for a regular container', () => {
+        expect(
+            docker.getUpstreamRefusalReason({
+                name: 'nginx',
+                image: { name: 'library/nginx' },
+            }),
+        ).toBeUndefined();
+    });
+
+    test('trigger should refuse to update a container tracking an upstream image', async () => {
+        const performUpdateSpy = jest.spyOn(docker, 'performUpdate');
+        await expect(docker.trigger(upstreamContainer)).rejects.toThrow(
+            /tracks upstream image caddy/,
+        );
+        expect(performUpdateSpy).not.toHaveBeenCalled();
+        performUpdateSpy.mockRestore();
+    });
+
+    test('preload should skip a container tracking an upstream image', async () => {
+        const pullImageSpy = jest.spyOn(docker, 'pullImage');
+        await expect(
+            docker.preload(upstreamContainer),
+        ).resolves.toBeUndefined();
+        expect(pullImageSpy).not.toHaveBeenCalled();
+        pullImageSpy.mockRestore();
+    });
+
+    test('mustTrigger should skip a container tracking an upstream image on automatic runs', () => {
+        const previousLog = docker.log;
+        docker.log = { warn: jest.fn(), info: jest.fn(), debug: jest.fn() };
+        try {
+            expect(docker.mustTrigger(upstreamContainer)).toBe(false);
+            expect(docker.log.warn).toHaveBeenCalledWith(
+                expect.stringMatching(/tracks upstream image caddy.*=> skip/),
+            );
+            expect(
+                docker.mustTrigger({
+                    name: 'nginx',
+                    image: { name: 'library/nginx' },
+                }),
+            ).toBe(true);
+        } finally {
+            docker.log = previousLog;
+        }
+    });
+
+    test('triggerBatch should skip containers tracking an upstream image and update the others', async () => {
+        const triggerSpy = jest
+            .spyOn(docker, 'trigger')
+            .mockResolvedValue(undefined);
+        const regularContainer = {
+            id: 'c-regular',
+            name: 'nginx',
+            watcher: 'test',
+            updateAvailable: true,
+            image: { name: 'library/nginx' },
+        };
+        await expect(
+            docker.triggerBatch([upstreamContainer, regularContainer]),
+        ).resolves.toBeUndefined();
+        expect(triggerSpy).toHaveBeenCalledTimes(1);
+        expect(triggerSpy).toHaveBeenCalledWith(regularContainer);
+        triggerSpy.mockRestore();
+    });
+
+    describe('triggerBatch partial failures (#767)', () => {
+        const makeContainer = (name: string) => ({
+            id: `c-${name}`,
+            name,
+            watcher: 'test',
+            updateAvailable: true,
+            image: { name: `library/${name}` },
+        });
+
+        test('should let every sibling finish and rethrow a single failure as is', async () => {
+            const failure = new Error('pull failed');
+            const order: string[] = [];
+            const triggerSpy = jest
+                .spyOn(docker, 'trigger')
+                .mockImplementation(async (container: any) => {
+                    if (container.name === 'a') {
+                        throw failure;
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    order.push(container.name);
+                });
+
+            await expect(
+                docker.triggerBatch([
+                    makeContainer('a'),
+                    makeContainer('b'),
+                    makeContainer('c'),
+                ]),
+            ).rejects.toBe(failure);
+
+            // b and c were not orphaned by a's failure
+            expect(order.sort()).toEqual(['b', 'c']);
+            expect(triggerSpy).toHaveBeenCalledTimes(3);
+            triggerSpy.mockRestore();
+        });
+
+        test('should aggregate several failures', async () => {
+            const triggerSpy = jest
+                .spyOn(docker, 'trigger')
+                .mockImplementation(async (container: any) => {
+                    if (container.name !== 'ok') {
+                        throw new Error(`${container.name} failed`);
+                    }
+                });
+
+            await expect(
+                docker.triggerBatch([
+                    makeContainer('a'),
+                    makeContainer('ok'),
+                    makeContainer('b'),
+                ]),
+            ).rejects.toThrow(
+                '2 container updates failed (a: a failed; b: b failed)',
+            );
+            triggerSpy.mockRestore();
+        });
+
+        test('should resolve when every container succeeds', async () => {
+            const triggerSpy = jest
+                .spyOn(docker, 'trigger')
+                .mockResolvedValue(undefined);
+            await expect(
+                docker.triggerBatch([makeContainer('a'), makeContainer('b')]),
+            ).resolves.toBeUndefined();
+            triggerSpy.mockRestore();
+        });
+    });
+});
+
+describe('Post-update image prune conflict (#1588)', () => {
+    const buildConflictError = () => {
+        const err: any = new Error(
+            '(HTTP code 409) conflict - conflict: unable to delete sha256:oldimage (cannot be forced) - image is being used by running container replica-2',
+        );
+        err.statusCode = 409;
+        return err;
+    };
+
+    const buildReplicaMocks = (removeError = buildConflictError()) => {
+        const currentContainer = {
+            inspect: () =>
+                Promise.resolve({
+                    Id: 'replica-1-old-id',
+                    Name: '/app-replica-1',
+                    Image: 'sha256:oldimage',
+                    State: { Running: true },
+                    HostConfig: { AutoRemove: false },
+                    Config: {},
+                    NetworkSettings: { Networks: {} },
+                }),
+            rename: jest.fn(() => Promise.resolve()),
+            remove: jest.fn(() => Promise.resolve()),
+            start: jest.fn(() => Promise.resolve()),
+            stop: jest.fn(() => Promise.resolve()),
+            wait: jest.fn(() => Promise.resolve()),
+        };
+        const newContainer = {
+            id: 'replica-1-new-id',
+            inspect: () =>
+                Promise.resolve({
+                    State: {
+                        Running: true,
+                        Health: { Status: 'healthy' },
+                    },
+                }),
+            start: jest.fn(() => Promise.resolve()),
+            stop: jest.fn(() => Promise.resolve()),
+            remove: jest.fn(() => Promise.resolve()),
+        };
+        const imageRemoveMock = jest.fn(() => Promise.reject(removeError));
+        const dockerApi = {
+            getContainer: jest.fn(() => Promise.resolve(currentContainer)),
+            createContainer: jest.fn(() => Promise.resolve(newContainer)),
+            pull: () => Promise.resolve(),
+            listImages: jest.fn(() => Promise.resolve([])),
+            getImage: jest.fn((ref) => ({
+                remove: imageRemoveMock,
+                inspect: () =>
+                    Promise.resolve({
+                        Id:
+                            ref === 'sha256:oldimage'
+                                ? 'sha256:oldimage'
+                                : 'sha256:newimage',
+                        Config: {
+                            Env: [],
+                            Labels: {},
+                            Cmd: [],
+                            Entrypoint: [],
+                        },
+                    }),
+            })),
+            modem: { followProgress: (_pullStream, res) => res() },
+        };
+        return { dockerApi, currentContainer, newContainer, imageRemoveMock };
+    };
+
+    const buildReplicaContainer = (overrides = {}) => ({
+        updateAvailable: true,
+        watcher: 'test',
+        id: 'replica-1-old-id',
+        name: 'app-replica-1',
+        labels: {},
+        image: {
+            name: 'test/test',
+            tag: { value: 'latest' },
+            digest: {
+                watch: true,
+                value: 'sha256:olddigest',
+                repo: 'sha256:olddigest',
+            },
+            registry: { name: 'hub', url: 'my-registry' },
+        },
+        updateKind: {
+            kind: 'digest',
+            localValue: 'sha256:olddigest',
+            remoteValue: 'sha256:newdigest',
+        },
+        ...overrides,
+    });
+
+    test('should succeed and emit only update success on non-gated update when prune returns HTTP 409', async () => {
+        const previousConfig = docker.configuration;
+        docker.configuration = {
+            ...configurationValid,
+            prune: true,
+            rollback: false,
+        };
+        const { dockerApi, imageRemoveMock } = buildReplicaMocks();
+        const reconcileContainerMock = jest.fn(() => Promise.resolve());
+        const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+            dockerApi,
+            reconcileContainer: reconcileContainerMock,
+        });
+        const mockChildLog = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+            debug: jest.fn(),
+        };
+        const logChildSpy = jest
+            .spyOn(docker.log, 'child')
+            .mockReturnValue(mockChildLog);
+        const successSpy = jest
+            .spyOn(event, 'emitContainerUpdateSuccess')
+            .mockImplementation(() => {});
+        const failureSpy = jest
+            .spyOn(event, 'emitContainerUpdateFailure')
+            .mockImplementation(() => {});
+        const failureHooksSpy = jest
+            .spyOn(HookManager, 'runFailureHooks')
+            .mockResolvedValue();
+
+        const container = buildReplicaContainer();
+        try {
+            await expect(
+                docker.performUpdate(container),
+            ).resolves.toBeUndefined();
+
+            expect(imageRemoveMock).toHaveBeenCalledTimes(1);
+            expect(successSpy).toHaveBeenCalledTimes(1);
+            expect(failureSpy).not.toHaveBeenCalled();
+            expect(failureHooksSpy).not.toHaveBeenCalled();
+            expect(container.error).toBeUndefined();
+            expect(reconcileContainerMock).toHaveBeenCalledWith(
+                'replica-1-new-id',
+                {
+                    oldContainerId: 'replica-1-old-id',
+                    forceRefresh: true,
+                },
+            );
+            expect(mockChildLog.warn).toHaveBeenCalledWith(
+                expect.stringMatching(/Unable to prune previous image.*409/),
+            );
+        } finally {
+            docker.configuration = previousConfig;
+            watcherSpy.mockRestore();
+            logChildSpy.mockRestore();
+            successSpy.mockRestore();
+            failureSpy.mockRestore();
+            failureHooksSpy.mockRestore();
+        }
+    });
+
+    test('should run post-hooks, emit update success, and reconcile on gated rollback update when prune returns HTTP 409', async () => {
+        const previousConfig = docker.configuration;
+        docker.configuration = {
+            ...configurationValid,
+            prune: true,
+            rollback: true,
+        };
+        const { dockerApi, imageRemoveMock } = buildReplicaMocks();
+        const reconcileContainerMock = jest.fn(() => Promise.resolve());
+        const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+            dockerApi,
+            reconcileContainer: reconcileContainerMock,
+        });
+        const mockChildLog = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+            debug: jest.fn(),
+        };
+        const logChildSpy = jest
+            .spyOn(docker.log, 'child')
+            .mockReturnValue(mockChildLog);
+        const postHooksSpy = jest
+            .spyOn(HookManager, 'runPostHooks')
+            .mockResolvedValue();
+        const failureHooksSpy = jest
+            .spyOn(HookManager, 'runFailureHooks')
+            .mockResolvedValue();
+        const successSpy = jest
+            .spyOn(event, 'emitContainerUpdateSuccess')
+            .mockImplementation(() => {});
+        const failureSpy = jest
+            .spyOn(event, 'emitContainerUpdateFailure')
+            .mockImplementation(() => {});
+
+        const container = buildReplicaContainer({
+            labels: { 'wud.rollback.enable': 'true' },
+        });
+        try {
+            const outcome = await docker.performUpdate(container, {
+                gate: {
+                    enabled: true,
+                    window: 100,
+                    interval: 10,
+                    grace: 10,
+                },
+            });
+
+            expect(outcome?.rolledBack).toBe(false);
+            expect(imageRemoveMock).toHaveBeenCalledTimes(1);
+            expect(postHooksSpy).toHaveBeenCalledTimes(1);
+            expect(successSpy).toHaveBeenCalledTimes(1);
+            expect(reconcileContainerMock).toHaveBeenCalledWith(
+                'replica-1-new-id',
+                {
+                    oldContainerId: 'replica-1-old-id',
+                    forceRefresh: true,
+                },
+            );
+            expect(failureSpy).not.toHaveBeenCalled();
+            expect(failureHooksSpy).not.toHaveBeenCalled();
+            expect(container.error).toBeUndefined();
+            expect(mockChildLog.warn).toHaveBeenCalledWith(
+                expect.stringMatching(/Unable to prune previous image.*409/),
+            );
+        } finally {
+            docker.configuration = previousConfig;
+            watcherSpy.mockRestore();
+            logChildSpy.mockRestore();
+            postHooksSpy.mockRestore();
+            failureHooksSpy.mockRestore();
+            successSpy.mockRestore();
+            failureSpy.mockRestore();
+        }
+    });
+
+    test('removePreviousImage should skip unqualified fallback on HTTP 409 conflict', async () => {
+        const conflictErr = buildConflictError();
+        const removeSpy = jest
+            .spyOn(docker, 'removeImage')
+            .mockRejectedValue(conflictErr);
+        const mockLog = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+            debug: jest.fn(),
+        };
+        const registry = {
+            getImageFullName: () => 'nginx:1.25.0',
+        };
+        const container = {
+            image: {
+                name: 'nginx',
+                tag: { value: '1.25.0' },
+                digest: {},
+            },
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.25.0',
+                remoteValue: '1.26.0',
+            },
+        };
+
+        try {
+            await expect(
+                docker.removePreviousImage(
+                    {} as any,
+                    registry as any,
+                    container as any,
+                    mockLog as any,
+                ),
+            ).resolves.toBeUndefined();
+
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+            expect(removeSpy).toHaveBeenCalledWith(
+                {},
+                'docker.io/library/nginx:1.25.0',
+                mockLog,
+            );
+            expect(mockLog.warn).toHaveBeenCalledWith(
+                expect.stringMatching(
+                    /Unable to prune previous image nginx:1\.25\.0.*409/,
+                ),
+            );
+        } finally {
+            removeSpy.mockRestore();
+        }
+    });
+
+    test('removePreviousImage should fall back to unqualified name on 404 and log fallback 409 without throwing', async () => {
+        const notFoundErr: any = new Error('(HTTP code 404) no such image');
+        notFoundErr.statusCode = 404;
+        const conflictErr = buildConflictError();
+        const removeSpy = jest
+            .spyOn(docker, 'removeImage')
+            .mockRejectedValueOnce(notFoundErr)
+            .mockRejectedValueOnce(conflictErr);
+        const mockLog = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+            debug: jest.fn(),
+        };
+        const registry = {
+            getImageFullName: () => 'nginx:1.25.0',
+        };
+        const container = {
+            image: {
+                name: 'nginx',
+                tag: { value: '1.25.0' },
+                digest: {},
+            },
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.25.0',
+                remoteValue: '1.26.0',
+            },
+        };
+
+        try {
+            await expect(
+                docker.removePreviousImage(
+                    {} as any,
+                    registry as any,
+                    container as any,
+                    mockLog as any,
+                ),
+            ).resolves.toBeUndefined();
+
+            expect(removeSpy).toHaveBeenCalledTimes(2);
+            expect(removeSpy).toHaveBeenNthCalledWith(
+                1,
+                {},
+                'docker.io/library/nginx:1.25.0',
+                mockLog,
+            );
+            expect(removeSpy).toHaveBeenNthCalledWith(
+                2,
+                {},
+                'nginx:1.25.0',
+                mockLog,
+            );
+            expect(mockLog.warn).toHaveBeenCalledWith(
+                expect.stringMatching(
+                    /Unable to prune previous image nginx:1\.25\.0.*409/,
+                ),
+            );
+        } finally {
+            removeSpy.mockRestore();
+        }
+    });
 });

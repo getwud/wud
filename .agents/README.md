@@ -31,16 +31,25 @@ This architecture is designed to be **portable and future-proof**, operating sea
 
 ## 👥 Personas Overview
 
-| Persona | Primary Focus | Key Responsibilities | Allowed Scope |
-| :--- | :--- | :--- | :--- |
-| [**Support & Triage**](personas/support_triage.md) | Issues & Bug Qualification | Reproduce bugs, diagnose root causes, draft user answers | Read-only codebase, GitHub issues |
-| [**Architect**](personas/architect.md) | Technical Architecture | Provider design, core abstraction, technical implementation plans *(requires high-reasoning model)* | Architecture specs, reviews |
-| [**Fullstack Dev**](personas/dev_fullstack.md) | Implementation | Backend (`app/`), UI (`ui/`), unit tests, no coverage drop, Joi schemas, first-pass docs | Feature/fix branches, unit tests |
-| [**QA & Tester**](personas/qa_tester.md) | Quality & E2E Testing | Audit E2E tests, CI checks monitoring (`gh pr checks --watch`), flakiness prevention | E2E test files, test scripts, CI logs |
-| [**Doc Specialist**](personas/doc_specialist.md) | Documentation & Quality | Review dev docs, Docusaurus site (`website/`), CSpell dictionary, Markdownlint | `website/docs/`, markdown files |
-| [**Release Manager**](personas/release_manager.md) | Releases & Versioning | SemVer auditing, release execution (`release.sh`), GitHub Release publication (`gh release create`), announcements, **exclusive main/tag rights** | Release scripts, versions, tags, releases |
-| [**Product Manager**](personas/pm.md) | Product Roadmap & Scope | Triage feature requests, guard WUD core vision, scope control | Roadmap specs, triage matrix |
-| [**UX Designer**](personas/ux_designer.md) | Interface & Usability | Topbar/footer layout, responsive design, Vuetify components | UI styling, layouts, components |
+The **Root Agent (Orchestrator)** operates on **Orchestrator (Neon)** (`gemini-pro-orchestrator-neon`, or **Gemini 4 Neon (High)** directly) for delegation and oversight. Specialized operational roles are mapped to targeted Gemini 4 models:
+
+| Persona | Assigned Model | Primary Focus | Key Responsibilities | Allowed Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| [**Support & Triage**](personas/support_triage.md) | **Gemini 4 Hydrogen (Medium)** | Issues & Bug Qualification | Reproduce bugs, diagnose root causes, draft user answers | Read-only codebase, GitHub issues |
+| [**Architect**](personas/architect.md) | **Gemini 4 Argon (High)** | Technical Architecture | Provider design, core abstraction, technical blueprints (deep reasoning) | Architecture specs, reviews |
+| [**Fullstack Dev**](personas/dev_fullstack.md) | **Gemini 4 Neon (High)** | Implementation | Backend (`app/`), UI (`ui/`), unit tests, no coverage drop, Joi schemas, first-pass docs | Feature/fix branches, unit tests |
+| [**QA & Tester**](personas/qa_tester.md) | **Gemini 4 Neon (Medium)** | Quality & E2E Testing | Audit E2E tests, CI checks monitoring (`gh pr checks --watch`), flakiness prevention | E2E test files, test scripts, CI logs |
+| [**Doc Specialist**](personas/doc_specialist.md) | **Gemini 4 Hydrogen (Medium)** | Documentation & Quality | Review dev docs, Docusaurus site (`website/`), CSpell dictionary, Markdownlint | `website/docs/`, markdown files |
+| [**Release Manager**](personas/release_manager.md) | **Gemini 4 Hydrogen (Medium)** | Releases & Versioning | SemVer auditing, release execution (`release.sh`), GitHub Release publication (`gh release create`), announcements, **exclusive main/tag rights** | Release scripts, versions, tags, releases |
+| [**Product Manager**](personas/pm.md) | **Gemini 4 Argon (Medium)** | Product Roadmap & Scope | Triage feature requests, guard WUD core vision, scope control (deep reasoning) | Roadmap specs, triage matrix |
+| [**UX Designer**](personas/ux_designer.md) | **Gemini 4 Neon (Medium)** | Interface & Usability | Topbar/footer layout, responsive design, Vuetify components | UI styling, layouts, components |
+
+> [!NOTE]
+> **Gemini 4 Antigravity Model Tiers**:
+> - **Orchestrator (Neon)** (`gemini-pro-orchestrator-neon`): Dedicated orchestration preset for the root agent (fallback: `Gemini 4 Neon (Medium)` / `Gemini 4 Hydrogen (Medium)`).
+> - **Gemini 4 Argon** (`deep_reasoning`, weekly quota): Frontier deep reasoning for architecture (`High`) and product scoping (`Medium`).
+> - **Gemini 4 Neon** (`code_precision`, 4h quota): High-judgment coding and analytical workhorse for fullstack implementation (`High`), QA, and UX (`Medium`).
+> - **Gemini 4 Hydrogen** (`high_velocity`, 4h quota): Ultra-fast Gemini 4 execution tier replacing Gemini 3.8 Flash for triage, documentation, and release operations (`Medium`).
 
 ---
 
@@ -106,8 +115,7 @@ gh release view <version>
 
 1. **Commit Author Identity & Fork Portability**  
    - Every commit must use the human developer's configured Git author (`git config user.name` and `git config user.email`).
-   - In Manfred's repository, this resolves to `Manfred Martin <16061231+fmartinou@users.noreply.github.com>`.
-   - On forks and external developer environments, the agent adopts the local contributor's Git identity.
+   - Automatically inherit whatever Git identity is configured in the local environment.
    - **NEVER** attribute commits to "AI", "Antigravity", "OpenHands", or bot names. Never mention AI assistants in commit logs or PR descriptions.
 
 2. **Exclusive Authority for `main` and Git Tags**  
@@ -121,6 +129,7 @@ gh release view <version>
 4. **Human, Concise & Noise-Free GitHub Communication**  
    - **Zero AI Fluff / Corporate Jargon**: Never post verbose, robotic, or overly elaborate answers on GitHub. Keep all comments short, direct, and human.
    - **Silent Triage for Bugs**: When an issue is confirmed as a bug, do NOT comment on the issue during analysis. All technical context and root cause details belong in the Pull Request (`Fixes #...`).
+   - **No Upstream Response for Fixable Bugs**: When an issue can be corrected, never reply to the user beforehand. A response is formulated only after a viable PR has been implemented on a branch and verified.
    - **Post-Merge Closure**: Once the PR is merged, the issue is closed with a 1-2 sentence courteous acknowledgement (e.g., *"Fix merged via #123. It will be included in the next release. Thanks for reporting!"*).
    - **Approval Required**: Never post comments or close issues directly without Manfred's prior review and approval.
 

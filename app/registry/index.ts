@@ -17,6 +17,12 @@ import Trigger from '../triggers/providers/Trigger';
 import Watcher from '../watchers/Watcher';
 import Registry from '../registries/Registry';
 import Authentication from '../authentications/providers/Authentication';
+import {
+    resolveRegistry,
+    isRegistryRegistered,
+    findRegistryProvider,
+} from '../registries/registryProvider';
+import { registerShutdownHandlers } from '../runtime/shutdown';
 
 export interface RegistryState {
     trigger: Record<string, Trigger>;
@@ -39,6 +45,34 @@ const state: RegistryState = {
 
 export function getState() {
     return state;
+}
+
+/**
+ * Return all registered registries.
+ */
+export function getRegistries(): Record<string, Registry> {
+    return state.registry;
+}
+
+/**
+ * Get Registry by name with alias fallback.
+ */
+export function getRegistry(registryName: string): Registry {
+    return resolveRegistry(registryName, state.registry);
+}
+
+/**
+ * Check if a registry is supported / registered.
+ */
+export function hasRegistry(registryName?: string): boolean {
+    return isRegistryRegistered(registryName, state.registry);
+}
+
+/**
+ * Find matching registry provider for an image URL.
+ */
+export function findRegistry(imageUrl: string): Registry | undefined {
+    return findRegistryProvider(imageUrl, state.registry);
 }
 
 /**
@@ -151,7 +185,7 @@ async function registerComponent(
             e.message,
             availableProviders,
         );
-        throw new Error(helpfulMessage);
+        throw new Error(helpfulMessage, { cause: e });
     }
 }
 
@@ -294,11 +328,12 @@ async function registerTriggers() {
  * @returns {Promise}
  */
 async function registerRegistries() {
-    const defaultRegistries = {
+    const defaultRegistries: Record<string, Record<string, unknown>> = {
         alibaba: { public: '' },
         codeberg: { public: '' },
         docr: { public: '' },
         ecr: { public: '' },
+        elastic: { public: '' },
         forgejo: { public: '' },
         gcr: { public: '' },
         ghcr: { public: '' },
@@ -316,10 +351,24 @@ async function registerRegistries() {
         scaleway: { public: '' },
         trueforge: { public: '' },
     };
-    const registriesToRegister = {
+
+    const userRegistries = (getRegistryConfigurations() || {}) as Record<
+        string,
+        Record<string, unknown>
+    >;
+    const registriesToRegister: Record<string, Record<string, unknown>> = {
         ...defaultRegistries,
-        ...getRegistryConfigurations(),
     };
+    for (const [provider, instances] of Object.entries(userRegistries)) {
+        if (instances && typeof instances === 'object') {
+            registriesToRegister[provider] = {
+                ...(registriesToRegister[provider] || {}),
+                ...instances,
+            };
+        } else {
+            registriesToRegister[provider] = instances;
+        }
+    }
 
     try {
         await registerComponentsOfKind(
@@ -375,6 +424,7 @@ async function deregisterComponent(component: Component, kind: ComponentKind) {
     } catch (e: any) {
         throw new Error(
             `Error when deregistering component ${component.getId()} (${e.message})`,
+            { cause: e },
         );
     } finally {
         const components = getState()[kind];
@@ -439,14 +489,16 @@ async function deregisterAuthentications() {
  * Deregister all components.
  * @returns {Promise}
  */
-async function deregisterAll() {
+export async function deregisterAll() {
     try {
         await deregisterWatchers();
         await deregisterTriggers();
         await deregisterRegistries();
         await deregisterAuthentications();
     } catch (e: any) {
-        throw new Error(`Error when trying to deregister ${e.message}`);
+        throw new Error(`Error when trying to deregister ${e.message}`, {
+            cause: e,
+        });
     }
 }
 
@@ -470,13 +522,11 @@ export async function registerComponents() {
 }
 
 /**
- * Install signal handlers so WUD can gracefully deregister components.
+ * Install signal handlers so WUD can gracefully shut down.
  * NOT called in one-shot mode.
  */
 export function startBackground() {
-    // Gracefully exit when possible
-    process.on('SIGINT', deregisterAll);
-    process.on('SIGTERM', deregisterAll);
+    registerShutdownHandlers();
 }
 
 export async function init() {

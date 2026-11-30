@@ -39,7 +39,7 @@ class Ifttt extends Trigger {
     async trigger(container) {
         return this.sendHttpRequest({
             value1: container.name,
-            value2: container.result.tag,
+            value2: container.result?.tag ?? '',
             value3: JSON.stringify(container),
         });
     }
@@ -52,6 +52,26 @@ class Ifttt extends Trigger {
     async triggerBatch(containers) {
         return this.sendHttpRequest({
             value1: JSON.stringify(containers),
+        });
+    }
+
+    /**
+     * This trigger supports rollback notifications.
+     */
+    supportsRollbackNotifications(): boolean {
+        return true;
+    }
+
+    /**
+     * Send a rollback notification to the Ifttt Webhook.
+     * @param rollbackReport the rollback report
+     * @returns {Promise<*>}
+     */
+    async triggerRollback(rollbackReport) {
+        return this.sendHttpRequest({
+            value1: this.renderRollbackTitle(rollbackReport),
+            value2: this.renderRollbackBody(rollbackReport),
+            value3: JSON.stringify(rollbackReport),
         });
     }
 

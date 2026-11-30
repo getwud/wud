@@ -119,14 +119,24 @@ WUD supports any compliant OpenID Connect Identity Provider. Step-by-step guides
     defaultValue="openid email profile">
     OpenID Connect scopes to request during authorization flow. Automatically appends `groups` when `ADMINGROUP`, `RWGROUP`, or `ROGROUP` is configured unless overridden.
   </ConfigOption>
+
+  <ConfigOption
+    name="WUD_AUTH_OIDC_{auth_name}_IDTOKENSIGNEDRESPONSEALG"
+    required={false}
+    type="string"
+    supported="e.g. `RS256`, `ES256`, `ES384`, `ES512`">
+    Algorithm required for signing the ID Token issued to this client (defaults to the IdP discovery metadata or `RS256`). Set to `ES256` if your identity provider (such as Authentik with an ECDSA certificate) signs ID tokens using ES256.
+  </ConfigOption>
 </ConfigList>
 
 :::tip[Automatic User Onboarding & Role Sync]
-When a user logs in through OIDC, WUD automatically creates an account in the internal database.
+When a user logs in through OIDC, WUD automatically creates an account in the internal database bound to the identity provider's immutable `(issuer, subject)` pair.
 
-- If group mapping is configured (`ADMINGROUP`, `RWGROUP`, `ROGROUP`), the user's role is automatically synchronized with their IDP groups on each login (granting `admin`, `rw`, or `ro`).
+- If group mapping is configured (`ADMINGROUP`, `RWGROUP`, `ROGROUP`), the user's role is automatically synchronized with their IdP groups on each login (granting `admin`, `rw`, or `ro`).
 - If a user does not match any configured group, their role falls back to `DEFAULTROLE` (`ro` by default).
 - When `DEFAULTROLE=none`, access is strictly locked down: any user not belonging to at least one authorized group (`ADMINGROUP`, `RWGROUP`, or `ROGROUP`) is denied access and redirected to login with an error notification.
+- OIDC logins are strictly isolated from local accounts and other OIDC identities: a login whose username claim collides with an existing local account or a different OIDC `(issuer, subject)` is rejected, and logins without a valid subject (`sub`) or username claim are refused.
+- Existing OIDC accounts created prior to identity binding are automatically linked on next login when a single OIDC provider is configured; if multiple OIDC providers are configured, automatic linking is refused to prevent cross-provider collisions.
 
 :::
 
@@ -331,6 +341,10 @@ docker run \
 
 </TabItem>
 </Tabs>
+
+:::tip[Authentik with ECDSA / Let's Encrypt Certificate]
+If your Authentik instance uses an ECDSA certificate (e.g. Let's Encrypt ECDSA P-256) for signing ID tokens instead of RSA, Authentik will sign ID tokens using `ES256`. Set `WUD_AUTH_OIDC_AUTHENTIK_IDTOKENSIGNEDRESPONSEALG=ES256` so WUD validates `ES256` signatures cleanly.
+:::
 
 ![WUD login with Authentik](./authentik_02.png)
 
