@@ -47,7 +47,7 @@ HEALTHCHECK --interval=30s --timeout=5s CMD \
         *) curl --fail --silent --show-error "http://localhost:${WUD_SERVER_PORT:-3000}/health" || exit 1 ;; \
     esac
 
-RUN apk add --no-cache tzdata openssl curl bash libstdc++
+RUN apk upgrade --no-cache && apk add --no-cache tzdata openssl curl bash libstdc++
 
 COPY Docker.entrypoint.sh /usr/bin/entrypoint.sh
 RUN chmod +x /usr/bin/entrypoint.sh
