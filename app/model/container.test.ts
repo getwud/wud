@@ -1045,6 +1045,110 @@ describe('cool-down delay logic', () => {
     });
 });
 
+describe('cool-down start point (delayFrom)', () => {
+    const baseContainer = {
+        id: 'container-delay-from-test',
+        name: 'test-delay-from',
+        watcher: 'local',
+        image: {
+            id: 'img-1',
+            registry: { name: 'hub', url: 'https://hub' },
+            name: 'app',
+            tag: { value: '1.0.0', semver: true },
+            digest: { watch: false },
+            architecture: 'amd64',
+            os: 'linux',
+            created: '2023-01-01T00:00:00.000Z',
+        },
+    };
+    const yearAgo = new Date(Date.now() - 365 * 24 * 3600 * 1000).toISOString();
+
+    test('should count the delay from detection, not from an old image creation date', () => {
+        const detectedAt = new Date(
+            Date.now() - 24 * 3600 * 1000,
+        ).toISOString();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '7d',
+            delayFrom: 'detected',
+            result: { tag: '2.0.0', created: yearAgo, detectedAt },
+        });
+
+        expect(validated.isCoolingDown).toBe(true);
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.coolingDownUntil).toBe(
+            new Date(detectedAt).getTime() + 7 * 24 * 3600 * 1000,
+        );
+    });
+
+    test('should release the update once the delay since detection has elapsed', () => {
+        const detectedAt = new Date(
+            Date.now() - 8 * 24 * 3600 * 1000,
+        ).toISOString();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '7d',
+            delayFrom: 'detected',
+            result: { tag: '2.0.0', created: yearAgo, detectedAt },
+        });
+
+        expect(validated.isCoolingDown).toBe(false);
+        expect(validated.updateAvailable).toBe(true);
+    });
+
+    test('should cool down an image without creation date when counting from detection', () => {
+        const detectedAt = new Date(Date.now() - 3600 * 1000).toISOString();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '7d',
+            delayFrom: 'detected',
+            result: { tag: '2.0.0', detectedAt },
+        });
+
+        expect(validated.isCoolingDown).toBe(true);
+        expect(validated.updateAvailable).toBe(false);
+    });
+
+    test('should treat a result not yet detected as detected now', () => {
+        const before = Date.now();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '7d',
+            delayFrom: 'detected',
+            result: { tag: '2.0.0', created: yearAgo },
+        });
+
+        expect(validated.isCoolingDown).toBe(true);
+        expect(validated.updateAvailable).toBe(false);
+        expect(validated.coolingDownUntil).toBeGreaterThanOrEqual(
+            before + 7 * 24 * 3600 * 1000,
+        );
+    });
+
+    test('should keep counting from the creation date by default', () => {
+        const detectedAt = new Date(Date.now() - 3600 * 1000).toISOString();
+        const validated = container.validate({
+            ...baseContainer,
+            delay: '7d',
+            result: { tag: '2.0.0', created: yearAgo, detectedAt },
+        });
+
+        expect(validated.isCoolingDown).toBe(false);
+        expect(validated.updateAvailable).toBe(true);
+    });
+
+    test('should reject an unknown delayFrom value', () => {
+        expect(() =>
+            container.validate({
+                ...baseContainer,
+                delay: '7d',
+                delayFrom: 'published',
+                result: { tag: '2.0.0' },
+            }),
+        ).toThrow();
+    });
+});
+
 describe('rich container metadata', () => {
     describe('isDockerOfficialImage', () => {
         test('should return false for a locally built image tracking an upstream image (#664)', () => {

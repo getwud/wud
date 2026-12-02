@@ -1,5 +1,6 @@
 import Component from '../registry/Component';
-import { Container } from '../model/container';
+import { Container, parseDelayFrom } from '../model/container';
+import { isOneshot } from '../runtime/mode';
 import * as event from '../event';
 
 export interface ReconcileOptions {
@@ -38,6 +39,24 @@ abstract class Watcher extends Component {
         void _containerId;
         void _options;
         return undefined;
+    }
+
+    /**
+     * Resolve the cool-down start point from a label or watcher setting.
+     * An unknown value is ignored (default start point) rather than failing container validation.
+     * One-shot runs have no store to remember the first detection, so 'detected' falls back to the default.
+     */
+    resolveDelayFrom(value: string | undefined) {
+        const delayFrom = parseDelayFrom(value);
+        if (value && !delayFrom) {
+            this.log.warn(
+                `Ignoring unknown delay.from value "${value}" (expected one of: created, detected)`,
+            );
+        }
+        if (delayFrom === 'detected' && isOneshot()) {
+            return undefined;
+        }
+        return delayFrom;
     }
 
     /**

@@ -26,6 +26,7 @@ import {
     wudStack,
     wudWatchDelay,
     wudTagDelay,
+    wudWatchDelayFrom,
 } from './label';
 import {
     getLookupContainer,
@@ -104,6 +105,7 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     watchevents: boolean;
     watchatstart: boolean;
     delay?: string;
+    delayfrom?: string;
     exclude?: string;
     include?: string;
 }
@@ -613,6 +615,9 @@ export class Docker extends Watcher {
             labels[wudWatchDelay] ||
             labels[wudTagDelay] ||
             this.configuration.delay;
+        container.delayFrom = this.resolveDelayFrom(
+            labels[wudWatchDelayFrom] || this.configuration.delayfrom,
+        );
         resolveContainerMetadata(container);
     }
 
@@ -768,6 +773,11 @@ export class Docker extends Watcher {
             watchevents: this.joi.boolean().default(true),
             watchatstart: this.joi.boolean().default(true),
             delay: this.joi.string().optional(),
+            delayfrom: this.joi
+                .string()
+                .lowercase()
+                .valid('created', 'detected')
+                .optional(),
             exclude: this.joi.string().optional(),
             include: this.joi.string().optional(),
         });
@@ -2458,6 +2468,9 @@ export class Docker extends Watcher {
             containerLabels[wudWatchDelay] ||
             containerLabels[wudTagDelay] ||
             this.configuration.delay;
+        const delayFrom = this.resolveDelayFrom(
+            containerLabels[wudWatchDelayFrom] || this.configuration.delayfrom,
+        );
 
         // Is container already in store? just return it :)
         // One-shot mode: never read from the store (not initialized).
@@ -2559,6 +2572,10 @@ export class Docker extends Watcher {
                 }
                 if (delay && containerInStore.delay !== delay) {
                     containerInStore.delay = delay;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayFrom !== delayFrom) {
+                    containerInStore.delayFrom = delayFrom;
                     isUpdated = true;
                 }
                 const currentContainerName = this.getContainerName(container);
@@ -2754,6 +2771,10 @@ export class Docker extends Watcher {
 
                 if (delay && containerInStore.delay !== delay) {
                     containerInStore.delay = delay;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayFrom !== delayFrom) {
+                    containerInStore.delayFrom = delayFrom;
                     isUpdated = true;
                 }
 
@@ -3006,6 +3027,7 @@ export class Docker extends Watcher {
             watcher: this.name,
             stack,
             delay,
+            delayFrom,
             ...resolveContainerTagFilters(
                 configuredFilters,
                 containerLabels,
@@ -3116,12 +3138,14 @@ export class Docker extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            // Evaluate the stored container: the store carries state the
+            // watcher does not compute, such as the first detection time.
             const isUpdateAvailable = Boolean(
-                containerWithResult.updateAvailable,
+                containerReport.container.updateAvailable,
             );
             const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
                 containerInDb,
-                containerWithResult,
+                containerReport.container,
             );
             const resultChanged = Boolean(
                 containerInDb.resultChanged &&

@@ -4918,6 +4918,142 @@ describe('Docker Watcher', () => {
             expect(result.delay).toBe('3d');
         });
 
+        test('should extract delayFrom from wud.watch.delay.from label over watcher configuration', async () => {
+            await docker.register('watcher', 'docker', 'test', {
+                delayfrom: 'created',
+            });
+            const container = {
+                Id: 'custom-delay-from-container',
+                Names: ['/my-custom-app'],
+                Image: 'test-image',
+                State: 'running',
+                Labels: {
+                    'wud.watch.delay': '7d',
+                    'wud.watch.delay.from': 'detected',
+                },
+            };
+            mockImage.inspect.mockResolvedValue({
+                Architecture: 'amd64',
+                Os: 'linux',
+                Created: '2023-01-01',
+                Id: 'img123',
+                RepoDigests: [],
+            });
+
+            const containerModule = await import('../../../model/container');
+            const validateContainer = containerModule.validate;
+            // @ts-ignore
+            validateContainer.mockImplementation((c) => c);
+
+            const result = await docker.addImageDetailsToContainer(container);
+            expect(result.delayFrom).toBe('detected');
+        });
+
+        test('should extract delayFrom from watcher configuration when not defined on labels', async () => {
+            await docker.register('watcher', 'docker', 'test', {
+                delayfrom: 'detected',
+            });
+            const container = {
+                Id: 'custom-delay-from-container-2',
+                Names: ['/my-custom-app'],
+                Image: 'test-image',
+                State: 'running',
+                Labels: {},
+            };
+            mockImage.inspect.mockResolvedValue({
+                Architecture: 'amd64',
+                Os: 'linux',
+                Created: '2023-01-01',
+                Id: 'img123',
+                RepoDigests: [],
+            });
+
+            const containerModule = await import('../../../model/container');
+            const validateContainer = containerModule.validate;
+            // @ts-ignore
+            validateContainer.mockImplementation((c) => c);
+
+            const result = await docker.addImageDetailsToContainer(container);
+            expect(result.delayFrom).toBe('detected');
+        });
+
+        describe('wud.watch.delay.from label value', () => {
+            const delayFromContainer = (value?: string) => ({
+                Id: 'delay-from-value-container',
+                Names: ['/my-custom-app'],
+                Image: 'test-image',
+                State: 'running',
+                Labels:
+                    value === undefined
+                        ? {}
+                        : { 'wud.watch.delay.from': value },
+            });
+
+            beforeEach(async () => {
+                mockImage.inspect.mockResolvedValue({
+                    Architecture: 'amd64',
+                    Os: 'linux',
+                    Created: '2023-01-01',
+                    Id: 'img123',
+                    RepoDigests: [],
+                });
+                const containerModule =
+                    await import('../../../model/container');
+                // @ts-ignore
+                containerModule.validate.mockImplementation((c) => c);
+            });
+
+            test('should accept a value in any case', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                const result = await docker.addImageDetailsToContainer(
+                    delayFromContainer('Detected'),
+                );
+                expect(result.delayFrom).toBe('detected');
+            });
+
+            test('should ignore an invalid value instead of dropping the container', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                const result = await docker.addImageDetailsToContainer(
+                    delayFromContainer('detect'),
+                );
+                expect(result).toBeDefined();
+                expect(result.delayFrom).toBeUndefined();
+            });
+
+            test('should fall back to created in one-shot mode (no store to remember detection)', async () => {
+                const previousRunMode = process.env.WUD_RUN_MODE;
+                process.env.WUD_RUN_MODE = 'oneshot';
+                try {
+                    await docker.register('watcher', 'docker', 'test', {});
+                    const result = await docker.addImageDetailsToContainer(
+                        delayFromContainer('detected'),
+                    );
+                    expect(result.delayFrom).toBeUndefined();
+                } finally {
+                    if (previousRunMode === undefined) {
+                        delete process.env.WUD_RUN_MODE;
+                    } else {
+                        process.env.WUD_RUN_MODE = previousRunMode;
+                    }
+                }
+            });
+
+            test('should clear a stored value when the label is removed', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                const storedContainer = {
+                    id: 'delay-from-value-container',
+                    name: 'my-custom-app',
+                    delayFrom: 'detected',
+                    image: { digest: {} },
+                    result: { tag: '1.0.0' },
+                    error: undefined,
+                };
+                storeContainer.getContainer.mockReturnValue(storedContainer);
+                await docker.addImageDetailsToContainer(delayFromContainer());
+                expect(storedContainer.delayFrom).toBeUndefined();
+            });
+        });
+
         test('should extract delay from wud.tag.delay label as fallback', async () => {
             await docker.register('watcher', 'docker', 'test', {});
             const container = {
@@ -7630,6 +7766,61 @@ describe('Docker Watcher', () => {
 
                 const report =
                     docker.mapContainerToContainerReport(containerWithResult);
+                expect(report.changed).toBe(true);
+            });
+
+            test('mapContainerToContainerReport should use the stored detection time when cool-down counts from detection', () => {
+                docker.register('watcher', 'docker', 'test', {});
+                const actualContainer = jest.requireActual(
+                    '../../../model/container',
+                );
+                const now = Date.now();
+                const detectedAt = new Date(
+                    now - 8 * 24 * 3600 * 1000,
+                ).toISOString();
+                const base = {
+                    id: 'detected-id',
+                    name: 'test',
+                    watcher: 'docker',
+                    delay: '7d',
+                    delayFrom: 'detected',
+                    image: {
+                        id: 'img1',
+                        name: 'test',
+                        registry: { name: 'hub', url: 'https://hub' },
+                        tag: { value: '1.0.0', semver: true },
+                        digest: { watch: false },
+                        architecture: 'amd64',
+                        os: 'linux',
+                    },
+                };
+                // Last check happened while the update was still cooling down
+                const containerInDb = actualContainer.validate({
+                    ...base,
+                    result: { tag: '2.0.0', detectedAt },
+                    checkedAt: new Date(
+                        now - 1.5 * 24 * 3600 * 1000,
+                    ).toISOString(),
+                });
+                // The watcher builds a fresh result without detectedAt...
+                const containerWithResult = actualContainer.validate({
+                    ...base,
+                    result: { tag: '2.0.0' },
+                });
+                expect(containerWithResult.updateAvailable).toBe(false);
+
+                // ...and the store stamps the first detection time back on it
+                storeContainer.getContainer.mockReturnValue(containerInDb);
+                storeContainer.updateContainer.mockImplementation((c) =>
+                    actualContainer.validate({
+                        ...c,
+                        result: { ...c.result, detectedAt },
+                    }),
+                );
+
+                const report =
+                    docker.mapContainerToContainerReport(containerWithResult);
+                expect(report.container.updateAvailable).toBe(true);
                 expect(report.changed).toBe(true);
             });
 

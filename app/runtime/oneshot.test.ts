@@ -665,7 +665,15 @@ describe('one-shot output parity with the store/API serialization', () => {
 
         // API path: persisted then read back through the store
         storeContainer.insertContainer(container);
-        const storedOutput = serialize(storeContainer.getContainers(), 'json');
+        // result.detectedAt is stamped by the store on insert; one-shot is stateless
+        const storedContainers = storeContainer.getContainers();
+        expect(storedContainers[0].result?.detectedAt).toBeDefined();
+        storedContainers.forEach((c) => {
+            if (c.result) {
+                c.result.detectedAt = undefined;
+            }
+        });
+        const storedOutput = serialize(storedContainers, 'json');
 
         expect(oneShotOutput).toEqual(storedOutput);
     });

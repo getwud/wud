@@ -123,11 +123,27 @@ export interface ContainerImageUpstream {
     tag: string;
 }
 
+export const CONTAINER_DELAY_FROM = ['created', 'detected'] as const;
+export type ContainerDelayFrom = (typeof CONTAINER_DELAY_FROM)[number];
+
+/**
+ * Normalize a cool-down start point (label or watcher setting).
+ * @returns the lowercased value, or undefined when empty or not a known value.
+ */
+export function parseDelayFrom(
+    value: string | undefined,
+): ContainerDelayFrom | undefined {
+    const normalized = value?.trim().toLowerCase();
+    return CONTAINER_DELAY_FROM.find((known) => known === normalized);
+}
+
 export interface ContainerResult {
     tag?: string;
     digest?: string;
     indexDigest?: string;
     created?: string;
+    /** When the watcher first saw this exact result (tag + digest). */
+    detectedAt?: string;
     version?: string;
     link?: string;
     changelogUrl?: string;
@@ -170,6 +186,8 @@ export interface Container {
     upstreamUrl?: string;
     stack?: string;
     delay?: string;
+    /** Start of the cool-down: image creation date (default) or first detection. */
+    delayFrom?: ContainerDelayFrom;
     isCoolingDown?: boolean;
     coolingDownUntil?: number;
     overrideCooldown?: boolean;
@@ -276,6 +294,12 @@ const schema = joi.object({
     upstreamUrl: joi.string().uri().optional().allow(''),
     stack: joi.string().allow('').optional(),
     delay: joi.string().allow('', null).optional(),
+    delayFrom: joi
+        .string()
+        .lowercase()
+        .valid(...CONTAINER_DELAY_FROM)
+        .allow(null)
+        .optional(),
     isCoolingDown: joi.boolean().default(false),
     coolingDownUntil: joi.number().optional(),
     overrideCooldown: joi.boolean().optional(),
@@ -338,6 +362,7 @@ const schema = joi.object({
         digest: joi.string(),
         indexDigest: joi.string(),
         created: joi.string().isoDate(),
+        detectedAt: joi.string().isoDate(),
         version: joi.string(),
         link: joi.string(),
         changelogUrl: joi.string().uri().optional().allow(''),
@@ -1034,6 +1059,27 @@ function isCandidateUpdateAvailable(container: Container): boolean {
 }
 
 /**
+ * Start of the cool-down window in ms, or undefined when it cannot be computed.
+ * 'detected' counts from the first time this result was seen; a result the store
+ * has not stamped yet was just detected, so it starts now (fails closed).
+ * @param container
+ */
+function getCooldownStart(container: Container): number | undefined {
+    if (container.delayFrom === 'detected') {
+        if (!container.result?.detectedAt) {
+            return Date.now();
+        }
+        const detected = new Date(container.result.detectedAt).getTime();
+        return isNaN(detected) ? Date.now() : detected;
+    }
+    if (!container.result?.created) {
+        return undefined;
+    }
+    const created = new Date(container.result.created).getTime();
+    return isNaN(created) ? undefined : created;
+}
+
+/**
  * Computed function to check whether there is an update.
  * @param container
  * @returns {boolean}
@@ -1042,18 +1088,15 @@ function addUpdateAvailableProperty(container: Container) {
     Object.defineProperty(container, 'coolingDownUntil', {
         enumerable: true,
         get(this: Container) {
-            if (!this.delay || !this.result?.created) {
+            if (!this.delay || !this.result) {
                 return undefined;
             }
             const delayMs = parseDurationMs(this.delay);
             if (delayMs === undefined) {
                 return undefined;
             }
-            const createdDate = new Date(this.result.created).getTime();
-            if (isNaN(createdDate)) {
-                return undefined;
-            }
-            return createdDate + delayMs;
+            const start = getCooldownStart(this);
+            return start === undefined ? undefined : start + delayMs;
         },
     });
 

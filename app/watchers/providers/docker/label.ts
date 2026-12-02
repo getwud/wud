@@ -85,6 +85,12 @@ export const wudWatchDelay = 'wud.watch.delay';
 export const wudTagDelay = 'wud.tag.delay';
 
 /**
+ * Start of the cool-down delay: image creation date or first detection
+ * by WUD (created | detected).
+ */
+export const wudWatchDelayFrom = 'wud.watch.delay.from';
+
+/**
  * Enable automatic rollback when the replacement container fails its health
  * gate. (true | false).
  */

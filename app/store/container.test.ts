@@ -1,6 +1,7 @@
 import * as container from './container';
 import * as event from '../event';
 import { initDatabase, closeDatabase, getSqlite } from './db';
+import { migrations } from './db/migrations';
 
 jest.mock('../event');
 
@@ -434,6 +435,151 @@ describe('Container Store (SQLite)', () => {
         expect(fetched?.delay).toBe('2d');
         expect(fetched?.isCoolingDown).toBe(true);
         expect(fetched?.updateAvailable).toBe(false);
+    });
+
+    describe('cool-down from detection (delayFrom=detected)', () => {
+        const detectedContainer = {
+            ...sampleContainer,
+            id: 'container-detected',
+            delay: '7d',
+            delayFrom: 'detected',
+            result: {
+                tag: '1.1.0',
+                digest: 'sha256:aaa',
+                created: '2020-01-01T00:00:00.000Z',
+            },
+        };
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test('insertContainer should stamp detectedAt and hold the update', () => {
+            jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') });
+            const inserted = container.insertContainer(detectedContainer);
+            expect(inserted.result?.detectedAt).toBe(
+                '2026-12-01T10:00:00.000Z',
+            );
+
+            const fetched = container.getContainer('container-detected');
+            expect(fetched?.delayFrom).toBe('detected');
+            expect(fetched?.result?.detectedAt).toBe(
+                '2026-12-01T10:00:00.000Z',
+            );
+            expect(fetched?.isCoolingDown).toBe(true);
+            expect(fetched?.updateAvailable).toBe(false);
+        });
+
+        test('updateContainer with the same result should keep the first detectedAt', () => {
+            jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') });
+            container.insertContainer(detectedContainer);
+
+            jest.setSystemTime(new Date('2026-12-09T10:00:00.000Z'));
+            const updated = container.updateContainer({
+                ...detectedContainer,
+                result: { ...detectedContainer.result },
+            });
+            expect(updated.result?.detectedAt).toBe('2026-12-01T10:00:00.000Z');
+            expect(updated.isCoolingDown).toBe(false);
+            expect(updated.updateAvailable).toBe(true);
+        });
+
+        test('updateContainer with a new digest should restart detection', () => {
+            jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') });
+            container.insertContainer(detectedContainer);
+
+            jest.setSystemTime(new Date('2026-12-09T10:00:00.000Z'));
+            const updated = container.updateContainer({
+                ...detectedContainer,
+                result: { ...detectedContainer.result, digest: 'sha256:bbb' },
+            });
+            expect(updated.result?.detectedAt).toBe('2026-12-09T10:00:00.000Z');
+            expect(updated.isCoolingDown).toBe(true);
+            expect(updated.updateAvailable).toBe(false);
+        });
+
+        test('a failed check between two identical results should keep the first detectedAt', () => {
+            jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') });
+            container.insertContainer(detectedContainer);
+
+            jest.setSystemTime(new Date('2026-12-03T10:00:00.000Z'));
+            const failed = container.updateContainer({
+                ...detectedContainer,
+                result: { ...detectedContainer.result },
+                error: { message: 'Too Many Requests' },
+            });
+            expect(failed.result?.detectedAt).toBe('2026-12-01T10:00:00.000Z');
+
+            jest.setSystemTime(new Date('2026-12-09T10:00:00.000Z'));
+            const recovered = container.updateContainer({
+                ...detectedContainer,
+                result: { ...detectedContainer.result },
+            });
+            expect(recovered.result?.detectedAt).toBe(
+                '2026-12-01T10:00:00.000Z',
+            );
+            expect(recovered.isCoolingDown).toBe(false);
+            expect(recovered.updateAvailable).toBe(true);
+        });
+
+        test('migration 0010_cooldown_from_detection backfills detected_at from checked_at as UTC ISO-8601', () => {
+            const sqlite = getSqlite();
+            const applied = sqlite
+                .prepare('SELECT id, name FROM __wud_migrations WHERE id = 10')
+                .get();
+            expect(applied).toEqual({
+                id: 10,
+                name: '0010_cooldown_from_detection',
+            });
+
+            container.insertContainer(detectedContainer);
+            sqlite
+                .prepare(
+                    "UPDATE container_results_history SET detected_at = NULL, checked_at = '2026-12-01 10:00:00' WHERE container_id = ?",
+                )
+                .run('container-detected');
+            const migration = migrations.find((m) => m.id === 10);
+            migration?.sql
+                .filter((statement) => statement.startsWith('UPDATE'))
+                .forEach((statement) => sqlite.exec(statement));
+
+            expect(
+                container.getContainer('container-detected')?.result
+                    ?.detectedAt,
+            ).toBe('2026-12-01T10:00:00.000Z');
+        });
+
+        test('updateContainer should stamp a stored result that predates detectedAt', () => {
+            jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') });
+            container.insertContainer(detectedContainer);
+            getSqlite()
+                .prepare(
+                    'UPDATE container_results_history SET detected_at = NULL WHERE container_id = ?',
+                )
+                .run('container-detected');
+
+            jest.setSystemTime(new Date('2026-12-05T10:00:00.000Z'));
+            const updated = container.updateContainer({
+                ...detectedContainer,
+                result: { ...detectedContainer.result },
+            });
+            expect(updated.result?.detectedAt).toBe('2026-12-05T10:00:00.000Z');
+            expect(
+                container.getContainer('container-detected')?.result
+                    ?.detectedAt,
+            ).toBe('2026-12-05T10:00:00.000Z');
+        });
+
+        test('updateContainer should persist a changed delayFrom', () => {
+            container.insertContainer(sampleContainer);
+            container.updateContainer({
+                ...sampleContainer,
+                delayFrom: 'detected',
+            });
+            expect(container.getContainer(sampleContainer.id)?.delayFrom).toBe(
+                'detected',
+            );
+        });
     });
 
     test('updateContainer should update delay property', () => {

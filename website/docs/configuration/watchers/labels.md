@@ -174,6 +174,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="watch.delay.from"
+    required={false}
+    type="string"
+    defaultValue="created"
+    supported="`created`, `detected` (Docker and Swarm watchers)">
+    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`)
+  </ConfigOption>
+
+  <ConfigOption
     name="watch.digest"
     required={false}
     type="boolean"
@@ -970,6 +979,19 @@ services:
 
 </TabItem>
 </Tabs>
+
+By default the cool-down starts at the creation date of the new image. That date is set by whoever builds the image (reproducible builds often set it to the commit date), so a freshly pushed image can look old, and images without a creation date are not held at all. With the Docker and Swarm watchers, `wud.watch.delay.from=detected` (or `WUD_WATCHER_{watcher_name}_DELAYFROM=detected` on a Docker watcher) starts the cool-down when WUD first sees the update instead; a new digest or tag restarts it:
+
+```yaml title="compose.yaml"
+services:
+  web_app:
+    image: web_app:1.2.0
+    labels:
+      - wud.watch.delay=7d
+      - wud.watch.delay.from=detected
+```
+
+The detection time is kept in the store per container. A failed registry check does not reset it, but a container recreated with a new id (for example after editing its compose file) starts a new cool-down. Results stored before the upgrade that added this option count as detected at their last check. One-shot runs have no store and use the creation date. An unknown value is ignored with a warning.
 
 ### 10. Track the Upstream Image of a Locally Built Container
 

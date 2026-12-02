@@ -92,6 +92,15 @@ To customize how WUD monitors specific containers or workloads (opt-in/opt-out, 
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_DELAYFROM"
+    type="string"
+    required={false}
+    defaultValue="created"
+    supported="`created`, `detected`">
+    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`). Docker watcher only; can be overridden per container (or Swarm service) with the `wud.watch.delay.from` label.
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_{watcher_name}_EXCLUDE"
     type="string"
     required={false}
