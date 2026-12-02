@@ -77,6 +77,12 @@
                 label="Light theme"
                 value="light"
                 color="primary"
+                class="mb-2"
+              ></v-radio>
+              <v-radio
+                label="System theme (follow device setting)"
+                value="system"
+                color="primary"
               ></v-radio>
             </v-radio-group>
           </v-card-text>
@@ -440,6 +446,14 @@ import {
 } from '@/services/profile';
 import { UserItem } from '@/services/user';
 import { copyToClipboard } from '@/services/clipboard';
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  isThemePreference,
+  storeThemePreference,
+  themePreference,
+  ThemePreference,
+} from '@/services/theme';
 
 export default defineComponent({
   name: 'ProfileView',
@@ -452,7 +466,7 @@ export default defineComponent({
     const isLoading = ref(false);
 
     // Preferences
-    const selectedTheme = ref<'light' | 'dark'>('dark');
+    const selectedTheme = themePreference;
 
     // Password change
     const passwordValid = ref(false);
@@ -539,11 +553,10 @@ export default defineComponent({
       isLoading.value = true;
       try {
         profile.value = await getProfile();
-        if (profile.value?.preferences?.theme) {
-          selectedTheme.value = profile.value.preferences.theme;
-        } else {
-          selectedTheme.value = localStorage.darkMode === 'true' ? 'dark' : 'light';
-        }
+        const preference = profile.value?.preferences?.theme;
+        selectedTheme.value = isThemePreference(preference)
+          ? preference
+          : getStoredThemePreference();
         tokens.value = await listTokens();
       } catch (e: any) {
         notify(e.message || 'Failed to load profile', 'error');
@@ -552,9 +565,9 @@ export default defineComponent({
       }
     };
 
-    const onThemeChange = async (val: 'light' | 'dark') => {
-      theme.global.name.value = val;
-      localStorage.darkMode = String(val === 'dark');
+    const onThemeChange = async (val: ThemePreference) => {
+      applyThemePreference(theme, val);
+      storeThemePreference(val);
       try {
         await updatePreferences({ theme: val });
         notify('Theme preference saved', 'success');

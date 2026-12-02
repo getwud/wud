@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils';
 import ProfileView from '@/views/ProfileView.vue';
 import * as profileService from '@/services/profile';
+import { storeThemePreference } from '@/services/theme';
 
 jest.mock('@/services/profile', () => ({
   getProfile: jest.fn(),
@@ -34,6 +35,7 @@ const mockTokens: any[] = [
 describe('ProfileView.vue', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
     (profileService.getProfile as jest.Mock).mockResolvedValue({ ...mockProfile });
     (profileService.listTokens as jest.Mock).mockResolvedValue([...mockTokens]);
     (profileService.updatePreferences as jest.Mock).mockResolvedValue({ ...mockProfile });
@@ -77,6 +79,55 @@ describe('ProfileView.vue', () => {
 
     await vm.onThemeChange('light');
     expect(profileService.updatePreferences).toHaveBeenCalledWith({ theme: 'light' });
+  });
+
+  it('saves the system theme preference', async () => {
+    const wrapper = mount(ProfileView, {
+      global: {
+        provide: {
+          eventBus: { emit: jest.fn() },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+
+    await vm.onThemeChange('system');
+    expect(profileService.updatePreferences).toHaveBeenCalledWith({ theme: 'system' });
+    expect(localStorage.getItem('theme')).toBe('system');
+  });
+
+  it('shows the system theme preference from the profile', async () => {
+    (profileService.getProfile as jest.Mock).mockResolvedValue({
+      ...mockProfile,
+      preferences: { theme: 'system' },
+    });
+    const wrapper = mount(ProfileView, {
+      global: {
+        provide: {
+          eventBus: { emit: jest.fn() },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+    await vm.loadProfileData();
+
+    expect(vm.selectedTheme).toBe('system');
+  });
+
+  it('reflects a theme change made elsewhere (side menu) live', async () => {
+    const wrapper = mount(ProfileView, {
+      global: {
+        provide: {
+          eventBus: { emit: jest.fn() },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+    await vm.loadProfileData();
+    expect(vm.selectedTheme).toBe('dark');
+
+    storeThemePreference('system');
+    expect(vm.selectedTheme).toBe('system');
   });
 
   it('submits password change', async () => {
