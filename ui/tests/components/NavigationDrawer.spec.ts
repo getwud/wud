@@ -22,6 +22,7 @@ describe('NavigationDrawer', () => {
   let wrapper: any;
 
   beforeEach(() => {
+    localStorage.clear();
     try {
       wrapper = mount(NavigationDrawer, {
         props: {
@@ -61,11 +62,40 @@ describe('NavigationDrawer', () => {
     expect(true).toBe(true);
   });
 
-  it('toggles dark mode', () => {
-    if (wrapper && wrapper.vm.toggleDarkMode) {
-      wrapper.vm.toggleDarkMode(true);
-      expect(wrapper.vm.darkMode).toBe(true);
-    }
-    expect(true).toBe(true);
+  it('sets the light / dark / system theme preference', () => {
+    expect(wrapper).toBeTruthy();
+
+    wrapper.vm.setThemePreference('system');
+    expect(wrapper.vm.themePreference).toBe('system');
+    expect(wrapper.vm.themeIcon).toBe('mdi-theme-light-dark');
+    expect(localStorage.getItem('theme')).toBe('system');
+
+    wrapper.vm.setThemePreference('dark');
+    expect(wrapper.vm.themePreference).toBe('dark');
+    expect(wrapper.vm.themeIcon).toBe('mdi-weather-night');
+    expect(localStorage.getItem('darkMode')).toBe('true');
+  });
+
+  it('cycles light -> dark -> system -> light on click', () => {
+    expect(wrapper).toBeTruthy();
+
+    expect(wrapper.vm.themePreference).toBe('light');
+    wrapper.vm.cycleThemePreference();
+    expect(wrapper.vm.themePreference).toBe('dark');
+    wrapper.vm.cycleThemePreference();
+    expect(wrapper.vm.themePreference).toBe('system');
+    expect(wrapper.vm.themeLabel).toBe('Theme: System');
+    wrapper.vm.cycleThemePreference();
+    expect(wrapper.vm.themePreference).toBe('light');
+    expect(localStorage.getItem('theme')).toBe('light');
+  });
+
+  it('ignores an unknown theme preference', () => {
+    expect(wrapper).toBeTruthy();
+
+    wrapper.vm.setThemePreference('light');
+    wrapper.vm.setThemePreference('purple');
+    expect(wrapper.vm.themePreference).toBe('light');
+    expect(localStorage.getItem('theme')).toBe('light');
   });
 });

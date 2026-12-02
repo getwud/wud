@@ -39,6 +39,12 @@ import { getServer } from "@/services/server";
 import { eventService } from "@/services/event";
 import { useRoute } from "vue-router";
 import { useTheme } from "vuetify";
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  isThemePreference,
+  storeThemePreference,
+} from "@/services/theme";
 
 export default defineComponent({
   components: {
@@ -49,9 +55,7 @@ export default defineComponent({
   setup() {
     const route = useRoute();
     const theme = useTheme();
-    if (localStorage.darkMode === "true") {
-      theme.global.name.value = "dark";
-    }
+    applyThemePreference(theme, getStoredThemePreference());
     const eventBus = inject("eventBus") as any;
     const instance = getCurrentInstance();
 
@@ -77,9 +81,10 @@ export default defineComponent({
 
     const onAuthenticated = (userData: any) => {
       user.value = userData;
-      if (userData?.preferences?.theme) {
-        theme.global.name.value = userData.preferences.theme;
-        localStorage.darkMode = String(userData.preferences.theme === "dark");
+      const preference = userData?.preferences?.theme;
+      if (isThemePreference(preference)) {
+        applyThemePreference(theme, preference);
+        storeThemePreference(preference);
       }
       eventService.connect();
     };
