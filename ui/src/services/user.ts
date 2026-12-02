@@ -1,4 +1,5 @@
 import { url } from './base';
+import { ThemePreference } from './theme';
 import { isDemoMode, mockService } from './mock';
 
 export interface UserItem {
@@ -6,7 +7,7 @@ export interface UserItem {
   username: string;
   role: 'admin' | 'rw' | 'ro';
   provider: 'local' | 'oidc';
-  preferences?: { theme?: 'light' | 'dark' };
+  preferences?: { theme?: ThemePreference };
   createdAt?: string;
   updatedAt?: string;
 }

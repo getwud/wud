@@ -215,21 +215,21 @@
 
             <v-divider class="my-2 opacity-50" />
 
-            <!-- Dark Mode Switch Item -->
-            <v-list-item rounded="md" class="px-3" @click="toggleDarkMode(!darkMode)">
+            <!-- Theme Item: click to cycle light / dark / follow system -->
+            <v-list-item rounded="md" class="px-3">
               <template v-slot:prepend>
-                <v-icon :icon="darkMode ? 'mdi-weather-night' : 'mdi-weather-sunny'" class="mr-2" size="20" />
+                <v-icon icon="mdi-palette-outline" class="mr-2" size="20" />
               </template>
-              <v-list-item-title class="text-body-2">Dark mode</v-list-item-title>
+              <v-list-item-title class="text-body-2">Theme</v-list-item-title>
               <template v-slot:append>
-                <v-switch
-                  :model-value="darkMode"
-                  @update:model-value="toggleDarkMode"
-                  hide-details
-                  density="compact"
-                  color="primary"
-                  inset
-                  @click.stop
+                <v-btn
+                  :icon="themeIcon"
+                  variant="text"
+                  size="small"
+                  density="comfortable"
+                  :title="themeLabel"
+                  :aria-label="themeLabel"
+                  @click="cycleThemePreference"
                 />
               </template>
             </v-list-item>
@@ -301,6 +301,14 @@ import { getWatcherIcon } from "@/services/watcher";
 import { getAuthenticationIcon } from "@/services/authentication";
 import { getUserIcon } from "@/services/user";
 import { updatePreferences } from "@/services/profile";
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  isThemePreference,
+  storeThemePreference,
+  THEME_PREFERENCES,
+  themePreference,
+} from "@/services/theme";
 import { getLogIcon } from "@/services/log";
 import { logout } from "@/services/auth";
 import { getAppInfos } from "@/services/app";
@@ -319,7 +327,7 @@ export default defineComponent({
     const eventBus = inject("eventBus") as any;
 
     const mini = ref(true);
-    const darkMode = ref(localStorage.darkMode === "true");
+    themePreference.value = getStoredThemePreference();
     const version = ref("");
 
     const configurationItems = [
@@ -365,13 +373,33 @@ export default defineComponent({
       });
     });
 
-    const toggleDarkMode = (value: boolean) => {
-      darkMode.value = value;
-      localStorage.darkMode = String(darkMode.value);
-      theme.global.name.value = darkMode.value ? "dark" : "light";
-      if (props.user) {
-        updatePreferences({ theme: darkMode.value ? "dark" : "light" }).catch(() => {});
+    const themeIcon = computed(() => {
+      if (themePreference.value === "dark") return "mdi-weather-night";
+      if (themePreference.value === "system") return "mdi-theme-light-dark";
+      return "mdi-weather-sunny";
+    });
+
+    const setThemePreference = (value: unknown) => {
+      if (!isThemePreference(value)) {
+        return;
       }
+      storeThemePreference(value);
+      applyThemePreference(theme, value);
+      if (props.user) {
+        updatePreferences({ theme: value }).catch(() => {});
+      }
+    };
+
+    const themeLabel = computed(() => {
+      if (themePreference.value === "dark") return "Theme: Dark";
+      if (themePreference.value === "system") return "Theme: System";
+      return "Theme: Light";
+    });
+
+    // Light -> Dark -> System -> Light
+    const cycleThemePreference = () => {
+      const index = THEME_PREFERENCES.indexOf(themePreference.value);
+      setThemePreference(THEME_PREFERENCES[(index + 1) % THEME_PREFERENCES.length]);
     };
 
     const performLogout = async () => {
@@ -439,7 +467,7 @@ export default defineComponent({
     });
 
     onMounted(async () => {
-      theme.global.name.value = darkMode.value ? "dark" : "light";
+      applyThemePreference(theme, themePreference.value);
       try {
         const appInfos = await getAppInfos();
         version.value = appInfos.version || "";
@@ -450,11 +478,14 @@ export default defineComponent({
 
     return {
       mini,
-      darkMode,
+      themePreference,
+      themeIcon,
+      themeLabel,
       containerIcon: getContainerIcon(),
       logIcon: getLogIcon(),
       configurationItemsSorted,
-      toggleDarkMode,
+      setThemePreference,
+      cycleThemePreference,
       logout: performLogout,
       userName,
       userRole,
