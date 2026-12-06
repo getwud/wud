@@ -43,7 +43,13 @@ describe('ContainersView', () => {
       global: {
         stubs: {
           'container-filter': true,
-          'container-item': true
+          'v-navigation-drawer': { name: 'VNavigationDrawer', props: ['width'], template: '<div />' },
+          'container-item': true,
+          'v-data-table': {
+            name: 'VDataTable',
+            props: ['items', 'mobile'],
+            template: '<div><slot v-if="!items.length" name="no-data" /></div>',
+          }
         }
       }
     });
@@ -57,6 +63,62 @@ describe('ContainersView', () => {
   it('renders container filter and container items', () => {
     expect(wrapper.vm.containers).toHaveLength(2);
     expect(wrapper.vm.containersFiltered).toHaveLength(2);
+  });
+
+  it('keeps desktop columns and uses compact summary columns on phones', async () => {
+    expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
+      'watcher', 'registry', 'stack', 'displayName', 'currentVersion', 'update', 'actions',
+    ]);
+
+    const desktopWidth = window.innerWidth;
+    try {
+      window.innerWidth = 375;
+      window.dispatchEvent(new Event('resize'));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
+        'data-table-select', 'displayName', 'actions',
+      ]);
+
+      expect(wrapper.vm.headers.find(({ key }) => key === 'displayName').cellProps.class).toBe('compact-summary-cell');
+
+      await wrapper.setData({ groupByLabel: 'app', currentUser: { role: 'ro' } });
+      expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
+        'data-table-group', 'displayName', 'actions',
+      ]);
+    } finally {
+      window.innerWidth = desktopWidth;
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('keeps the native table on tablets and caps the drawer at the viewport width', async () => {
+    const originalWidth = window.innerWidth;
+    try {
+      for (const [width, drawerWidth] of [[599, 599], [600, 600], [639, 639], [768, 640], [1440, 640]]) {
+        window.innerWidth = width;
+        window.dispatchEvent(new Event('resize'));
+        await wrapper.vm.$nextTick();
+        expect(wrapper.findComponent({ name: 'VDataTable' }).props('mobile')).toBe(false);
+        expect(wrapper.findComponent({ name: 'VNavigationDrawer' }).props('width')).toBe(drawerWidth);
+      }
+    } finally {
+      window.innerWidth = originalWidth;
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('counts updates independently of the active filters', async () => {
+    await wrapper.setData({ watcherSelected: 'docker' });
+    expect(wrapper.vm.containersFiltered).toHaveLength(1);
+    expect(wrapper.vm.updateCount).toBe(1);
+  });
+
+  it('shows status for compact rows without an available update', () => {
+    expect(wrapper.vm.getCompactStatus({ updateAvailable: true })).toBeUndefined();
+    expect(wrapper.vm.getCompactStatus({})).toEqual({ label: 'Up to date' });
+    expect(wrapper.vm.getCompactStatus({ isCoolingDown: true })).toEqual({ label: 'Cooling down', color: 'info' });
+    expect(wrapper.vm.getCompactStatus({ snoozedVersion: '1.2.3' })).toEqual({ label: 'Snoozed (1.2.3)', color: 'warning' });
+    expect(wrapper.vm.getCompactStatus({ isSnoozed: true, snoozedVersion: ' ' })).toEqual({ label: 'Snoozed', color: 'warning' });
   });
 
   it('computes registries correctly', () => {
@@ -486,10 +548,15 @@ describe('ContainersView', () => {
   });
 
   it('shows no containers message when list is empty', async () => {
+    expect(wrapper.text()).not.toContain('No containers found');
+
     wrapper.vm.containers = [];
     await wrapper.vm.$nextTick();
 
     expect(wrapper.vm.containersFiltered).toHaveLength(0);
+    expect(wrapper.text()).toContain('mdi-docker');
+    expect(wrapper.text()).toContain('No containers found');
+    expect(wrapper.text()).toContain('Try adjusting your filters');
   });
 
   describe('slide-over container drawer', () => {
