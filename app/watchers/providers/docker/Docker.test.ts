@@ -587,6 +587,245 @@ describe('Docker Watcher', () => {
         });
     });
 
+    describe('Central tag filters', () => {
+        test.each([false, true])('accepts a tag map (JSON: %s)', (asJson) => {
+            const rules = {
+                'Db.Service_1': { taginclude: '^18', tagexclude: '' },
+            };
+            const validated = docker.validateConfiguration({
+                containertags: asJson ? JSON.stringify(rules) : rules,
+            });
+            expect(validated.containertags).toEqual(rules);
+        });
+
+        test.each([
+            '{',
+            '[]',
+            'null',
+            '{"__proto__":{"taginclude":".*"}}',
+            '{"db":{"__proto__":{}}}',
+            { 'db.*': { taginclude: '^18' } },
+            { '/db': { taginclude: '^18' } },
+            { db: { watchdigest: true } },
+            { db: { tagexclude: false } },
+            { db: { taginclude: '[' } },
+        ])('rejects invalid tag maps %j', (containertags) => {
+            expect(() =>
+                docker.validateConfiguration({ containertags }),
+            ).toThrow();
+        });
+
+        test.each([
+            ['db', {}, '^18', '-upgrade$'],
+            ['db', { 'wud.tag.include': '^17' }, '^17', '-upgrade$'],
+            ['db', { 'wud.tag.include': '' }, undefined, '-upgrade$'],
+            ['db', { 'wud.tag.exclude': '' }, '^18', undefined],
+            ['include-only', {}, '^18', 'fallback-exclude'],
+            ['clear-include', {}, undefined, 'fallback-exclude'],
+            ['DB', {}, 'fallback-include', 'fallback-exclude'],
+            ['db-2', {}, 'fallback-include', 'fallback-exclude'],
+            ['constructor', {}, 'fallback-include', 'fallback-exclude'],
+            [
+                'formerly-configured',
+                { 'wud.tag.include': '', 'wud.tag.exclude': '' },
+                undefined,
+                undefined,
+                ['', ''],
+            ],
+        ])(
+            'resolves %s tag filters from %j in discovery and cache',
+            async (
+                name,
+                labels,
+                includeTags,
+                excludeTags,
+                positionalFilters = ['fallback-include', 'fallback-exclude'],
+            ) => {
+                await docker.register('watcher', 'docker', 'test', {
+                    containertags: {
+                        db: { taginclude: '^18', tagexclude: '-upgrade$' },
+                        'include-only': { taginclude: '^18' },
+                        'clear-include': { taginclude: '' },
+                    },
+                });
+                registry.getState.mockReturnValue({
+                    registry: {
+                        hub: {
+                            match: () => true,
+                            getId: () => 'hub',
+                            normalizeImage: (image) => image,
+                        },
+                    },
+                });
+                mockImage.inspect.mockResolvedValue({
+                    Id: 'image123',
+                    Architecture: 'amd64',
+                    Os: 'linux',
+                });
+                const containerModule =
+                    await import('../../../model/container');
+                containerModule.validate.mockImplementation((value) => value);
+                const payload = {
+                    Id: '123',
+                    Image: 'nginx:1.0.0',
+                    Names: [`/${name}`],
+                    Labels: labels,
+                };
+                const discover = () =>
+                    docker.addImageDetailsToContainer(
+                        payload,
+                        ...positionalFilters,
+                    );
+                const discovered = await discover();
+                expect(discovered).toMatchObject({
+                    includeTags,
+                    excludeTags,
+                    labels,
+                });
+                storeContainer.getContainer.mockReturnValue({
+                    ...discovered,
+                    includeTags: 'stale-include',
+                    excludeTags: 'stale-exclude',
+                });
+
+                const cached = await discover();
+                expect(cached).toMatchObject({
+                    includeTags,
+                    excludeTags,
+                    labels,
+                });
+                expect(storeContainer.updateContainer).toHaveBeenCalledWith(
+                    cached,
+                );
+                expect(mockImage.inspect).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        test('recomputes tag filters when a rename keeps the same labels', async () => {
+            await docker.register('watcher', 'docker', 'test', {
+                containertags: {
+                    db: { taginclude: '^18', tagexclude: 'central' },
+                },
+            });
+            const labels = { 'wud.tag.exclude': 'label' };
+            const stored = {
+                id: '123',
+                name: 'other',
+                labels,
+                excludeTags: 'label',
+            };
+            storeContainer.getContainer.mockReturnValue(stored);
+
+            const rename = async (name) => {
+                mockContainer.inspect.mockResolvedValue({
+                    Name: `/${name}`,
+                    Config: { Labels: { ...labels } },
+                });
+                await docker.onDockerEvent(
+                    Buffer.from(
+                        JSON.stringify({
+                            Action: 'rename',
+                            Actor: { ID: stored.id, Attributes: { name } },
+                        }),
+                    ),
+                );
+            };
+            await rename('db');
+            expect(storeContainer.updateContainer).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    name: 'db',
+                    includeTags: '^18',
+                    excludeTags: 'label',
+                }),
+            );
+            storeContainer.updateContainer.mockClear();
+
+            await rename('other');
+            expect(storeContainer.updateContainer).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    name: 'other',
+                    includeTags: undefined,
+                    excludeTags: 'label',
+                }),
+            );
+        });
+
+        test('checks for a digest update on the exact tag without considering other tags', async () => {
+            const currentTag = '18-vectorchord1.5.0';
+            const otherTags = [
+                '18-vectorchord1.5.0-upgrade',
+                '19-vectorchord1.5.0',
+                '19-vectorchord1.5.0-upgrade',
+            ];
+            await docker.register('watcher', 'docker', 'test', {
+                containertags: {
+                    immich_postgres: {
+                        taginclude: String.raw`^18-vectorchord1\.5\.0$`,
+                    },
+                },
+                containerdigests: { immich_postgres: { watchdigest: true } },
+            });
+            const provider = {
+                match: () => true,
+                getId: () => 'ghcr',
+                normalizeImage: (image) => image,
+                getTags: jest
+                    .fn()
+                    .mockResolvedValue([currentTag, ...otherTags]),
+                getImageManifestDigest: jest
+                    .fn()
+                    .mockImplementation((_image, digest) => ({
+                        digest: digest ?? 'sha256:remote',
+                        version: 2,
+                    })),
+            };
+            registry.getState.mockReturnValue({ registry: { ghcr: provider } });
+            mockParse.mockReturnValue({
+                domain: 'ghcr.io',
+                path: 'immich-app/postgres',
+                tag: currentTag,
+            });
+            mockImage.inspect.mockResolvedValue({
+                Id: 'image123',
+                Architecture: 'amd64',
+                Os: 'linux',
+                RepoDigests: ['ghcr.io/immich-app/postgres@sha256:local'],
+            });
+            mockTag.isGreater.mockReturnValue(true);
+            const containerModule = await import('../../../model/container');
+            containerModule.validate.mockImplementation((value) => value);
+            const discovered = await docker.addImageDetailsToContainer({
+                Id: '123',
+                Image: `ghcr.io/immich-app/postgres:${currentTag}`,
+                Name: '/immich_postgres',
+                Labels: {},
+            });
+            const log = { warn: jest.fn(), error: jest.fn() };
+            expect(
+                getTagCandidates(
+                    { ...discovered, includeTags: '.*' },
+                    otherTags,
+                    log,
+                ),
+            ).toEqual(expect.arrayContaining(otherTags));
+
+            const result = await docker.findNewVersion(discovered, log);
+
+            expect(result).toMatchObject({
+                tag: currentTag,
+                digest: 'sha256:remote',
+            });
+            expect(discovered.image.digest.watch).toBe(true);
+            expect(discovered.image.digest.value).toBe('sha256:local');
+            expect(provider.getTags).toHaveBeenCalled();
+            expect(
+                provider.getImageManifestDigest.mock.calls.map(
+                    ([image]) => image.tag.value,
+                ),
+            ).toEqual([currentTag, currentTag]);
+        });
+    });
+
     describe('Configuration', () => {
         test('should create instance', async () => {
             expect(docker).toBeDefined();
@@ -6954,6 +7193,7 @@ describe('Docker Watcher', () => {
                 });
                 expect(docker.checkContainer).toHaveBeenCalledWith(
                     mockContainerModel,
+                    true,
                 );
                 const gauge = mockPrometheus.getWatchContainerGauge();
                 expect(gauge.set).toHaveBeenCalledWith(
