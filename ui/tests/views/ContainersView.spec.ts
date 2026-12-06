@@ -1,3 +1,4 @@
+import { ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import ContainersView from '@/views/ContainersView.vue';
 import { eventService } from '@/services/event';
@@ -34,6 +35,7 @@ const mockContainers = [
 
 describe('ContainersView', () => {
   let wrapper;
+  const mainRect = ref({ left: 56 });
 
   beforeEach(() => {
     const { getAllContainers } = require('@/services/container');
@@ -41,9 +43,10 @@ describe('ContainersView', () => {
 
     wrapper = mount(ContainersView, {
       global: {
+        provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
         stubs: {
           'container-filter': true,
-          'v-navigation-drawer': { name: 'VNavigationDrawer', props: ['width'], template: '<div />' },
+          'v-navigation-drawer': { name: 'VNavigationDrawer', props: ['width'], template: '<div><slot /></div>' },
           'container-item': true,
           'v-data-table': {
             name: 'VDataTable',
@@ -91,10 +94,10 @@ describe('ContainersView', () => {
     }
   });
 
-  it('keeps the native table on tablets and caps the drawer at the viewport width', async () => {
+  it('fits the detail drawer beside the phone rail and retains tablet and desktop widths', async () => {
     const originalWidth = window.innerWidth;
     try {
-      for (const [width, drawerWidth] of [[599, 599], [600, 600], [639, 639], [768, 640], [1440, 640]]) {
+      for (const [width, drawerWidth] of [[320, 264], [390, 334], [599, 543], [600, 600], [639, 639], [768, 640], [1440, 640]]) {
         window.innerWidth = width;
         window.dispatchEvent(new Event('resize'));
         await wrapper.vm.$nextTick();
@@ -265,6 +268,7 @@ describe('ContainersView', () => {
     const push = jest.fn();
     const testWrapper = mount(ContainersView, {
       global: {
+        provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
         stubs: { 'container-filter': true, 'container-item': true },
         mocks: { $router: { push } },
       },
@@ -586,6 +590,32 @@ describe('ContainersView', () => {
       expect(wrapper.vm.drawerTab).toBe('triggers');
     });
 
+    it('keeps the full drawer heading on phones and retains desktop truncation', async () => {
+      const originalWidth = window.innerWidth;
+      const displayName = 'mock-container-'.repeat(12);
+      const watcher = 'mock-watcher-'.repeat(12);
+      try {
+        wrapper.vm.openContainerDrawer({ ...mockContainers[0], displayName, watcher });
+        for (const width of [320, 1440]) {
+          window.innerWidth = width;
+          window.dispatchEvent(new Event('resize'));
+          await wrapper.vm.$nextTick();
+
+          const heading = wrapper.get('.detail-heading');
+          const wording = heading.get('.detail-wording');
+          expect(wording.get('.text-subtitle-1').text()).toBe(displayName);
+          expect(wording.get('.text-caption').text()).toContain(watcher);
+          expect(heading.get('.detail-icon').classes().includes('mr-3')).toBe(width === 1440);
+          expect(wording.classes().includes('text-truncate')).toBe(width === 1440);
+          expect(wrapper.get('.detail-actions').find('[title="Close details"]').exists()).toBe(true);
+          expect(wrapper.get('.detail-tabs').exists()).toBe(true);
+        }
+      } finally {
+        window.innerWidth = originalWidth;
+        window.dispatchEvent(new Event('resize'));
+      }
+    });
+
     it('handles onRowClick properly', () => {
       const rowItem = { item: { raw: mockContainers[0] } };
       wrapper.vm.onRowClick({}, rowItem);
@@ -707,6 +737,7 @@ describe('ContainersView', () => {
       localStorage.removeItem('itemsPerPage');
       const testWrapper = mount(ContainersView, {
         global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
             'container-item': true,
@@ -721,6 +752,7 @@ describe('ContainersView', () => {
       localStorage.setItem('itemsPerPage', '25');
       const testWrapper = mount(ContainersView, {
         global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
             'container-item': true,
@@ -889,6 +921,7 @@ describe('ContainersView', () => {
 
       const testWrapper = mount(ContainersView, {
         global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
             'container-item': true,
@@ -992,6 +1025,7 @@ describe('ContainersView', () => {
     function mountWithSlotStubs() {
       return mount(ContainersView, {
         global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
             'container-item': true,
@@ -1550,6 +1584,7 @@ describe('ContainersView', () => {
     function mountWithActionSlots() {
       return mount(ContainersView, {
         global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
             'container-item': true,

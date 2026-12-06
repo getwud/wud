@@ -486,25 +486,66 @@
       v-model="drawerOpen"
       location="right"
       temporary
-      :width="Math.min($vuetify.display.width, 640)"
+      :width="detailDrawerWidth"
+      :class="{ 'compact-detail-drawer': compact }"
       class="border-s"
       elevation="16"
     >
       <template v-if="selectedContainer">
-        <div class="d-flex flex-column h-100">
+        <div class="detail-shell d-flex flex-column h-100">
           <!-- Drawer Header -->
-          <v-toolbar flat color="surface" class="border-b px-2 flex-shrink-0">
-            <div class="d-flex align-center overflow-hidden mr-2" style="flex: 1">
+          <v-toolbar flat color="surface" class="detail-toolbar border-b px-2 flex-shrink-0">
+            <div class="detail-actions">
+              <v-btn
+                v-if="(selectedContainer.updateAvailable || selectedContainer.isCoolingDown) && canWrite"
+                :icon="selectedContainer.image?.upstream ? 'mdi-source-branch' : 'mdi-package-down'"
+                :color="selectedContainer.isCoolingDown ? 'warning' : 'primary'"
+                variant="text"
+                size="small"
+                @click="openUpdateDialog(selectedContainer)"
+                :title="selectedContainer.isCoolingDown ? (selectedContainer.image?.upstream ? 'Override cooldown and rebuild' : 'Override cooldown and update') : selectedContainer.image?.upstream ? 'Rebuild from the new upstream version' : 'Update container'"
+              ></v-btn>
+              <v-btn
+                v-if="selectedContainer.updateAvailable && canWrite"
+                icon="mdi-bell-sleep"
+                color="warning"
+                variant="text"
+                size="small"
+                @click="openSnoozeDialog(selectedContainer)"
+                title="Snooze update"
+              ></v-btn>
+              <v-btn
+                v-if="(selectedContainer.isSnoozed || selectedContainer.snoozedVersion) && canWrite"
+                icon="mdi-bell-ring"
+                color="primary"
+                variant="text"
+                size="small"
+                @click="executeUnsnooze(selectedContainer)"
+                title="Unsnooze update"
+              ></v-btn>
+              <v-btn
+                v-if="deleteEnabled && canWrite"
+                icon="mdi-delete"
+                color="error"
+                variant="text"
+                size="small"
+                @click="confirmDelete(selectedContainer)"
+                title="Delete container"
+              ></v-btn>
+              <v-btn icon="mdi-close" variant="text" size="small" @click="drawerOpen = false" title="Close details"></v-btn>
+            </div>
+            <div class="detail-heading">
               <IconRenderer
                 :icon="selectedContainer.displayIcon || 'mdi:docker'"
                 :size="26"
-                class="mr-3 flex-shrink-0"
+                class="detail-icon flex-shrink-0"
+                :class="{ 'mr-3': !compact }"
               />
-              <div class="text-truncate">
-                <div class="text-subtitle-1 font-weight-bold text-truncate">
+              <div class="detail-wording" :class="{ 'text-truncate': !compact }">
+                <div class="text-subtitle-1 font-weight-bold" :class="{ 'text-truncate': !compact }">
                   {{ selectedContainer.displayName || selectedContainer.name }}
                 </div>
-                <div class="text-caption text-grey text-truncate">
+                <div class="text-caption text-grey" :class="{ 'text-truncate': !compact }">
                   {{ selectedContainer.image?.registry?.name }} &bull; {{ selectedContainer.watcher }}
                   <template v-if="selectedContainer.stack">
                     &bull; <v-icon size="x-small" class="mr-0.5">mdi-layers-outline</v-icon>{{ selectedContainer.stack }}
@@ -512,47 +553,6 @@
                 </div>
               </div>
             </div>
-            <v-btn
-              v-if="(selectedContainer.updateAvailable || selectedContainer.isCoolingDown) && canWrite"
-              :icon="selectedContainer.image?.upstream ? 'mdi-source-branch' : 'mdi-package-down'"
-              :color="selectedContainer.isCoolingDown ? 'warning' : 'primary'"
-              variant="text"
-              size="small"
-              class="mr-1"
-              @click="openUpdateDialog(selectedContainer)"
-              :title="selectedContainer.isCoolingDown ? (selectedContainer.image?.upstream ? 'Override cooldown and rebuild' : 'Override cooldown and update') : selectedContainer.image?.upstream ? 'Rebuild from the new upstream version' : 'Update container'"
-            ></v-btn>
-            <v-btn
-              v-if="selectedContainer.updateAvailable && canWrite"
-              icon="mdi-bell-sleep"
-              color="warning"
-              variant="text"
-              size="small"
-              class="mr-1"
-              @click="openSnoozeDialog(selectedContainer)"
-              title="Snooze update"
-            ></v-btn>
-            <v-btn
-              v-if="(selectedContainer.isSnoozed || selectedContainer.snoozedVersion) && canWrite"
-              icon="mdi-bell-ring"
-              color="primary"
-              variant="text"
-              size="small"
-              class="mr-1"
-              @click="executeUnsnooze(selectedContainer)"
-              title="Unsnooze update"
-            ></v-btn>
-            <v-btn
-              v-if="deleteEnabled && canWrite"
-              icon="mdi-delete"
-              color="error"
-              variant="text"
-              size="small"
-              class="mr-1"
-              @click="confirmDelete(selectedContainer)"
-              title="Delete container"
-            ></v-btn>
-            <v-btn icon="mdi-close" variant="text" size="small" @click="drawerOpen = false" title="Close details"></v-btn>
           </v-toolbar>
 
           <!-- Contextual Quick-Links Strip -->
@@ -617,7 +617,7 @@
           </div>
 
           <!-- Drawer Content Tabs -->
-          <v-tabs v-model="drawerTab" color="primary" align-tabs="start" density="compact" class="border-b px-2 bg-surface flex-shrink-0">
+          <v-tabs v-model="drawerTab" color="primary" align-tabs="start" density="compact" class="detail-tabs border-b px-2 bg-surface flex-shrink-0">
             <v-tab value="update" v-if="selectedContainer.result">
               <v-icon start size="small">mdi-package-down</v-icon> Update
             </v-tab>
@@ -636,7 +636,7 @@
           </v-tabs>
 
           <!-- Drawer Tab Windows -->
-          <div class="pa-4 flex-grow-1 overflow-y-auto">
+          <div class="detail-body pa-4 flex-grow-1 overflow-y-auto">
             <v-window v-model="drawerTab">
               <v-window-item value="update" v-if="selectedContainer.result">
                 <container-update
@@ -770,6 +770,7 @@ import {
   VersionFilters,
 } from "@/services/version";
 import { defineComponent } from "vue";
+import { useLayout } from "vuetify";
 
 export default defineComponent({
   components: {
@@ -783,6 +784,11 @@ export default defineComponent({
     ContainerUpdateDialog,
     ContainerBatchUpdateDialog,
     IconRenderer,
+  },
+
+  setup() {
+    const { mainRect } = useLayout();
+    return { mainRect };
   },
 
   data() {
@@ -886,6 +892,11 @@ export default defineComponent({
     },
     compact(): boolean {
       return this.$vuetify.display.xs;
+    },
+    detailDrawerWidth(): number {
+      const width = this.$vuetify.display.width;
+      const railWidth = this.compact ? this.mainRect.left : 0;
+      return Math.min(width - railWidth, 640);
     },
     headers() {
       const columns = [
@@ -1534,6 +1545,92 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.compact-detail-drawer :deep(.v-navigation-drawer__content) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.detail-heading {
+  display: flex;
+  order: -1;
+  align-items: center;
+  flex: 1;
+  overflow: hidden;
+  margin-inline-end: 8px;
+}
+
+.detail-actions {
+  display: contents;
+}
+
+.detail-actions > .v-btn {
+  margin-inline-end: 4px;
+}
+
+.compact-detail-drawer .detail-toolbar :deep(.v-toolbar__content) {
+  display: flow-root;
+  height: auto !important;
+  min-height: 64px;
+  padding-block: 8px;
+}
+
+.compact-detail-drawer .detail-actions {
+  display: flex;
+  float: inline-end;
+  margin-inline-start: 6px;
+}
+
+.compact-detail-drawer .detail-actions > .v-btn {
+  width: 32px;
+  height: 32px;
+  margin-inline-end: 0;
+}
+
+.compact-detail-drawer .detail-heading {
+  display: block;
+  overflow: visible;
+  margin-inline-end: 0;
+}
+
+.compact-detail-drawer .detail-icon {
+  float: inline-end;
+  margin-block: 3px;
+  margin-inline-start: 6px;
+}
+
+/* Keep the line boxes in the same flow as the floated actions so they can
+   use the full width once they clear the buttons. */
+.compact-detail-drawer .detail-wording .text-subtitle-1 {
+  line-height: 32px;
+}
+
+.compact-detail-drawer .detail-wording {
+  overflow-wrap: anywhere;
+}
+
+/* The slide group's tab buttons stay 36px tall even when its root shrinks. */
+.compact-detail-drawer .detail-tabs {
+  flex: none;
+}
+
+.compact-detail-drawer .detail-shell {
+  min-height: 0;
+}
+
+.compact-detail-drawer .detail-body {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  overflow-wrap: anywhere;
+}
+
+.compact-detail-drawer :deep(.detail-body .v-list-item-subtitle),
+.compact-detail-drawer :deep(.detail-body .v-list-item-title) {
+  display: block;
+  white-space: normal;
+}
+
 .compact-containers :deep(table) {
   border-collapse: separate;
   border-spacing: 0 6px;
