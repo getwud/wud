@@ -46,6 +46,7 @@ import {
     validate as validateContainer,
     fullName,
     Container,
+    getBaselineTag,
     resolveContainerMetadata,
     hasTransitionedOutOfCooldown,
 } from '../../../model/container';
@@ -83,6 +84,11 @@ export const DESTROYED_CONTAINERS_TTL_MS = 10 * 60 * 1000;
 export const DESTROYED_CONTAINERS_MAX_SIZE = 1000;
 export const MAX_DOCKER_EVENT_BYTES = 1024 * 1024;
 
+interface ContainerTagFilters {
+    taginclude?: string;
+    tagexclude?: string;
+}
+
 export interface DockerWatcherConfiguration extends ComponentConfiguration {
     socket: string;
     host?: string;
@@ -97,6 +103,7 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     watchdigest?: any;
     watchdigestdefault?: boolean;
     containerdigests?: Record<string, { watchdigest?: boolean }>;
+    containertags?: Record<string, ContainerTagFilters>;
     watchevents: boolean;
     watchatstart: boolean;
     delay?: string;
@@ -104,8 +111,90 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     include?: string;
 }
 
+function getContainerTagFilters(
+    rules: DockerWatcherConfiguration['containertags'],
+    name: string | undefined,
+): ContainerTagFilters | undefined {
+    return rules && name && Object.hasOwn(rules, name)
+        ? rules[name]
+        : undefined;
+}
+
+function resolveContainerTagFilters(
+    configuredFilters: ContainerTagFilters | undefined,
+    labels: Record<string, string>,
+    includeTags?: string,
+    excludeTags?: string,
+) {
+    if (!configuredFilters) {
+        return {
+            includeTags: includeTags === '' ? undefined : includeTags,
+            excludeTags: excludeTags === '' ? undefined : excludeTags,
+        };
+    }
+
+    return {
+        includeTags:
+            (labels[wudTagInclude] ??
+                configuredFilters.taginclude ??
+                includeTags) ||
+            undefined,
+        excludeTags:
+            (labels[wudTagExclude] ??
+                configuredFilters.tagexclude ??
+                excludeTags) ||
+            undefined,
+    };
+}
+
+function removeExcludedTagResults(container: Container, log: Logger): boolean {
+    const result = container.result;
+    if (!result || !container.image) {
+        return false;
+    }
+
+    const baseline = getBaselineTag(container);
+    const candidates = Object.entries(result.candidates ?? {});
+    const proposedTags = [
+        result.tag,
+        ...candidates.map(([, tag]) => tag),
+    ].filter((tag): tag is string => Boolean(tag && tag !== baseline));
+    if (proposedTags.length === 0 && candidates.length === 0) {
+        return false;
+    }
+
+    const eligibleTags = new Set(
+        getTagCandidates(getLookupContainer(container), proposedTags, log),
+    );
+    if (
+        result.tag &&
+        result.tag !== baseline &&
+        !eligibleTags.has(result.tag)
+    ) {
+        // The SQLite store takes the current result from its latest history row.
+        // Saving the baseline supersedes a rejected proposal without deleting history.
+        container.result = { tag: baseline };
+        return true;
+    }
+
+    const eligibleCandidates = candidates.filter(([, tag]) =>
+        eligibleTags.has(tag),
+    );
+    if (eligibleCandidates.length !== candidates.length) {
+        container.result = {
+            ...result,
+            candidates: eligibleCandidates.length
+                ? Object.fromEntries(eligibleCandidates)
+                : undefined,
+        };
+        return true;
+    }
+    return false;
+}
+
 // The delay before starting the watcher when the app is started
 const START_WATCHER_DELAY_MS = 1000;
+const STARTUP_TAG_FILTERS_TIMEOUT_MS = 3000;
 
 // Debounce delay used when performing a watch after a docker event has been received
 const DEBOUNCED_WATCH_CRON_MS = 10000;
@@ -669,15 +758,174 @@ export class Docker extends Watcher {
     private isWatching = false;
     private storeReconcilePromise?: Promise<void>;
     private pendingStoreReconcileReason?: StoreReconcileReason;
+    private readonly pendingTagRenames = new Map<string, Promise<void>>();
+    private tagRenameRevision = 0;
+
+    private usesCentralTagFilters(container: Container): boolean {
+        return Boolean(
+            getContainerTagFilters(
+                this.configuration.containertags,
+                container.name,
+            ) ||
+            (container.labels &&
+                (container.includeTags !==
+                    (container.labels[wudTagInclude] || undefined) ||
+                    container.excludeTags !==
+                        (container.labels[wudTagExclude] || undefined))),
+        );
+    }
+
+    private refreshStoredTagFilters(
+        container: Container,
+        name: string,
+        labels: Record<string, string>,
+        recheckResult = true,
+    ): boolean {
+        const { includeTags, excludeTags } = resolveContainerTagFilters(
+            getContainerTagFilters(this.configuration.containertags, name),
+            labels,
+            labels[wudTagInclude] || undefined,
+            labels[wudTagExclude] || undefined,
+        );
+        const filtersChanged =
+            includeTags !== container.includeTags ||
+            excludeTags !== container.excludeTags;
+        container.includeTags = includeTags;
+        container.excludeTags = excludeTags;
+        const labelsRecorded = recheckResult && !container.labels;
+        if (labelsRecorded) {
+            container.labels = labels;
+        }
+        const resultChanged =
+            recheckResult && removeExcludedTagResults(container, this.log);
+        return filtersChanged || labelsRecorded || resultChanged;
+    }
+
+    private getLatestTagPolicyContainer(
+        container: Container,
+    ): Container | undefined {
+        if (
+            isOneshot() ||
+            (!this.configuration.containertags &&
+                !this.usesCentralTagFilters(container))
+        ) {
+            return undefined;
+        }
+        return storeContainer.getContainer(container.id);
+    }
+
+    private hasTagPolicyChanged(
+        container: Container,
+        latest: Container | undefined,
+    ): boolean {
+        return (
+            this.pendingTagRenames.has(container.id) ||
+            Boolean(
+                latest &&
+                (this.usesCentralTagFilters(container) ||
+                    this.usesCentralTagFilters(latest)) &&
+                (latest.name !== container.name ||
+                    latest.includeTags !== container.includeTags ||
+                    latest.excludeTags !== container.excludeTags),
+            )
+        );
+    }
+
+    private async refreshStartupTagFilters(
+        tracked: Container[],
+    ): Promise<Dockerode.ContainerInfo[] | undefined> {
+        let activeContainers: Dockerode.ContainerInfo[] | undefined;
+        try {
+            activeContainers = await this.dockerApi.listContainers({
+                all: Boolean(this.configuration.watchall),
+                abortSignal: AbortSignal.timeout(
+                    STARTUP_TAG_FILTERS_TIMEOUT_MS,
+                ),
+            });
+        } catch (error) {
+            this.log.warn(
+                `Unable to read Docker metadata for startup tag filters: ${formatErrorMessage(error)}`,
+            );
+        }
+        this.applyStoredTagFilters(tracked, activeContainers);
+        return activeContainers;
+    }
+
+    private applyStoredTagFilters(
+        tracked: Container[],
+        activeContainers?: Dockerode.ContainerInfo[],
+    ): void {
+        const activeById = new Map(
+            (activeContainers ?? []).map((container) => [
+                container.Id,
+                container,
+            ]),
+        );
+        for (const container of tracked) {
+            if (this.pendingTagRenames.has(container.id)) {
+                continue;
+            }
+            const active = activeById.get(container.id);
+            const currentName = getContainerName(active);
+            const name =
+                currentName && !isDockerRecreateTempName(currentName)
+                    ? currentName
+                    : container.name;
+            if (
+                !this.usesCentralTagFilters(container) &&
+                !getContainerTagFilters(this.configuration.containertags, name)
+            ) {
+                continue;
+            }
+            const labels = active?.Labels ?? container.labels ?? {};
+            const labelsChanged = !areLabelsEqual(container.labels, labels);
+            if (labelsChanged) {
+                container.labels = labels;
+                resolveContainerMetadata(container);
+            }
+            const renamed = name !== container.name;
+            if (renamed) {
+                this.tagRenameRevision += 1;
+                container.name = name;
+                container.displayName = labels[wudDisplayName] || name;
+            }
+            if (
+                this.refreshStoredTagFilters(container, name, labels) ||
+                renamed ||
+                labelsChanged
+            ) {
+                storeContainer.updateContainer(container);
+            }
+        }
+    }
 
     getConfigurationSchema() {
+        const containerNamePattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
         const containerDigestsSchema = this.joi
             .object()
             .pattern(
-                /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/,
+                containerNamePattern,
                 this.joi.object({ watchdigest: this.joi.boolean().strict() }),
             )
             .strict();
+        const tagFilterSchema = this.joi
+            .string()
+            .allow('')
+            .custom((value, helpers) => {
+                try {
+                    new RegExp(value);
+                    return value;
+                } catch {
+                    return helpers.error('any.invalid');
+                }
+            });
+        const containerTagsSchema = this.joi.object().pattern(
+            containerNamePattern,
+            this.joi.object({
+                taginclude: tagFilterSchema,
+                tagexclude: tagFilterSchema,
+            }),
+        );
         return joi.object().keys({
             socket: this.joi.string().default('/var/run/docker.sock'),
             host: this.joi.string(),
@@ -711,6 +959,32 @@ export class Docker extends Watcher {
                     }
                 }),
             ),
+            containertags: this.joi.any().custom((value, helpers) => {
+                try {
+                    const rules =
+                        typeof value === 'string' ? JSON.parse(value) : value;
+                    // Joi drops __proto__ during object validation.
+                    if (
+                        Object.hasOwn(rules, '__proto__') ||
+                        Object.values(rules).some(
+                            (rule) =>
+                                typeof rule === 'object' &&
+                                rule !== null &&
+                                Object.hasOwn(rule, '__proto__'),
+                        )
+                    ) {
+                        return helpers.error('any.invalid');
+                    }
+                    const validated = containerTagsSchema.validate(rules, {
+                        convert: false,
+                    });
+                    return validated.error
+                        ? helpers.error('any.invalid')
+                        : validated.value;
+                } catch {
+                    return helpers.error('any.invalid');
+                }
+            }),
             watchevents: this.joi.boolean().default(true),
             watchatstart: this.joi.boolean().default(true),
             delay: this.joi.string().optional(),
@@ -738,6 +1012,20 @@ export class Docker extends Watcher {
             return;
         }
 
+        const storedContainers = storeContainer.getContainers();
+        // Make saved proposals safe before registry registration exposes them to the API.
+        const trackedContainers = storedContainers.filter(
+            (container) => container.watcher === this.name,
+        );
+        const startupContainers =
+            trackedContainers.length > 0 &&
+            (Object.keys(this.configuration.containertags ?? {}).length > 0 ||
+                trackedContainers.some((container) =>
+                    this.usesCentralTagFilters(container),
+                ))
+                ? await this.refreshStartupTagFilters(trackedContainers)
+                : undefined;
+
         this.log.info(`Cron scheduled (${this.configuration.cron})`);
         this.watchCron = cron.schedule(
             this.configuration.cron,
@@ -747,8 +1035,7 @@ export class Docker extends Watcher {
 
         // Only watch at start if the feature is enabled AND the state store is empty
         this.configuration.watchatstart =
-            this.configuration.watchatstart &&
-            storeContainer.getContainers().length === 0;
+            this.configuration.watchatstart && storedContainers.length === 0;
 
         // watch at startup if enabled (after all components have been registered)
         if (this.configuration.watchatstart) {
@@ -759,11 +1046,13 @@ export class Docker extends Watcher {
         }
 
         // Startup reconciliation: prune dead containers from store that no longer exist in Docker listContainers()
-        this.reconcileStoreContainers().catch((e) => {
-            this.log.warn(
-                `Error during startup reconciliation: ${formatErrorMessage(e)}`,
-            );
-        });
+        this.reconcileStoreContainers('startup', startupContainers).catch(
+            (e) => {
+                this.log.warn(
+                    `Error during startup reconciliation: ${formatErrorMessage(e)}`,
+                );
+            },
+        );
 
         // listen to docker events
         if (this.configuration.watchevents) {
@@ -1176,6 +1465,7 @@ export class Docker extends Watcher {
      */
     async reconcileStoreContainers(
         reason: StoreReconcileReason = 'startup',
+        startupContainers?: Dockerode.ContainerInfo[],
     ): Promise<void> {
         if (isOneshot() || this.isDeregistered) {
             return;
@@ -1187,8 +1477,13 @@ export class Docker extends Watcher {
         const run = async () => {
             try {
                 let currentReason: StoreReconcileReason | undefined = reason;
+                let activeContainers = startupContainers;
                 while (currentReason && !this.isDeregistered && !isOneshot()) {
-                    await this.executeStoreReconciliation(currentReason);
+                    await this.executeStoreReconciliation(
+                        currentReason,
+                        activeContainers,
+                    );
+                    activeContainers = undefined;
                     currentReason = this.pendingStoreReconcileReason;
                     this.pendingStoreReconcileReason = undefined;
                 }
@@ -1206,17 +1501,27 @@ export class Docker extends Watcher {
      */
     private async executeStoreReconciliation(
         reason: StoreReconcileReason,
+        startupContainers?: Dockerode.ContainerInfo[],
     ): Promise<void> {
         try {
             const containersInStore =
                 storeContainer.getContainers({
                     watcher: this.name,
                 }) || [];
-            const activeContainers = await this.dockerApi.listContainers({
-                all: Boolean(this.configuration.watchall),
-            });
-            if (this.isDeregistered) {
+            const listRevision = this.tagRenameRevision;
+            const activeContainers =
+                startupContainers ??
+                (await this.dockerApi.listContainers({
+                    all: Boolean(this.configuration.watchall),
+                }));
+            if (
+                this.isDeregistered ||
+                listRevision !== this.tagRenameRevision
+            ) {
                 return;
+            }
+            if (!startupContainers) {
+                this.applyStoredTagFilters(containersInStore, activeContainers);
             }
             const activeIds = new Set(
                 (activeContainers || []).map(
@@ -1305,6 +1610,16 @@ export class Docker extends Watcher {
             await this.pruneContainerFromStore(options.oldContainerId);
         }
 
+        const storedBeforeInspect = this.configuration.containertags
+            ? storeContainer.getContainer(containerId)
+            : undefined;
+        const hasNewerTagPolicy = () =>
+            this.pendingTagRenames.has(containerId) ||
+            (storedBeforeInspect &&
+                this.hasTagPolicyChanged(
+                    storedBeforeInspect,
+                    this.getLatestTagPolicyContainer(storedBeforeInspect),
+                ));
         let containerInspect: Dockerode.ContainerInspectInfo;
         try {
             containerInspect = await this.dockerApi
@@ -1314,12 +1629,17 @@ export class Docker extends Watcher {
             this.log.debug(
                 `Unable to inspect container id=[${containerId}] during reconcile: ${e.message}`,
             );
-            await this.pruneContainerFromStore(containerId);
+            if (!hasNewerTagPolicy()) {
+                await this.pruneContainerFromStore(containerId);
+            }
             return undefined;
         }
 
         if (this.isContainerDestroyed(containerId)) {
             await this.pruneContainerFromStore(containerId);
+            return undefined;
+        }
+        if (hasNewerTagPolicy()) {
             return undefined;
         }
 
@@ -1408,7 +1728,10 @@ export class Docker extends Watcher {
             return undefined;
         }
 
-        const containerReport = await this.checkContainer(containerWithImage);
+        const containerReport = await this.checkContainer(
+            containerWithImage,
+            true,
+        );
 
         if (this.isContainerDestroyed(containerId)) {
             this.log.info(
@@ -1484,7 +1807,35 @@ export class Docker extends Watcher {
             this.destroyedContainers.delete(containerId);
             await this.reconcileContainer(containerId);
         } else {
-            await this.enqueueContainerTask(containerId, async () => {
+            const storedBeforeRename =
+                action === 'rename' && eventName
+                    ? storeContainer.getContainer(containerId)
+                    : undefined;
+            const renameAffectsTagFilters = Boolean(
+                storedBeforeRename &&
+                eventName &&
+                (this.usesCentralTagFilters(storedBeforeRename) ||
+                    getContainerTagFilters(
+                        this.configuration.containertags,
+                        eventName,
+                    )),
+            );
+            if (renameAffectsTagFilters && storedBeforeRename && eventName) {
+                this.tagRenameRevision += 1;
+                // This policy can take effect while a registry request is queued.
+                // Remove excluded proposals from the store before waiting for that request.
+                const proposed = { ...storedBeforeRename };
+                this.refreshStoredTagFilters(
+                    proposed,
+                    eventName,
+                    proposed.labels ?? {},
+                );
+                if (proposed.result !== storedBeforeRename.result) {
+                    storedBeforeRename.result = proposed.result;
+                    storeContainer.updateContainer(storedBeforeRename);
+                }
+            }
+            const task = this.enqueueContainerTask(containerId, async () => {
                 if (this.isContainerDestroyed(containerId)) {
                     return;
                 }
@@ -1493,6 +1844,11 @@ export class Docker extends Watcher {
                     const container =
                         await this.dockerApi.getContainer(containerId);
                     const containerInspect = await container.inspect();
+                    const pendingRename =
+                        this.pendingTagRenames.get(containerId);
+                    if (pendingRename && pendingRename !== task) {
+                        return;
+                    }
                     const newStatus = containerInspect.State?.Status;
                     const newName =
                         getContainerName(containerInspect) ||
@@ -1520,6 +1876,8 @@ export class Docker extends Watcher {
                         const oldStatus = containerFound.status;
                         const oldName = containerFound.name;
                         const oldDisplayName = containerFound.displayName;
+                        const hadCentralTagFilters =
+                            this.usesCentralTagFilters(containerFound);
                         let isUpdated = false;
 
                         if (newStatus && oldStatus !== newStatus) {
@@ -1540,6 +1898,15 @@ export class Docker extends Watcher {
                                 : undefined);
 
                         if (newName && oldName !== newName) {
+                            if (
+                                hadCentralTagFilters ||
+                                getContainerTagFilters(
+                                    this.configuration.containertags,
+                                    newName,
+                                )
+                            ) {
+                                this.tagRenameRevision += 1;
+                            }
                             containerFound.name = newName;
                             logContainer.info(
                                 `Name changed from ${oldName} to ${newName}`,
@@ -1570,50 +1937,64 @@ export class Docker extends Watcher {
                             }
                         }
 
-                        if (inspectLabels) {
+                        const labelsChanged =
+                            inspectLabels &&
+                            !areLabelsEqual(
+                                containerFound.labels,
+                                inspectLabels,
+                            );
+                        if (labelsChanged) {
+                            containerFound.labels = inspectLabels;
+                            containerFound.triggerInclude =
+                                inspectLabels[wudTriggerInclude] || undefined;
+                            containerFound.triggerExclude =
+                                inspectLabels[wudTriggerExclude] || undefined;
+                            containerFound.transformTags =
+                                inspectLabels[wudTagTransform] || undefined;
+                            containerFound.linkTemplate =
+                                inspectLabels[wudLinkTemplate] || undefined;
+                            if (inspectLabels[wudDisplayIcon]) {
+                                containerFound.displayIcon =
+                                    inspectLabels[wudDisplayIcon];
+                            }
+                            const inspectStack =
+                                inspectLabels[wudStack] ||
+                                inspectLabels[dockerComposeProject] ||
+                                inspectLabels['com.docker.compose.project'] ||
+                                undefined;
+                            if (inspectStack) {
+                                containerFound.stack = inspectStack;
+                            }
+                            const inspectDelay =
+                                inspectLabels[wudWatchDelay] ||
+                                inspectLabels[wudTagDelay] ||
+                                undefined;
+                            if (inspectDelay) {
+                                containerFound.delay = inspectDelay;
+                            }
+                            resolveContainerMetadata(containerFound);
+                            isUpdated = true;
+                        }
+
+                        const hasCentralTagFilters =
+                            hadCentralTagFilters ||
+                            Boolean(
+                                getContainerTagFilters(
+                                    this.configuration.containertags,
+                                    containerFound.name,
+                                ),
+                            );
+                        if (labelsChanged || hasCentralTagFilters) {
+                            const labels =
+                                inspectLabels ?? containerFound.labels ?? {};
                             if (
-                                !areLabelsEqual(
-                                    containerFound.labels,
-                                    inspectLabels,
+                                this.refreshStoredTagFilters(
+                                    containerFound,
+                                    containerFound.name,
+                                    labels,
+                                    hasCentralTagFilters,
                                 )
                             ) {
-                                containerFound.labels = inspectLabels;
-                                containerFound.triggerInclude =
-                                    inspectLabels[wudTriggerInclude] ||
-                                    undefined;
-                                containerFound.triggerExclude =
-                                    inspectLabels[wudTriggerExclude] ||
-                                    undefined;
-                                containerFound.includeTags =
-                                    inspectLabels[wudTagInclude] || undefined;
-                                containerFound.excludeTags =
-                                    inspectLabels[wudTagExclude] || undefined;
-                                containerFound.transformTags =
-                                    inspectLabels[wudTagTransform] || undefined;
-                                containerFound.linkTemplate =
-                                    inspectLabels[wudLinkTemplate] || undefined;
-                                if (inspectLabels[wudDisplayIcon]) {
-                                    containerFound.displayIcon =
-                                        inspectLabels[wudDisplayIcon];
-                                }
-                                const inspectStack =
-                                    inspectLabels[wudStack] ||
-                                    inspectLabels[dockerComposeProject] ||
-                                    inspectLabels[
-                                        'com.docker.compose.project'
-                                    ] ||
-                                    undefined;
-                                if (inspectStack) {
-                                    containerFound.stack = inspectStack;
-                                }
-                                const inspectDelay =
-                                    inspectLabels[wudWatchDelay] ||
-                                    inspectLabels[wudTagDelay] ||
-                                    undefined;
-                                if (inspectDelay) {
-                                    containerFound.delay = inspectDelay;
-                                }
-                                resolveContainerMetadata(containerFound);
                                 isUpdated = true;
                             }
                         }
@@ -1631,6 +2012,16 @@ export class Docker extends Watcher {
                     );
                 }
             });
+            if (renameAffectsTagFilters) {
+                this.pendingTagRenames.set(containerId, task);
+            }
+            try {
+                await task;
+            } finally {
+                if (this.pendingTagRenames.get(containerId) === task) {
+                    this.pendingTagRenames.delete(containerId);
+                }
+            }
         }
     }
 
@@ -1700,8 +2091,15 @@ export class Docker extends Watcher {
         try {
             const containerReports =
                 await this.processWatchContainers(containers);
-            event.emitContainerReports(containerReports);
-            return containerReports;
+            const currentReports = containerReports.filter(
+                ({ container }) =>
+                    !this.hasTagPolicyChanged(
+                        container,
+                        this.getLatestTagPolicyContainer(container),
+                    ),
+            );
+            event.emitContainerReports(currentReports);
+            return currentReports;
         } catch (e: any) {
             const errorMessage = formatErrorMessage(e);
             this.log.warn(
@@ -1720,7 +2118,19 @@ export class Docker extends Watcher {
     /**
      * Watch a Container.
      */
-    protected async checkContainer(container: Container) {
+    protected async checkContainer(
+        container: Container,
+        freshlyInspected = false,
+    ) {
+        const before = this.getLatestTagPolicyContainer(container);
+        if (
+            this.hasTagPolicyChanged(
+                freshlyInspected ? (before ?? container) : container,
+                before,
+            )
+        ) {
+            return { container: before ?? container, changed: false };
+        }
         // Child logger for the container to process
         const logContainer = this.log.child({ container: fullName(container) });
         const containerWithResult = container;
@@ -1748,6 +2158,10 @@ export class Docker extends Watcher {
         }
 
         try {
+            const latest = this.getLatestTagPolicyContainer(container);
+            if (this.hasTagPolicyChanged(before ?? container, latest)) {
+                return { container: latest ?? container, changed: false };
+            }
             const containerReport =
                 this.mapContainerToContainerReport(containerWithResult);
             event.emitContainerReport(containerReport);
@@ -1778,9 +2192,20 @@ export class Docker extends Watcher {
         if (this.configuration.watchall) {
             listContainersOptions.all = true;
         }
-        const containers = await this.dockerApi.listContainers(
+        let listRevision = this.tagRenameRevision;
+        let containers = await this.dockerApi.listContainers(
             listContainersOptions,
         );
+        if (listRevision !== this.tagRenameRevision) {
+            // Docker can return names captured before a rename changed their policy.
+            listRevision = this.tagRenameRevision;
+            containers = await this.dockerApi.listContainers(
+                listContainersOptions,
+            );
+            if (listRevision !== this.tagRenameRevision) {
+                return [];
+            }
+        }
 
         // Filter on containers to watch
         const filteredContainers = (containers || []).filter((container) =>
@@ -1820,6 +2245,7 @@ export class Docker extends Watcher {
                 return e;
             });
         });
+        const discoveryRevision = this.tagRenameRevision;
         const containersWithImage = (
             await Promise.all(containerPromises)
         ).filter((result) => !(result instanceof Error));
@@ -1831,7 +2257,7 @@ export class Docker extends Watcher {
 
         // Prune old containers from the store (never in one-shot mode:
         // the store is not initialized and there is no previous state)
-        if (!isOneshot()) {
+        if (!isOneshot() && discoveryRevision === this.tagRenameRevision) {
             try {
                 const containersFromTheStore = storeContainer.getContainers({
                     watcher: this.name,
@@ -2205,11 +2631,9 @@ export class Docker extends Watcher {
         options?: { forceRefresh?: boolean },
     ) {
         const containerId = container.Id || container.id;
-        const containerLabels =
-            container.Config?.Labels ||
-            container.Labels ||
-            container.labels ||
-            {};
+        const labels =
+            container.Config?.Labels || container.Labels || container.labels;
+        const containerLabels = labels || {};
         const effectiveTransformTags =
             transformTags ?? containerLabels[wudTagTransform];
         const stack =
@@ -2228,6 +2652,9 @@ export class Docker extends Watcher {
         const containerInStore = isOneshot()
             ? undefined
             : storeContainer.getContainer(containerId);
+        if (containerInStore && this.pendingTagRenames.has(containerId)) {
+            return containerInStore;
+        }
         // A stored result describes the image that was looked up: it is stale
         // once the lookup target (upstream declaration) changes.
         let discardStoredResult = false;
@@ -2289,6 +2716,8 @@ export class Docker extends Watcher {
                     `Container ${containerInStore.id} already in store`,
                 );
                 let isUpdated = false;
+                const hadCentralTagFilters =
+                    this.usesCentralTagFilters(containerInStore);
                 if (containerInStore.watcher !== this.name) {
                     containerInStore.watcher = this.name;
                     isUpdated = true;
@@ -2322,6 +2751,15 @@ export class Docker extends Watcher {
                     oldName !== currentContainerName &&
                     !isDockerRecreateTempName(currentContainerName)
                 ) {
+                    if (
+                        hadCentralTagFilters ||
+                        getContainerTagFilters(
+                            this.configuration.containertags,
+                            currentContainerName,
+                        )
+                    ) {
+                        this.tagRenameRevision += 1;
+                    }
                     if (this.log && typeof this.log.info === 'function') {
                         this.log.info(
                             `Container ${containerInStore.id} renamed from ${oldName} to ${currentContainerName}`,
@@ -2392,13 +2830,30 @@ export class Docker extends Watcher {
                     isUpdated = true;
                 }
 
-                if (includeTags !== containerInStore.includeTags) {
-                    containerInStore.includeTags = includeTags;
+                const configuredFilters = getContainerTagFilters(
+                    this.configuration.containertags,
+                    containerInStore.name,
+                );
+                if (configuredFilters && !containerInStore.labels) {
+                    containerInStore.labels = containerLabels;
+                    isUpdated = true;
+                }
+                const {
+                    includeTags: effectiveIncludeTags,
+                    excludeTags: effectiveExcludeTags,
+                } = resolveContainerTagFilters(
+                    configuredFilters,
+                    labels ?? containerInStore.labels ?? {},
+                    includeTags,
+                    excludeTags,
+                );
+                if (effectiveIncludeTags !== containerInStore.includeTags) {
+                    containerInStore.includeTags = effectiveIncludeTags;
                     isUpdated = true;
                 }
 
-                if (excludeTags !== containerInStore.excludeTags) {
-                    containerInStore.excludeTags = excludeTags;
+                if (effectiveExcludeTags !== containerInStore.excludeTags) {
+                    containerInStore.excludeTags = effectiveExcludeTags;
                     isUpdated = true;
                 }
 
@@ -2452,6 +2907,13 @@ export class Docker extends Watcher {
                     isUpdated = true;
                 }
 
+                if (
+                    (configuredFilters || hadCentralTagFilters) &&
+                    removeExcludedTagResults(containerInStore, this.log)
+                ) {
+                    isUpdated = true;
+                }
+
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
                 }
@@ -2461,6 +2923,21 @@ export class Docker extends Watcher {
 
         // Get container image details
         const image = await this.dockerApi.getImage(container.Image).inspect();
+        if (
+            !isOneshot() &&
+            (this.configuration.containertags ||
+                (containerInStore &&
+                    this.usesCentralTagFilters(containerInStore)))
+        ) {
+            const latest = storeContainer.getContainer(containerId);
+            if (
+                this.pendingTagRenames.has(containerId) ||
+                (containerInStore &&
+                    this.hasTagPolicyChanged(containerInStore, latest))
+            ) {
+                return latest;
+            }
+        }
 
         // Get useful properties
         const containerName = getContainerName(container);
@@ -2635,15 +3112,23 @@ export class Docker extends Watcher {
             Boolean(upstream),
         );
 
-        return this.normalizeContainer({
+        const configuredFilters = getContainerTagFilters(
+            this.configuration.containertags,
+            containerName,
+        );
+        const normalized = this.normalizeContainer({
             id: containerId,
             name: containerName,
             status,
             watcher: this.name,
             stack,
             delay,
-            includeTags,
-            excludeTags,
+            ...resolveContainerTagFilters(
+                configuredFilters,
+                containerLabels,
+                includeTags,
+                excludeTags,
+            ),
             transformTags: effectiveTransformTags,
             linkTemplate,
             changelogUrl: containerLabels[wudLinkChangelog],
@@ -2686,6 +3171,27 @@ export class Docker extends Watcher {
             updateAvailable: false,
             updateKind: { kind: 'unknown' },
         } as Container);
+        if (
+            containerInStore &&
+            (configuredFilters || this.usesCentralTagFilters(containerInStore))
+        ) {
+            const resultChanged = removeExcludedTagResults(
+                normalized,
+                this.log,
+            );
+            if (
+                resultChanged ||
+                normalized.name !== containerInStore.name ||
+                normalized.includeTags !== containerInStore.includeTags ||
+                normalized.excludeTags !== containerInStore.excludeTags
+            ) {
+                if (normalized.name !== containerInStore.name) {
+                    this.tagRenameRevision += 1;
+                }
+                storeContainer.updateContainer(normalized);
+            }
+        }
+        return normalized;
     }
 
     /**
