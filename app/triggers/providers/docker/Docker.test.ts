@@ -3937,6 +3937,268 @@ describe('pull rate limiting', () => {
             await docker.preload(container);
             expect(createSpy).not.toHaveBeenCalled();
         });
+
+        test('isPreloaded should return false when container.result.preloaded is not set', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '1.1.0' },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.1.0' },
+            };
+            await expect(docker.isPreloaded(container)).resolves.toBe(false);
+        });
+
+        test('isPreloaded should verify local image presence (present, 404 missing, non-404 unknown, fq fallback, indexDigest fallback)', async () => {
+            const container = {
+                id: '123456789',
+                name: 'test-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '1.1.0' },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '1.1.0', preloaded: true },
+            };
+
+            // 1. Present locally -> true
+            const presentWatcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        getImage: jest.fn().mockReturnValue({
+                            inspect: jest.fn().mockResolvedValue({ Id: 'img' }),
+                        }),
+                    },
+                });
+            await expect(docker.isPreloaded(container)).resolves.toBe(true);
+            presentWatcherSpy.mockRestore();
+
+            // 2. HTTP 404 missing -> false (triggers re-pull after prune)
+            const notFoundErr = Object.assign(new Error('No such image'), {
+                statusCode: 404,
+            });
+            const missingWatcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        getImage: jest.fn().mockReturnValue({
+                            inspect: jest.fn().mockRejectedValue(notFoundErr),
+                        }),
+                    },
+                });
+            await expect(docker.isPreloaded(container)).resolves.toBe(false);
+            missingWatcherSpy.mockRestore();
+
+            // 3. Transient non-404 error (500 / ECONNREFUSED) -> true (unknown = fail-safe, do not loop)
+            const transientErr = Object.assign(
+                new Error('Internal server error'),
+                { statusCode: 500 },
+            );
+            const transientWatcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        getImage: jest.fn().mockReturnValue({
+                            inspect: jest.fn().mockRejectedValue(transientErr),
+                        }),
+                    },
+                });
+            await expect(docker.isPreloaded(container)).resolves.toBe(true);
+            transientWatcherSpy.mockRestore();
+
+            // 4. Watcher missing -> true (fail-safe)
+            const noWatcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue(undefined);
+            await expect(docker.isPreloaded(container)).resolves.toBe(true);
+            noWatcherSpy.mockRestore();
+
+            // 5. Digest 404 but indexDigest fallback present -> true
+            const multiArchContainer = {
+                id: '123456789',
+                name: 'multiarch-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: {
+                    kind: 'digest',
+                    remoteValue: 'sha256:leaf-digest',
+                },
+                image: {
+                    name: 'test',
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: true, value: 'sha256:old' },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: {
+                    tag: 'latest',
+                    digest: 'sha256:leaf-digest',
+                    indexDigest: 'sha256:index-digest',
+                    preloaded: true,
+                },
+            };
+            const indexFallbackWatcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        getImage: jest.fn((ref: string) => ({
+                            inspect: jest.fn(() =>
+                                ref.includes('index-digest')
+                                    ? Promise.resolve({ Id: 'img-index' })
+                                    : Promise.reject(notFoundErr),
+                            ),
+                        })),
+                    },
+                });
+            await expect(docker.isPreloaded(multiArchContainer)).resolves.toBe(
+                true,
+            );
+            indexFallbackWatcherSpy.mockRestore();
+        });
+
+        test('isPreloaded should trust preloaded flag without inspecting for mutable tag fallback without digest', async () => {
+            const getImageMock = jest.fn();
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: { getImage: getImageMock },
+                });
+            const mutableContainer = {
+                id: '123456789',
+                name: 'mutable-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'unknown' },
+                image: {
+                    name: 'test',
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: 'latest', preloaded: true },
+            };
+
+            const target = docker.resolvePreloadTarget(mutableContainer);
+            expect(target.canInspectLocally).toBe(false);
+            await expect(docker.isPreloaded(mutableContainer)).resolves.toBe(
+                true,
+            );
+            expect(getImageMock).not.toHaveBeenCalled();
+            watcherSpy.mockRestore();
+        });
+
+        test('preload should skip pullImage when target image is already present locally', async () => {
+            const watcherSpy = jest
+                .spyOn(docker, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        getImage: jest.fn().mockReturnValue({
+                            inspect: jest.fn().mockResolvedValue({ Id: 'img' }),
+                        }),
+                    },
+                });
+            const container = {
+                id: 'c-local-present',
+                name: 'cached-app',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '2.0.0' },
+                image: {
+                    name: 'test',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '2.0.0' },
+            };
+
+            await docker.preload(container);
+            expect(pullImageSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBe(true);
+            watcherSpy.mockRestore();
+        });
+
+        test('preload should coalesce concurrent pulls across different containers sharing the same target image (Tier-2 single-flight)', async () => {
+            let resolvePull: () => void;
+            const pullGate = new Promise<void>((resolve) => {
+                resolvePull = resolve;
+            });
+            pullImageSpy.mockImplementation(async () => {
+                await pullGate;
+            });
+
+            const containerA = {
+                id: 'c-shared-a',
+                name: 'worker-a',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '3.2.1' },
+                image: {
+                    name: 'shared/worker',
+                    tag: { value: '3.2.0', semver: true },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '3.2.1' },
+            };
+            const containerB = {
+                ...containerA,
+                id: 'c-shared-b',
+                name: 'worker-b',
+                result: { tag: '3.2.1' },
+            };
+
+            const pA = docker.preload(containerA);
+            const pB = docker.preload(containerB);
+
+            resolvePull!();
+            await Promise.all([pA, pB]);
+
+            expect(pullImageSpy).toHaveBeenCalledTimes(1);
+            expect(containerA.result.preloaded).toBe(true);
+            expect(containerB.result.preloaded).toBe(true);
+        });
+
+        test('preload should clean up Tier-2 single-flight map on error and allow retry', async () => {
+            pullImageSpy
+                .mockRejectedValueOnce(new Error('network reset'))
+                .mockResolvedValueOnce(undefined);
+
+            const container = {
+                id: 'c-tier2-retry',
+                name: 'retry-worker',
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '4.0.0' },
+                image: {
+                    name: 'shared/retry-worker',
+                    tag: { value: '3.0.0', semver: true },
+                    digest: { watch: false },
+                    registry: { name: 'hub', url: 'hub.docker.com' },
+                },
+                result: { tag: '4.0.0' },
+            };
+
+            await expect(docker.preload(container)).rejects.toThrow(
+                'network reset',
+            );
+            expect(container.result.preloaded).toBeUndefined();
+
+            await docker.preload(container);
+            expect(pullImageSpy).toHaveBeenCalledTimes(2);
+            expect(container.result.preloaded).toBe(true);
+        });
     });
 });
 

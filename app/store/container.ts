@@ -97,6 +97,11 @@ function buildContainerFromRows(
                 version: historyRow.version ?? undefined,
                 link: historyRow.link ?? undefined,
                 candidates: historyRow.candidates ?? undefined,
+                preloaded:
+                    historyRow.preloaded !== null &&
+                    historyRow.preloaded !== undefined
+                        ? Boolean(historyRow.preloaded)
+                        : undefined,
             };
         }
         if (historyRow.errorMessage) {
@@ -206,6 +211,7 @@ export function completeContainerShapeForApi(container: Container): Container {
             version: container.result.version ?? undefined,
             link: container.result.link ?? undefined,
             candidates: container.result.candidates ?? undefined,
+            preloaded: container.result.preloaded ?? undefined,
         };
     }
 
@@ -303,6 +309,7 @@ export function insertContainer(container: any): Container {
                 version: containerToSave.result?.version,
                 link: containerToSave.result?.link,
                 candidates: containerToSave.result?.candidates,
+                preloaded: containerToSave.result?.preloaded ?? null,
                 updateAvailable: containerToSave.updateAvailable,
                 updateKind: containerToSave.updateKind?.kind,
                 localValue: containerToSave.updateKind?.localValue,
@@ -449,6 +456,44 @@ export function updateContainer(container: any): Container {
                 (containerToReturn.error?.message ?? null);
 
         if (isSameAsLatest) {
+            const sameCreated =
+                (latestHistory.created ?? null) ===
+                (containerToReturn.result?.created ?? null);
+            const sameImageTarget =
+                previousContainer !== undefined &&
+                previousContainer.image?.name ===
+                    containerToReturn.image?.name &&
+                previousContainer.image?.registry?.name ===
+                    containerToReturn.image?.registry?.name &&
+                (previousContainer.image?.upstream?.ref ?? null) ===
+                    (containerToReturn.image?.upstream?.ref ?? null);
+
+            let preloadedToPersist: boolean | null = null;
+            if (containerToReturn.result) {
+                if (
+                    containerToReturn.result.preloaded === undefined &&
+                    sameCreated &&
+                    containerToReturn.updateAvailable === true &&
+                    sameImageTarget &&
+                    latestHistory.preloaded !== null &&
+                    latestHistory.preloaded !== undefined
+                ) {
+                    const preserved = Boolean(latestHistory.preloaded);
+                    containerToReturn.result.preloaded = preserved;
+                    preloadedToPersist = preserved;
+                } else if (
+                    containerToReturn.result.preloaded !== undefined &&
+                    containerToReturn.updateAvailable === true
+                ) {
+                    preloadedToPersist = Boolean(
+                        containerToReturn.result.preloaded,
+                    );
+                } else {
+                    delete containerToReturn.result.preloaded;
+                    preloadedToPersist = null;
+                }
+            }
+
             // Simply update checked_at on the existing record, and keep result metadata and updateAvailable in sync
             db.update(schema.containerResultsHistory)
                 .set({
@@ -456,6 +501,7 @@ export function updateContainer(container: any): Container {
                     created: containerToReturn.result?.created,
                     version: containerToReturn.result?.version,
                     candidates: containerToReturn.result?.candidates ?? null,
+                    preloaded: preloadedToPersist,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
                     localValue: containerToReturn.updateKind?.localValue,
@@ -465,6 +511,17 @@ export function updateContainer(container: any): Container {
                 .where(eq(schema.containerResultsHistory.id, latestHistory.id))
                 .run();
         } else {
+            if (
+                containerToReturn.result &&
+                containerToReturn.updateAvailable !== true
+            ) {
+                delete containerToReturn.result.preloaded;
+            }
+            const preloadedToInsert =
+                containerToReturn.updateAvailable === true
+                    ? (containerToReturn.result?.preloaded ?? null)
+                    : null;
+
             // Result or error changed: append new history entry
             db.insert(schema.containerResultsHistory)
                 .values({
@@ -475,6 +532,7 @@ export function updateContainer(container: any): Container {
                     version: containerToReturn.result?.version,
                     link: containerToReturn.result?.link,
                     candidates: containerToReturn.result?.candidates,
+                    preloaded: preloadedToInsert,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
                     localValue: containerToReturn.updateKind?.localValue,
@@ -685,5 +743,71 @@ export function unsnoozeContainer(id: string): Container {
         throw new Error(`Container ${id} not found`);
     }
     emitContainerUpdated(updatedContainer);
+    return updatedContainer;
+}
+
+/**
+ * Persist the preloaded flag on the latest container result history row when it
+ * still matches the expected target (tag/digest) and has no error.
+ * Safe no-op when containerId is missing or the database is not initialized.
+ */
+export function markContainerPreloaded(
+    containerId: string | undefined,
+    expectedResult: { tag?: string; digest?: string },
+    preloaded = true,
+): Container | undefined {
+    if (!containerId) {
+        return undefined;
+    }
+
+    let db;
+    try {
+        db = getDb();
+    } catch {
+        return undefined;
+    }
+
+    const latestHistory = db
+        .select()
+        .from(schema.containerResultsHistory)
+        .where(eq(schema.containerResultsHistory.containerId, containerId))
+        .orderBy(desc(schema.containerResultsHistory.id))
+        .limit(1)
+        .get();
+
+    if (!latestHistory) {
+        return undefined;
+    }
+
+    if (
+        latestHistory.errorMessage !== null &&
+        latestHistory.errorMessage !== undefined
+    ) {
+        return undefined;
+    }
+
+    if (
+        (latestHistory.tag ?? null) !== (expectedResult.tag ?? null) ||
+        (latestHistory.digest ?? null) !== (expectedResult.digest ?? null)
+    ) {
+        return undefined;
+    }
+
+    const previousPreloaded = Boolean(latestHistory.preloaded);
+    const nextPreloaded = Boolean(preloaded);
+    if (previousPreloaded === nextPreloaded) {
+        return getContainer(containerId);
+    }
+
+    const previousContainer = getContainer(containerId);
+    db.update(schema.containerResultsHistory)
+        .set({ preloaded: nextPreloaded })
+        .where(eq(schema.containerResultsHistory.id, latestHistory.id))
+        .run();
+
+    const updatedContainer = getContainer(containerId);
+    if (updatedContainer) {
+        emitContainerUpdated(updatedContainer, previousContainer);
+    }
     return updatedContainer;
 }

@@ -101,6 +101,7 @@ export const containerResultsHistory = sqliteTable(
             minor?: string;
             patch?: string;
         }>(),
+        preloaded: integer('preloaded', { mode: 'boolean' }),
         updateAvailable: integer('update_available', { mode: 'boolean' })
             .notNull()
             .default(false),
