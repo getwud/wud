@@ -1,7 +1,10 @@
 import { Container } from '../../../model/container';
 import * as event from '../../../event';
 import { HealthVerdict, smokeTest, waitForHealthy } from '../docker/health';
-import { RollbackConfig } from '../docker/rollback';
+import {
+    RollbackConfig,
+    isContainerAlreadyStoppedError,
+} from '../docker/rollback';
 import { RollbackReport, RollbackServiceOutcome } from '../Trigger';
 import type Dockercompose from './Dockercompose';
 
@@ -106,10 +109,12 @@ async function revertService(
         try {
             await newContainer.stop();
         } catch (e: unknown) {
-            const message = getErrorMessage(e).toLowerCase();
-            if (!message.includes('not running')) {
+            if (!isContainerAlreadyStoppedError(e)) {
                 throw e;
             }
+            log.warn(
+                `Replacement container for service ${name} was already stopped before revert`,
+            );
         }
         await newContainer.remove({ force: true });
         const archive = await dockerApi.getContainer(service.archiveName);

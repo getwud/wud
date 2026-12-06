@@ -116,6 +116,28 @@ export function buildArchiveName(containerName: string): string {
     return `${containerName}-wud-old-${Date.now()}`;
 }
 
+/**
+ * Check whether an error returned by `container.stop()` indicates that the
+ * container is already stopped (Docker Engine HTTP 304 Not Modified, or
+ * Podman / daemon messages reporting `'already stopped'` / `'not running'`).
+ */
+export function isContainerAlreadyStoppedError(err: unknown): boolean {
+    if (
+        typeof err === 'object' &&
+        err !== null &&
+        'statusCode' in err &&
+        (err as { statusCode?: unknown }).statusCode === 304
+    ) {
+        return true;
+    }
+    const message = (
+        err instanceof Error ? err.message : String(err ?? '')
+    ).toLowerCase();
+    return (
+        message.includes('already stopped') || message.includes('not running')
+    );
+}
+
 export interface ReplaceContainerOptions {
     /** The container currently running (the rollback source when archiving). */
     currentContainer: Dockerode.Container;
@@ -201,11 +223,8 @@ async function rollbackToArchive({
     // S1 - stop the broken replacement.
     try {
         await newContainer.stop();
-    } catch (e) {
-        const message = String(
-            e instanceof Error ? e.message : e,
-        ).toLowerCase();
-        if (message.includes('not running')) {
+    } catch (e: unknown) {
+        if (isContainerAlreadyStoppedError(e)) {
             log.warn('Replacement was already stopped before rollback');
         } else {
             return fail('S1', e);
