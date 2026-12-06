@@ -36,12 +36,13 @@ import TabItem from '@theme/TabItem';
     Target Telegram chat ID or channel username
   </ConfigOption>
 
-  <ConfigOption name="WUD_TRIGGER_TELEGRAM_{trigger_name}_MESSAGEFORMAT"
-    type="enum"
+  <ConfigOption
+    name="WUD_TRIGGER_TELEGRAM_{trigger_name}_MESSAGEFORMAT"
     required={false}
+    type="enum"
     defaultValue="Markdown"
     supported="`Markdown`, `HTML`">
-    Message formatting parse mode
+    Message formatting parse mode. In `HTML` mode, Telegram's 16 supported HTML tags and valid entities are preserved while unsupported tags, invalid attributes, malformed or unbalanced tags, and bare `&`, `<`, and `>` are escaped automatically. In `Markdown` mode, Telegram MarkdownV2 reserved characters are escaped automatically.
   </ConfigOption>
 
   <ConfigOption
@@ -143,6 +144,45 @@ services:
 
 </TabItem>
 </Tabs>
+
+### Custom HTML Formatting
+
+When `MESSAGEFORMAT` is set to `HTML`, Telegram's 16 supported HTML tags (`<b>`, `<strong>`, `<i>`, `<em>`, `<u>`, `<ins>`, `<s>`, `<strike>`, `<del>`, `<tg-spoiler>`, `<span class="tg-spoiler">`, `<code>`, `<pre>`, `<blockquote>`, `<tg-emoji emoji-id="...">`, and `<a href="...">`) and valid HTML entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, and numeric/hex references) are preserved. Unsupported tags (such as `<br>`), invalid attributes, malformed or unbalanced tags, and bare `&`, `<`, and `>` characters (for example in dynamic container values or link query strings) are escaped automatically. Use `\n` for line breaks (Telegram HTML does not support `<br>`).
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    environment:
+      - WUD_TRIGGER_TELEGRAM_LOCAL_BOTTOKEN=123456789:AApFzFLD0g0NVg8l0bZf55ex3sajC4Aw84Q
+      - WUD_TRIGGER_TELEGRAM_LOCAL_CHATID=987654321
+      - WUD_TRIGGER_TELEGRAM_LOCAL_MESSAGEFORMAT=HTML
+      - WUD_TRIGGER_TELEGRAM_LOCAL_DISABLETITLE=true
+      - 'WUD_TRIGGER_TELEGRAM_LOCAL_SIMPLEBODY=<b>Update available</b>\nContainer: <code>$${container.name}</code>\nVersion: <code>$${container.updateKind.localValue}</code> -> <code>$${container.updateKind.remoteValue}</code>$${link ? "\n<a href=\"" + link + "\">Release Notes</a>" : ""}'
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+docker run \
+  -e WUD_TRIGGER_TELEGRAM_LOCAL_BOTTOKEN="123456789:AApFzFLD0g0NVg8l0bZf55ex3sajC4Aw84Q" \
+  -e WUD_TRIGGER_TELEGRAM_LOCAL_CHATID="987654321" \
+  -e WUD_TRIGGER_TELEGRAM_LOCAL_MESSAGEFORMAT="HTML" \
+  -e WUD_TRIGGER_TELEGRAM_LOCAL_DISABLETITLE="true" \
+  -e 'WUD_TRIGGER_TELEGRAM_LOCAL_SIMPLEBODY=<b>Update available</b>\nContainer: <code>${container.name}</code>\nVersion: <code>${container.updateKind.localValue}</code> -> <code>${container.updateKind.remoteValue}</code>${link ? "\n<a href=\"" + link + "\">Release Notes</a>" : ""}' \
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
+
+:::tip[Docker Compose Placeholder Escaping]
+In Docker Compose files, escape template placeholders as `$${...}` so Compose passes literal `${...}` expressions to WUD instead of interpolating them at startup.
+:::
 
 ---
 

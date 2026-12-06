@@ -5,6 +5,7 @@ import { Container } from '../../../model/container';
 import { ComponentConfiguration } from '../../../registry/Component';
 import Trigger, { RollbackReport } from '../Trigger';
 import { maskProxy } from '../../../http/proxy';
+import { escapeTelegramHtml, formatTelegramHtmlBold } from './html';
 
 interface TelegramSendMessagePayload {
     chat_id: string;
@@ -245,7 +246,7 @@ class Telegram extends Trigger {
     private bold(text: string) {
         return this.isMarkdown()
             ? `*${this.escapeMarkdown(text)}*`
-            : `<b>${this.escapeHtml(text)}</b>`;
+            : formatTelegramHtmlBold(text);
     }
 
     private getParseMode() {
@@ -263,10 +264,7 @@ class Telegram extends Trigger {
     }
 
     private escapeHtml(text: string) {
-        return text
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
+        return escapeTelegramHtml(text);
     }
 }
 
