@@ -43,7 +43,12 @@ describe('ContainersView', () => {
       global: {
         stubs: {
           'container-filter': true,
-          'container-item': true
+          'container-item': true,
+          'v-data-table': {
+            name: 'VDataTable',
+            props: ['items'],
+            template: '<div><slot v-if="!items.length" name="no-data" /></div>',
+          }
         }
       }
     });
@@ -57,6 +62,39 @@ describe('ContainersView', () => {
   it('renders container filter and container items', () => {
     expect(wrapper.vm.containers).toHaveLength(2);
     expect(wrapper.vm.containersFiltered).toHaveLength(2);
+  });
+
+  it('keeps desktop columns and uses compact summary columns on phones', async () => {
+    expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
+      'watcher', 'registry', 'stack', 'displayName', 'currentVersion', 'update', 'actions',
+    ]);
+
+    const desktopWidth = window.innerWidth;
+    try {
+      window.innerWidth = 375;
+      window.dispatchEvent(new Event('resize'));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
+        'data-table-select', 'displayName', 'actions',
+      ]);
+
+      expect(wrapper.vm.headers.find(({ key }) => key === 'displayName').cellProps.class).toBe('compact-summary-cell');
+
+      await wrapper.setData({ groupByLabel: 'app', currentUser: { role: 'ro' } });
+      expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
+        'data-table-group', 'displayName', 'actions',
+      ]);
+    } finally {
+      window.innerWidth = desktopWidth;
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('shows status for compact rows without an available update', () => {
+    expect(wrapper.vm.getCompactStatus({ updateAvailable: true })).toBe('');
+    expect(wrapper.vm.getCompactStatus({})).toBe('Up to date');
+    expect(wrapper.vm.getCompactStatus({ isCoolingDown: true })).toBe('Cooling down');
+    expect(wrapper.vm.getCompactStatus({ snoozedVersion: '1.2.3' })).toBe('Snoozed (1.2.3)');
   });
 
   it('computes registries correctly', () => {
@@ -486,10 +524,15 @@ describe('ContainersView', () => {
   });
 
   it('shows no containers message when list is empty', async () => {
+    expect(wrapper.text()).not.toContain('No containers found');
+
     wrapper.vm.containers = [];
     await wrapper.vm.$nextTick();
 
     expect(wrapper.vm.containersFiltered).toHaveLength(0);
+    expect(wrapper.text()).toContain('mdi-docker');
+    expect(wrapper.text()).toContain('No containers found');
+    expect(wrapper.text()).toContain('Try adjusting your filters');
   });
 
   describe('slide-over container drawer', () => {
