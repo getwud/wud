@@ -66,6 +66,10 @@ Explore the **[Interactive Live Demo](/demo)** right in your browser with simula
 
 ### Containers Overview
 
+On phones, tap the **N updates** badge beside **Containers** to show only containers with an update available. Tap it again to turn off that filter without clearing your other filters. The badge shows the total number of containers with updates, even when other filters narrow the list.
+
+The Containers list shows installed and available versions side by side when they fit. Longer tags move onto separate lines as needed and wrap without being cut off.
+
 ![Containers Overview](assets/screenshots/containers-list.png)
 
 ### Home Dashboard
