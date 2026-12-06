@@ -1187,6 +1187,9 @@ components:
                             type: string
                             format: uri
                             description: Candidate-version changelog or release notes URL rendered from `wud.link.changelog` against `result.tag`.
+                        preloaded:
+                            type: boolean
+                            description: Whether the candidate update image has been preloaded by a trigger.
                 created:
                     type: string
                 architecture:
