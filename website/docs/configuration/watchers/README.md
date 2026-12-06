@@ -197,7 +197,7 @@ You can configure multiple watchers to monitor both local and remote Docker host
 - **Filtering & Precedence Rules**: To learn how `INCLUDE`, `EXCLUDE`, and labels interact, see [**Container Filtering & Precedence Rules**](#container-filtering--precedence-rules).
 - **Remote & Multi-Host**: For remote Docker connections, security proxies, SSH tunnels, mesh networks, and mutual TLS, see [**Remote Daemons & Multi-Host**](remote-tls.md).
 - **Rate Limits & Digests**: To learn how digest polling works and prevent Docker Hub quota exhaustion, see [**Digest & Rate Limits**](digest-rate-limits.md).
-- **Per-Container Rules**: To configure tag filtering and routing per container, see [**Container Labels**](labels.md).
+- **Per-Container Rules & Label Provenance**: To configure tag filtering, routing, and learn how WUD strips sensitive labels baked into Docker/Podman images (failing closed if image inspection fails), see [**Container Labels & Image Label Provenance**](labels.md#image-label-provenance-docker--podman).
 
 :::
 
