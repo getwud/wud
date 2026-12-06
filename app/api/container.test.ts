@@ -422,16 +422,22 @@ describe('API Container', () => {
         expect(res.body.message).toEqual('Container not found');
     });
 
-    test('should watch single container', async () => {
+    test('should watch the container with its refreshed tag filters', async () => {
         const mockWatchContainer = jest.fn().mockResolvedValue({
             container: { id: 'container1', result: true },
         });
+        const refreshedContainer = {
+            id: 'container1',
+            watcher: 'local',
+            includeTags: '^18$',
+        };
         const mockGetContainers = jest
             .fn()
-            .mockResolvedValue([{ id: 'container1' }]);
+            .mockResolvedValue([refreshedContainer]);
         (storeContainer.getContainer as jest.Mock).mockReturnValue({
             id: 'container1',
             watcher: 'local',
+            includeTags: '^19$',
         });
         (registry.getState as jest.Mock).mockReturnValue({
             watcher: {
@@ -445,10 +451,7 @@ describe('API Container', () => {
         const res = await request(app).post('/container1/watch');
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ id: 'container1', result: true });
-        expect(mockWatchContainer).toHaveBeenCalledWith({
-            id: 'container1',
-            watcher: 'local',
-        });
+        expect(mockWatchContainer).toHaveBeenCalledWith(refreshedContainer);
     });
 
     test('should return 404 if single container no longer in watcher containers', async () => {
