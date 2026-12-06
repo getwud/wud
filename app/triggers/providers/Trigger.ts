@@ -1,9 +1,12 @@
 import os from 'os';
 import Component, { ComponentConfiguration } from '../../registry/Component';
 import * as event from '../../event';
+import * as storeContainer from '../../store/container';
 import { getTriggerCounter } from '../../prometheus/trigger';
 import { fullName, Container } from '../../model/container';
 import { ObjectSchema } from 'joi';
+
+const inFlightContainerPreloads = new Map<string, Promise<void>>();
 
 export interface TriggerConfiguration extends ComponentConfiguration {
     auto?: boolean;
@@ -684,6 +687,23 @@ class Trigger extends Component {
     }
 
     /**
+     * Whether this trigger can preload images for the given container.
+     * Subclasses (e.g. Dockercompose) can override this to scope preloading
+     * to containers they manage.
+     */
+    async canPreload(_container: Container): Promise<boolean> {
+        return true;
+    }
+
+    /**
+     * Whether the target image for this container is already preloaded.
+     * Subclasses (e.g. Docker) can override this to verify local image cache state.
+     */
+    async isPreloaded(container: Container): Promise<boolean> {
+        return Boolean(container.result?.preloaded);
+    }
+
+    /**
      * Preload image for container. Must be overridden in trigger implementation class.
      */
     async preload(_container: Container): Promise<void> {
@@ -711,21 +731,75 @@ class Trigger extends Component {
             if (!this.isPreloadEnabled(container)) {
                 return;
             }
-            if (container.result && !container.result.preloaded) {
-                const logContainer =
-                    this.log.child({
-                        container: fullName(container),
-                    }) || this.log;
+            if (!container.result) {
+                return;
+            }
+            if (!(await this.canPreload(container))) {
+                return;
+            }
+            if (await this.isPreloaded(container)) {
+                return;
+            }
+
+            const containerKey =
+                container.id ||
+                `${container.watcher || 'default'}:${container.name || 'unknown'}`;
+            const targetKey =
+                container.result.digest || container.result.tag || '';
+            const preloadKey = `${containerKey}::${targetKey}`;
+
+            const existingPreload = inFlightContainerPreloads.get(preloadKey);
+            if (existingPreload) {
+                await existingPreload;
+                return;
+            }
+
+            const logContainer =
+                this.log.child({
+                    container: fullName(container),
+                }) || this.log;
+
+            const preloadPromise = (async () => {
+                if (await this.isPreloaded(container)) {
+                    return;
+                }
+                const wasMarkedPreloaded = Boolean(container.result?.preloaded);
                 try {
                     logContainer.debug('Preload image');
                     await this.preload(container);
-                    container.result.preloaded = true;
+                    if (container.result) {
+                        container.result.preloaded = true;
+                        storeContainer.markContainerPreloaded(
+                            container.id,
+                            {
+                                tag: container.result.tag,
+                                digest: container.result.digest,
+                            },
+                            true,
+                        );
+                    }
                 } catch (e: unknown) {
+                    if (wasMarkedPreloaded && container.result) {
+                        container.result.preloaded = false;
+                        storeContainer.markContainerPreloaded(
+                            container.id,
+                            {
+                                tag: container.result.tag,
+                                digest: container.result.digest,
+                            },
+                            false,
+                        );
+                    }
                     const message = e instanceof Error ? e.message : String(e);
                     logContainer.warn(`Preload error (${message})`);
                     logContainer.debug(e);
                 }
-            }
+            })().finally(() => {
+                inFlightContainerPreloads.delete(preloadKey);
+            });
+
+            inFlightContainerPreloads.set(preloadKey, preloadPromise);
+            await preloadPromise;
         } catch (e: unknown) {
             const message = e instanceof Error ? e.message : String(e);
             this.log.warn(`Preload error (${message})`);

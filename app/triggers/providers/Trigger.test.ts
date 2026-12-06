@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
 import * as event from '../../event';
+import * as storeContainer from '../../store/container';
 import log from '../../log';
 import Trigger from './Trigger';
 
@@ -1902,6 +1903,163 @@ describe('granular per-trigger labels (fixes #691)', () => {
                 preloadTrigger.handleContainerPreload({ container }),
             ).resolves.toBeUndefined();
             expect(container.result.preloaded).toBeUndefined();
+        });
+
+        test('handleContainerPreload should persist preloaded state via storeContainer.markContainerPreloaded', async () => {
+            const markSpy = jest
+                .spyOn(storeContainer, 'markContainerPreloaded')
+                .mockReturnValue(undefined);
+            const container = {
+                id: 'c-persist-1',
+                name: 'persist-preload',
+                watcher: 'local',
+                updateAvailable: true,
+                result: { tag: '2.0.0', digest: 'sha256:abc' },
+            };
+            await preloadTrigger.handleContainerPreload({ container });
+            expect(container.result.preloaded).toBe(true);
+            expect(markSpy).toHaveBeenCalledWith(
+                'c-persist-1',
+                { tag: '2.0.0', digest: 'sha256:abc' },
+                true,
+            );
+            markSpy.mockRestore();
+        });
+
+        test('handleContainerPreload should coalesce concurrent preloads across two triggers (Tier-1 single-flight)', async () => {
+            const trigger2 = new PreloadCapableTrigger();
+            trigger2.type = 'docker';
+            trigger2.name = 'second';
+            trigger2.log = log;
+            trigger2.configuration = { ...preloadTrigger.configuration };
+
+            let resolvePreload: () => void;
+            const gate = new Promise<void>((resolve) => {
+                resolvePreload = resolve;
+            });
+
+            const preloadSpy1 = jest
+                .spyOn(preloadTrigger, 'preload')
+                .mockImplementation(async () => {
+                    await gate;
+                });
+            const preloadSpy2 = jest
+                .spyOn(trigger2, 'preload')
+                .mockResolvedValue(undefined);
+
+            const container = {
+                id: 'c-concurrent-1',
+                name: 'shared-app',
+                watcher: 'local',
+                updateAvailable: true,
+                result: { tag: '3.0.0' },
+            };
+
+            const p1 = preloadTrigger.handleContainerPreload({ container });
+            const p2 = trigger2.handleContainerPreload({ container });
+
+            // Release the in-flight preload
+            resolvePreload!();
+            await Promise.all([p1, p2]);
+
+            expect(preloadSpy1).toHaveBeenCalledTimes(1);
+            expect(preloadSpy2).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBe(true);
+        });
+
+        test('handleContainerPreload should clean up single-flight entry on error and allow retry', async () => {
+            const preloadSpy = jest
+                .spyOn(preloadTrigger, 'preload')
+                .mockRejectedValueOnce(new Error('transient registry error'))
+                .mockResolvedValueOnce(undefined);
+
+            const container = {
+                id: 'c-retry-1',
+                name: 'retry-app',
+                watcher: 'local',
+                updateAvailable: true,
+                result: { tag: '2.1.0' },
+            };
+
+            await preloadTrigger.handleContainerPreload({ container });
+            expect(container.result.preloaded).toBeUndefined();
+
+            await preloadTrigger.handleContainerPreload({ container });
+            expect(preloadSpy).toHaveBeenCalledTimes(2);
+            expect(container.result.preloaded).toBe(true);
+        });
+
+        test('handleContainerPreload should skip when canPreload returns false without marking preloaded', async () => {
+            jest.spyOn(preloadTrigger, 'canPreload').mockResolvedValue(false);
+            const preloadSpy = jest.spyOn(preloadTrigger, 'preload');
+            const markSpy = jest
+                .spyOn(storeContainer, 'markContainerPreloaded')
+                .mockReturnValue(undefined);
+
+            const container = {
+                id: 'c-cant-preload',
+                name: 'unmanaged-app',
+                watcher: 'local',
+                updateAvailable: true,
+                result: { tag: '2.0.0' },
+            };
+
+            await preloadTrigger.handleContainerPreload({ container });
+            expect(preloadSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBeUndefined();
+            expect(markSpy).not.toHaveBeenCalled();
+            markSpy.mockRestore();
+        });
+
+        test('handleContainerPreload should re-preload when container.result.preloaded is stale (isPreloaded returns false) and clear DB flag on failure', async () => {
+            const markSpy = jest
+                .spyOn(storeContainer, 'markContainerPreloaded')
+                .mockReturnValue(undefined);
+            jest.spyOn(preloadTrigger, 'isPreloaded').mockResolvedValue(false);
+
+            // Case 1: re-preload fails -> clears stale preloaded flag in memory and DB
+            jest.spyOn(preloadTrigger, 'preload').mockRejectedValueOnce(
+                new Error('pull failed after prune'),
+            );
+            const staleFailContainer = {
+                id: 'c-stale-fail',
+                name: 'pruned-fail-app',
+                watcher: 'local',
+                updateAvailable: true,
+                result: { tag: '2.0.0', preloaded: true },
+            };
+            await preloadTrigger.handleContainerPreload({
+                container: staleFailContainer,
+            });
+            expect(staleFailContainer.result.preloaded).toBe(false);
+            expect(markSpy).toHaveBeenCalledWith(
+                'c-stale-fail',
+                { tag: '2.0.0', digest: undefined },
+                false,
+            );
+
+            // Case 2: re-preload succeeds -> keeps preloaded=true and marks in store
+            markSpy.mockClear();
+            jest.spyOn(preloadTrigger, 'preload').mockResolvedValueOnce(
+                undefined,
+            );
+            const staleOkContainer = {
+                id: 'c-stale-ok',
+                name: 'pruned-ok-app',
+                watcher: 'local',
+                updateAvailable: true,
+                result: { tag: '2.0.0', preloaded: true },
+            };
+            await preloadTrigger.handleContainerPreload({
+                container: staleOkContainer,
+            });
+            expect(staleOkContainer.result.preloaded).toBe(true);
+            expect(markSpy).toHaveBeenCalledWith(
+                'c-stale-ok',
+                { tag: '2.0.0', digest: undefined },
+                true,
+            );
+            markSpy.mockRestore();
         });
     });
 

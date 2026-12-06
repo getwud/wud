@@ -1,6 +1,6 @@
 import * as container from './container';
 import * as event from '../event';
-import { initDatabase, closeDatabase } from './db';
+import { initDatabase, closeDatabase, getSqlite } from './db';
 
 jest.mock('../event');
 
@@ -810,5 +810,282 @@ describe('Container Store (SQLite)', () => {
         expect(apiShaped.documentationUrl).toBe(
             'https://getwud.github.io/wud/',
         );
+    });
+
+    describe('result.preloaded persistence & markContainerPreloaded (#1617)', () => {
+        test('migration 0009_result_preloaded adds nullable preloaded column to container_results_history', () => {
+            const sqlite = getSqlite();
+            const applied = sqlite
+                .prepare('SELECT id, name FROM __wud_migrations WHERE id = 9')
+                .get() as { id: number; name: string } | undefined;
+            expect(applied).toEqual({ id: 9, name: '0009_result_preloaded' });
+
+            const columns = sqlite
+                .prepare('PRAGMA table_info(container_results_history)')
+                .all() as { name: string; type: string; notnull: number }[];
+            const preloadedCol = columns.find((c) => c.name === 'preloaded');
+            expect(preloadedCol).toBeDefined();
+            expect(preloadedCol?.notnull).toBe(0);
+        });
+
+        test('markContainerPreloaded persists preloaded state and emits update only on change', () => {
+            container.insertContainer(sampleContainer);
+            jest.clearAllMocks();
+            const spyEvent = jest.spyOn(event, 'emitContainerUpdated');
+
+            // Initial mark true -> persists and emits
+            const marked = container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                true,
+            );
+            expect(marked?.result?.preloaded).toBe(true);
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBe(true);
+            expect(spyEvent).toHaveBeenCalledTimes(1);
+            expect(spyEvent).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    result: expect.objectContaining({ preloaded: true }),
+                }),
+                expect.objectContaining({
+                    result: expect.objectContaining({ preloaded: undefined }),
+                }),
+            );
+
+            // Idempotent mark true -> no duplicate event
+            spyEvent.mockClear();
+            const markedAgain = container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                true,
+            );
+            expect(markedAgain?.result?.preloaded).toBe(true);
+            expect(spyEvent).not.toHaveBeenCalled();
+
+            // Clear to false -> persists and emits
+            const cleared = container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                false,
+            );
+            expect(cleared?.result?.preloaded).toBe(false);
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBe(false);
+            expect(spyEvent).toHaveBeenCalledTimes(1);
+
+            // Idempotent clear to false -> no duplicate event
+            spyEvent.mockClear();
+            container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                false,
+            );
+            expect(spyEvent).not.toHaveBeenCalled();
+        });
+
+        test('markContainerPreloaded refuses stale target, error row, missing id, or uninitialized DB', () => {
+            container.insertContainer(sampleContainer);
+            jest.clearAllMocks();
+            const spyEvent = jest.spyOn(event, 'emitContainerUpdated');
+
+            // Missing containerId
+            expect(
+                container.markContainerPreloaded(undefined, { tag: '1.1.0' }),
+            ).toBeUndefined();
+
+            // Unknown container
+            expect(
+                container.markContainerPreloaded('unknown-id', {
+                    tag: '1.1.0',
+                }),
+            ).toBeUndefined();
+
+            // Stale tag
+            expect(
+                container.markContainerPreloaded(sampleContainer.id, {
+                    tag: '1.2.0',
+                }),
+            ).toBeUndefined();
+
+            // Stale digest
+            expect(
+                container.markContainerPreloaded(sampleContainer.id, {
+                    tag: '1.1.0',
+                    digest: 'sha256:different',
+                }),
+            ).toBeUndefined();
+
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBeUndefined();
+            expect(spyEvent).not.toHaveBeenCalled();
+
+            // Latest history row has error
+            container.updateContainer({
+                ...sampleContainer,
+                result: undefined,
+                error: { message: 'registry unreachable' },
+            });
+            spyEvent.mockClear();
+            expect(
+                container.markContainerPreloaded(sampleContainer.id, {}),
+            ).toBeUndefined();
+            expect(spyEvent).not.toHaveBeenCalled();
+
+            // Uninitialized DB (one-shot / unit tests)
+            closeDatabase();
+            expect(
+                container.markContainerPreloaded(sampleContainer.id, {
+                    tag: '1.1.0',
+                }),
+            ).toBeUndefined();
+        });
+
+        test('updateContainer preserves preloaded across unchanged watch cycles and clears on changes', () => {
+            const created = '2026-01-01T00:00:00.000Z';
+            const withCreated = {
+                ...sampleContainer,
+                result: {
+                    tag: '1.1.0',
+                    created,
+                },
+            };
+            container.insertContainer(withCreated);
+            container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                true,
+            );
+
+            // Next watch cycle reports same candidate without preloaded field -> preserved
+            const nextCycle = container.updateContainer({
+                ...withCreated,
+                result: { tag: '1.1.0', created },
+            });
+            expect(nextCycle.result?.preloaded).toBe(true);
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBe(true);
+
+            // Result created timestamp changes (e.g. rebuild) -> cleared
+            const rebuilt = container.updateContainer({
+                ...withCreated,
+                result: {
+                    tag: '1.1.0',
+                    created: '2026-01-02T00:00:00.000Z',
+                },
+            });
+            expect(rebuilt.result?.preloaded).toBeUndefined();
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBeUndefined();
+
+            // Mark preloaded again, then update image name -> cleared
+            container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                true,
+            );
+            const renamedImage = container.updateContainer({
+                ...withCreated,
+                image: {
+                    ...withCreated.image,
+                    name: 'organization/other-image',
+                },
+                result: {
+                    tag: '1.1.0',
+                    created: '2026-01-02T00:00:00.000Z',
+                },
+            });
+            expect(renamedImage.result?.preloaded).toBeUndefined();
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBeUndefined();
+
+            // Mark preloaded again, then container upgrades so updateAvailable becomes false -> cleared
+            container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                true,
+            );
+            const upgraded = container.updateContainer({
+                ...withCreated,
+                image: {
+                    ...withCreated.image,
+                    name: 'organization/other-image',
+                    tag: { value: '1.1.0', semver: true },
+                    created: '2026-01-02T00:00:00.000Z',
+                },
+                result: {
+                    tag: '1.1.0',
+                    created: '2026-01-02T00:00:00.000Z',
+                },
+            });
+            expect(upgraded.updateAvailable).toBe(false);
+            expect(upgraded.result?.preloaded).toBeUndefined();
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBeUndefined();
+
+            // New candidate tag appends history without stale preloaded flag
+            container.updateContainer({
+                ...withCreated,
+                image: {
+                    ...withCreated.image,
+                    name: 'organization/other-image',
+                    tag: { value: '1.1.0', semver: true },
+                    created: '2026-01-02T00:00:00.000Z',
+                },
+                result: {
+                    tag: '1.2.0',
+                },
+            });
+            expect(
+                container.getContainer(sampleContainer.id)?.result?.preloaded,
+            ).toBeUndefined();
+
+            // Changing registry name or upstream ref clears preloaded
+            container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.2.0' },
+                true,
+            );
+            const changedRegistry = container.updateContainer({
+                ...withCreated,
+                image: {
+                    ...withCreated.image,
+                    name: 'organization/other-image',
+                    registry: { name: 'ghcr', url: 'https://ghcr.io' },
+                    tag: { value: '1.1.0', semver: true },
+                    created: '2026-01-02T00:00:00.000Z',
+                },
+                result: {
+                    tag: '1.2.0',
+                },
+            });
+            expect(changedRegistry.result?.preloaded).toBeUndefined();
+        });
+
+        test('completeContainerShapeForApi preserves preloaded parity with store read-back', () => {
+            const inserted = container.insertContainer(sampleContainer);
+            const storedNonPreloaded = container.getContainer(
+                sampleContainer.id,
+            )!;
+            const shapedNonPreloaded =
+                container.completeContainerShapeForApi(inserted);
+            expect(shapedNonPreloaded.result?.preloaded).toBeUndefined();
+            expect(storedNonPreloaded.result?.preloaded).toBeUndefined();
+
+            const preloaded = container.markContainerPreloaded(
+                sampleContainer.id,
+                { tag: '1.1.0' },
+                true,
+            )!;
+            const shapedPreloaded =
+                container.completeContainerShapeForApi(preloaded);
+            expect(shapedPreloaded.result?.preloaded).toBe(true);
+        });
     });
 });

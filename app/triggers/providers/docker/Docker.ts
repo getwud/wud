@@ -30,6 +30,14 @@ const MAX_PULL_RETRY_AFTER_MS = 60000;
 const RATE_LIMIT_MESSAGE = /toomanyrequests|too many requests|HTTP code 429/i;
 const RETRY_AFTER_MESSAGE = /retry-after:\s*([\d.]+)\s*(µs|us|ms|s)?/i;
 
+const inFlightImagePreloads = new Map<string, Promise<void>>();
+
+export interface PreloadTarget {
+    imageFullName: string;
+    fallbackIndexImageFullName?: string;
+    canInspectLocally: boolean;
+}
+
 /**
  * Whether a pull failed because the registry rate limited it. The daemon reports this
  * either as the HTTP status of /images/create or as a message in the progress stream
@@ -2087,6 +2095,168 @@ class Docker extends Trigger {
     }
 
     /**
+     * Resolve the target image reference and whether it can be verified locally
+     * without ambiguity (e.g. pinned by digest or a distinct tag vs. mutable `:latest`).
+     */
+    resolvePreloadTarget(
+        container: Container,
+        registry: Registry | undefined = getState().registry[
+            container.image?.registry?.name
+        ],
+    ): PreloadTarget {
+        const isSemver =
+            container.image.tag?.semver && !container.image.digest?.watch;
+        let targetTagOrDigest: string;
+        let canInspectLocally: boolean;
+        let fallbackIndexImageFullName: string | undefined;
+
+        if (isSemver) {
+            targetTagOrDigest =
+                container.updateKind?.remoteValue ??
+                container.result?.tag ??
+                container.image.tag.value;
+            canInspectLocally =
+                Boolean(targetTagOrDigest) &&
+                targetTagOrDigest !== container.image.tag?.value;
+        } else {
+            const digest =
+                container.result?.digest ??
+                (container.updateKind?.kind === 'digest'
+                    ? container.updateKind.remoteValue
+                    : undefined);
+            if (digest) {
+                targetTagOrDigest = digest.includes(':')
+                    ? digest
+                    : `sha256:${digest}`;
+                canInspectLocally = true;
+                if (
+                    container.result?.indexDigest &&
+                    container.result.indexDigest !== digest
+                ) {
+                    const normalizedIndexDigest =
+                        container.result.indexDigest.includes(':')
+                            ? container.result.indexDigest
+                            : `sha256:${container.result.indexDigest}`;
+                    fallbackIndexImageFullName = registry
+                        ? registry.getImageFullName(
+                              container.image,
+                              normalizedIndexDigest,
+                          )
+                        : normalizedIndexDigest;
+                }
+            } else {
+                targetTagOrDigest =
+                    container.updateKind?.remoteValue ??
+                    container.result?.tag ??
+                    container.image.tag?.value ??
+                    'latest';
+                canInspectLocally =
+                    Boolean(targetTagOrDigest) &&
+                    targetTagOrDigest !== container.image.tag?.value;
+            }
+        }
+
+        const imageFullName = registry
+            ? registry.getImageFullName(container.image, targetTagOrDigest)
+            : targetTagOrDigest;
+
+        return {
+            imageFullName,
+            fallbackIndexImageFullName,
+            canInspectLocally,
+        };
+    }
+
+    private isImageNotFoundError(error: unknown): boolean {
+        if (!error || typeof error !== 'object') {
+            return false;
+        }
+        const err = error as { statusCode?: number; message?: string };
+        if (err.statusCode === 404) {
+            return true;
+        }
+        return /no such image/i.test(err.message ?? '');
+    }
+
+    /**
+     * Silently check whether an image reference exists in the local Docker daemon.
+     * Returns:
+     * - 'present' when inspect succeeds
+     * - 'missing' strictly on HTTP 404 / "no such image"
+     * - 'unknown' when the Docker client lacks inspect or on transient non-404 errors
+     */
+    async checkLocalImage(
+        dockerApi: Dockerode | undefined,
+        imageRef: string | undefined,
+        fallbackImageRef?: string,
+    ): Promise<'present' | 'missing' | 'unknown'> {
+        if (
+            !imageRef ||
+            !dockerApi ||
+            typeof dockerApi.getImage !== 'function'
+        ) {
+            return 'unknown';
+        }
+
+        const refsToCheck: string[] = [imageRef];
+        const fqRef = this.getFullyQualifiedImage(imageRef);
+        if (fqRef && !refsToCheck.includes(fqRef)) {
+            refsToCheck.push(fqRef);
+        }
+        if (fallbackImageRef && !refsToCheck.includes(fallbackImageRef)) {
+            refsToCheck.push(fallbackImageRef);
+            const fqFallback = this.getFullyQualifiedImage(fallbackImageRef);
+            if (fqFallback && !refsToCheck.includes(fqFallback)) {
+                refsToCheck.push(fqFallback);
+            }
+        }
+
+        let sawNotFound = false;
+        for (const ref of refsToCheck) {
+            try {
+                const image = await dockerApi.getImage(ref);
+                if (!image || typeof image.inspect !== 'function') {
+                    return 'unknown';
+                }
+                await image.inspect();
+                return 'present';
+            } catch (e: unknown) {
+                if (this.isImageNotFoundError(e)) {
+                    sawNotFound = true;
+                    continue;
+                }
+                return 'unknown';
+            }
+        }
+
+        return sawNotFound ? 'missing' : 'unknown';
+    }
+
+    /**
+     * Check whether the target image is already preloaded on the container's daemon.
+     * Re-pulls only if the persisted flag is unset or local inspection confirms 404 (pruned).
+     */
+    async isPreloaded(container: Container): Promise<boolean> {
+        if (!container.result?.preloaded) {
+            return false;
+        }
+        const target = this.resolvePreloadTarget(container);
+        if (!target.canInspectLocally) {
+            return true;
+        }
+        const watcher = this.getWatcher(container);
+        if (!watcher?.dockerApi) {
+            return true;
+        }
+        const status = await this.checkLocalImage(
+            watcher.dockerApi,
+            target.imageFullName,
+            target.fallbackIndexImageFullName,
+        );
+        return status !== 'missing';
+    }
+
+    /**
      * Preload image for container without touching running instances.
      */
     async preload(container: Container): Promise<void> {
@@ -2128,55 +2298,52 @@ class Docker extends Trigger {
 
         const { dockerApi } = watcher;
         const registry = getState().registry[container.image.registry.name];
-        const auth = registry ? await registry.getAuthPull() : undefined;
+        const target = this.resolvePreloadTarget(container, registry);
+        const { imageFullName, fallbackIndexImageFullName, canInspectLocally } =
+            target;
 
-        // Determine image pull target:
-        // - If SemVer tag (container.image.tag.semver): pull candidate tag (repo:${container.result.tag})
-        // - If floating tag or digest watch (!container.image.tag.semver or container.image.digest.watch):
-        //   pull strictly by manifest digest (repo@sha256:${container.result.digest}) to keep daemon RepoTags intact
-        const isSemver =
-            container.image.tag?.semver && !container.image.digest?.watch;
-        let targetTagOrDigest: string;
+        const imagePreloadKey = `${container.watcher}::${imageFullName}`;
+        let pullPromise = inFlightImagePreloads.get(imagePreloadKey);
 
-        if (isSemver) {
-            targetTagOrDigest =
-                container.updateKind?.remoteValue ??
-                container.result?.tag ??
-                container.image.tag.value;
-        } else {
-            const digest =
-                container.result?.digest ??
-                (container.updateKind?.kind === 'digest'
-                    ? container.updateKind.remoteValue
-                    : undefined);
-            if (digest) {
-                targetTagOrDigest = digest.includes(':')
-                    ? digest
-                    : `sha256:${digest}`;
-            } else {
-                targetTagOrDigest =
-                    container.updateKind?.remoteValue ??
-                    container.result?.tag ??
-                    container.image.tag?.value ??
-                    'latest';
-            }
+        if (!pullPromise) {
+            pullPromise = (async () => {
+                if (canInspectLocally) {
+                    const localStatus = await this.checkLocalImage(
+                        dockerApi,
+                        imageFullName,
+                        fallbackIndexImageFullName,
+                    );
+                    if (localStatus === 'present') {
+                        logContainer.debug(
+                            `Image ${imageFullName} is already present locally => skip preload pull`,
+                        );
+                        return;
+                    }
+                }
+
+                const auth = registry
+                    ? await registry.getAuthPull()
+                    : undefined;
+                await this.pullImage(
+                    dockerApi,
+                    auth,
+                    imageFullName,
+                    logContainer,
+                    registry,
+                );
+
+                logContainer.info(
+                    `Preloaded image ${imageFullName} for container ${container.name}`,
+                );
+            })().finally(() => {
+                inFlightImagePreloads.delete(imagePreloadKey);
+            });
+
+            inFlightImagePreloads.set(imagePreloadKey, pullPromise);
         }
 
-        const imageFullName = registry
-            ? registry.getImageFullName(container.image, targetTagOrDigest)
-            : targetTagOrDigest;
+        await pullPromise;
 
-        await this.pullImage(
-            dockerApi,
-            auth,
-            imageFullName,
-            logContainer,
-            registry,
-        );
-
-        logContainer.info(
-            `Preloaded image ${imageFullName} for container ${container.name}`,
-        );
         if (container.result) {
             container.result.preloaded = true;
         }

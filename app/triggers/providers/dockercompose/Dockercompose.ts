@@ -1955,9 +1955,67 @@ class Dockercompose extends Docker {
     }
 
     /**
-     * Preload image for container: delegate to Docker trigger.
+     * Whether this docker-compose trigger can preload the image for the given container.
+     * Matches triggerBatch scoping: local watcher only, accessible compose file, and
+     * container service defined in the compose file (or one of its includes).
+     */
+    async canPreload(container: Container): Promise<boolean> {
+        const watcher = this.getWatcher(container);
+        if (!watcher?.dockerApi) {
+            this.log.debug(
+                `Skip preload for container ${container.name}: watcher ${container.watcher} not found`,
+            );
+            return false;
+        }
+
+        const modem = watcher.dockerApi.modem as
+            { socketPath?: string } | undefined;
+        if (modem?.socketPath === '') {
+            this.log.debug(
+                `Skip preload for container ${container.name}: not running on local host`,
+            );
+            return false;
+        }
+
+        const composeFile = this.getComposeFileForContainer(container);
+        if (!composeFile) {
+            this.log.debug(
+                `Skip preload for container ${container.name}: no compose file found`,
+            );
+            return false;
+        }
+
+        try {
+            await fs.access(composeFile);
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.debug(
+                `Skip preload for container ${container.name}: compose file ${composeFile} not accessible (${message})`,
+            );
+            return false;
+        }
+
+        const resolvedFile = await this.resolveComposeFileWithIncludes(
+            composeFile,
+            container,
+        );
+        if (!resolvedFile) {
+            this.log.debug(
+                `Skip preload for container ${container.name}: container not defined in compose file ${composeFile}`,
+            );
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Preload image for container: delegate to Docker trigger only when scoped to this compose trigger.
      */
     async preload(container: Container): Promise<void> {
+        if (!(await this.canPreload(container))) {
+            return;
+        }
         return super.preload(container);
     }
 
