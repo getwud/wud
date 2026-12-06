@@ -79,6 +79,13 @@ describe('ContainerDetail', () => {
     expect(wrapper.text()).toContain('https://github.com/example/app/releases');
     expect(wrapper.text()).toContain('Source Code');
     expect(wrapper.text()).toContain('https://github.com/example/app');
+
+    const externalLinks = wrapper.findAll('a[target="_blank"]');
+    expect(externalLinks).toHaveLength(3);
+    externalLinks.forEach((link: any) => {
+      expect(link.attributes('rel')).toBe('noopener noreferrer');
+      expect(link.classes()).toContain('text-break');
+    });
   });
 
   it('renders Release notes with candidate changelogUrl when updateAvailable is true', () => {

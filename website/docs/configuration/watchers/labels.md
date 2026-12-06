@@ -679,11 +679,36 @@ Link templates also support secure, bounded `.padStart(len[, 'fill'])` and `.pad
 - `${minor.padStart(2, '0')}`: Pads the minor version with leading zeros to ensure a minimum length of 2 (e.g. `4` becomes `04`).
 - `${minor.padEnd(2, '0')}`: Pads with trailing zeros (e.g. `4` becomes `40`).
 
+#### Automatic OCI & Legacy Image Label Discovery
+
+Even without adding any `wud.link.*` labels, WUD automatically discovers upstream repository and documentation links from standard OCI and legacy Label Schema annotations embedded in your container images:
+
+- **Upstream Source (`upstreamUrl`)** precedence:
+  1. Explicit WUD label (`wud.link.upstream`, `getwud.app/link.upstream`, `wud/link.upstream`, or `wud.getwud.io/link.upstream`).
+  2. `org.opencontainers.image.source` (trailing `.git` suffix automatically stripped).
+  3. `org.label-schema.vcs-url` (trailing `.git` suffix automatically stripped).
+- **Documentation (`documentationUrl`)** precedence:
+  1. Explicit WUD label (`wud.link.doc` or legacy `wud.link.template`, including orchestrator aliases).
+  2. `org.opencontainers.image.documentation`.
+  3. `org.opencontainers.image.url`, only when it points to a different URL than the resolved `upstreamUrl` (trailing slashes are normalized during deduplication).
+  4. Official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`) for official library images.
+
+:::info[URL Sanitization & Security]
+
+All links auto-discovered from OCI or legacy image labels are strictly validated:
+
+- Only `http://` and `https://` URLs with a valid hostname are accepted.
+- Non-HTTP(S) schemes (such as `ssh://`, `git://`, `javascript:`, or `data:`), embedded credentials (`user:pass@host`), and control characters are ignored.
+- OCI and legacy image label values are never evaluated as link templates (`${...}` expressions are not interpolated).
+- If an explicit `wud.link.*` label is configured with an invalid URL, WUD logs a warning and leaves that field unset instead of silently falling back to an OCI label.
+
+:::
+
 #### Automatic Official Docker Hub Detection
 
 For official Docker Hub images (e.g. `postgres`, `redis`, `nginx`, `alpine` or `library/postgres`), WUD automatically detects their official status (`isOfficial = true`).
 
-When no custom documentation link is specified, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
+When no custom documentation label or distinct OCI documentation/project URL is present, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
 
 :::warning[Deprecation Notice: wud.link.template]
 The label `wud.link.template` (and its orchestrator aliases `getwud.app/link.template`) is **deprecated** in favor of `wud.link.doc` (for documentation) and `wud.link.changelog` (for version-specific release notes).

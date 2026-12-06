@@ -69,6 +69,7 @@
               v-bind="props"
               href="https://regex101.com"
               target="_blank"
+              rel="noopener noreferrer"
             >
               <v-icon>mdi-regex</v-icon>
             </v-btn>
@@ -92,6 +93,7 @@
               v-bind="props"
               href="https://regex101.com"
               target="_blank"
+              rel="noopener noreferrer"
             >
               <v-icon>mdi-regex</v-icon>
             </v-btn>
@@ -123,9 +125,14 @@
       </template>
       <v-list-item-title>Documentation</v-list-item-title>
       <v-list-item-subtitle>
-        <a :href="container.documentationUrl" target="_blank">{{
-          container.documentationUrl
-        }}</a>
+        <a
+          :href="container.documentationUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-break"
+          >{{ container.documentationUrl
+          }}<v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon></a
+        >
       </v-list-item-subtitle>
     </v-list-item>
     <v-list-item v-if="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl">
@@ -134,9 +141,14 @@
       </template>
       <v-list-item-title>{{ container.updateAvailable ? 'Release notes' : 'Changelog' }}</v-list-item-title>
       <v-list-item-subtitle>
-        <a :href="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl" target="_blank">{{
-          container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl
-        }}</a>
+        <a
+          :href="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-break"
+          >{{ container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl
+          }}<v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon></a
+        >
       </v-list-item-subtitle>
     </v-list-item>
     <v-list-item v-if="container.upstreamUrl">
@@ -145,9 +157,14 @@
       </template>
       <v-list-item-title>Source Code</v-list-item-title>
       <v-list-item-subtitle>
-        <a :href="container.upstreamUrl" target="_blank">{{
-          container.upstreamUrl
-        }}</a>
+        <a
+          :href="container.upstreamUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-break"
+          >{{ container.upstreamUrl
+          }}<v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon></a
+        >
       </v-list-item-subtitle>
     </v-list-item>
   </v-list>

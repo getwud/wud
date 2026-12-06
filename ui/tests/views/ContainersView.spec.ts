@@ -1478,4 +1478,207 @@ describe('ContainersView', () => {
       expect(openSpy).toHaveBeenCalledWith(stackContainers[0]);
     });
   });
+
+  describe('one-click upstream source link & drawer quick-links (#1620)', () => {
+    function mountWithActionSlots() {
+      return mount(ContainersView, {
+        global: {
+          stubs: {
+            'container-filter': true,
+            'container-item': true,
+            'v-data-table': {
+              template: `
+                <div class="v-data-table">
+                  <div v-for="item in items" :key="item.id" class="table-row">
+                    <slot name="item.actions" :item="item" />
+                  </div>
+                </div>
+              `,
+              props: ['items'],
+            },
+            'v-list-item': {
+              template: '<div class="v-list-item" :data-title="title" :data-href="href" :data-rel="rel">{{ title }}<slot /></div>',
+              props: ['title', 'href', 'rel'],
+            },
+            'v-tooltip': {
+              template: '<div class="v-tooltip"><slot name="activator" :props="{}" /><slot /></div>',
+            },
+            'v-btn': {
+              template: '<a class="v-btn" :href="href"><slot /></a>',
+              props: ['href'],
+            },
+          },
+        },
+      });
+    }
+
+    it('getSafeExternalUrl allows http/https URLs and rejects unsafe or invalid values', () => {
+      expect(wrapper.vm.getSafeExternalUrl('https://github.com/getwud/wud')).toBe(
+        'https://github.com/getwud/wud',
+      );
+      expect(wrapper.vm.getSafeExternalUrl('  http://gitea.local:3000/org/repo  ')).toBe(
+        'http://gitea.local:3000/org/repo',
+      );
+      expect(wrapper.vm.getSafeExternalUrl('javascript:alert(1)')).toBeUndefined();
+      expect(wrapper.vm.getSafeExternalUrl('data:text/html,<h1>x</h1>')).toBeUndefined();
+      expect(wrapper.vm.getSafeExternalUrl('ssh://git@github.com/org/repo.git')).toBeUndefined();
+      expect(wrapper.vm.getSafeExternalUrl('not-a-url')).toBeUndefined();
+      expect(wrapper.vm.getSafeExternalUrl('   ')).toBeUndefined();
+      expect(wrapper.vm.getSafeExternalUrl(undefined)).toBeUndefined();
+    });
+
+    it('getUpstreamTooltip formats host/path, strips trailing slash, truncates long paths, and falls back safely', () => {
+      expect(wrapper.vm.getUpstreamTooltip('https://github.com/getwud/wud/')).toBe(
+        'Source code · github.com/getwud/wud',
+      );
+      expect(wrapper.vm.getUpstreamTooltip('https://example.com/')).toBe(
+        'Source code · example.com',
+      );
+      const longPathUrl =
+        'https://gitlab.com/very-long-organization/group/subgroup/deeply-nested-repository-name';
+      const tooltip = wrapper.vm.getUpstreamTooltip(longPathUrl);
+      expect(tooltip.startsWith('Source code · gitlab.com/')).toBe(true);
+      expect(tooltip.endsWith('…')).toBe(true);
+      expect(tooltip.replace('Source code · gitlab.com', '').length).toBeLessThanOrEqual(48);
+      expect(wrapper.vm.getUpstreamTooltip('javascript:alert(1)')).toBe('Source code');
+      expect(wrapper.vm.getUpstreamTooltip(undefined)).toBe('Source code');
+    });
+
+    it('renders 1-click source-link-btn in actions slot even when updateAvailable is false, keeps Source code in 3-dot menu, and omits when absent or unsafe', async () => {
+      const slotWrapper = mountWithActionSlots();
+      slotWrapper.vm.containers = [
+        {
+          id: 'c-with-source',
+          name: 'wud',
+          displayName: 'WUD',
+          watcher: 'local',
+          updateAvailable: false,
+          upstreamUrl: 'https://github.com/getwud/wud',
+          image: { registry: { name: 'ghcr' }, tag: { value: '9.10.0' } },
+        },
+        {
+          id: 'c-no-source',
+          name: 'redis',
+          displayName: 'Redis',
+          watcher: 'local',
+          updateAvailable: false,
+          image: { registry: { name: 'hub' }, tag: { value: '7.0' } },
+        },
+        {
+          id: 'c-unsafe-source',
+          name: 'bad',
+          displayName: 'Bad',
+          watcher: 'local',
+          updateAvailable: false,
+          upstreamUrl: 'javascript:alert(1)',
+          image: { registry: { name: 'hub' }, tag: { value: '1.0' } },
+        },
+      ];
+      await slotWrapper.vm.$nextTick();
+
+      const sourceBtns = slotWrapper.findAll('[data-testid="source-link-btn"]');
+      expect(sourceBtns).toHaveLength(1);
+      expect(sourceBtns[0].attributes('href')).toBe('https://github.com/getwud/wud');
+      expect(sourceBtns[0].attributes('target')).toBe('_blank');
+      expect(sourceBtns[0].attributes('rel')).toBe('noopener noreferrer');
+      expect(sourceBtns[0].attributes('aria-label')).toBe('View source code for WUD');
+
+      const menuSourceItems = slotWrapper.findAll('[data-title="Source code"]');
+      expect(menuSourceItems).toHaveLength(1);
+      expect(menuSourceItems[0].attributes('data-href')).toBe('https://github.com/getwud/wud');
+      expect(menuSourceItems[0].attributes('data-rel')).toBe('noopener noreferrer');
+      slotWrapper.unmount();
+    });
+
+    it('computes and renders drawer quick-links strip for Source, Release notes/Changelog, and Docs', async () => {
+      const slotWrapper = mountWithActionSlots();
+      slotWrapper.vm.openContainerDrawer({
+        id: 'c-links',
+        name: 'wud',
+        displayName: 'WUD',
+        watcher: 'local',
+        updateAvailable: true,
+        upstreamUrl: 'https://github.com/getwud/wud',
+        changelogUrl: 'https://github.com/getwud/wud/releases',
+        documentationUrl: 'https://getwud.github.io/wud/',
+        image: { registry: { name: 'ghcr' }, tag: { value: '9.10.0' } },
+        result: {
+          tag: '9.11.0',
+          changelogUrl: 'https://github.com/getwud/wud/releases/tag/9.11.0',
+        },
+      });
+      await slotWrapper.vm.$nextTick();
+
+      expect(slotWrapper.vm.hasSelectedContainerLinks).toBe(true);
+      expect(slotWrapper.vm.selectedContainerUpstreamUrl).toBe('https://github.com/getwud/wud');
+      expect(slotWrapper.vm.selectedContainerChangelogUrl).toBe(
+        'https://github.com/getwud/wud/releases/tag/9.11.0',
+      );
+      expect(slotWrapper.vm.selectedContainerDocUrl).toBe('https://getwud.github.io/wud/');
+
+      const strip = slotWrapper.find('[data-testid="drawer-quick-links"]');
+      expect(strip.exists()).toBe(true);
+
+      const sourceLink = strip.find('[data-testid="drawer-source-link"]');
+      expect(sourceLink.exists()).toBe(true);
+      expect(sourceLink.attributes('href')).toBe('https://github.com/getwud/wud');
+      expect(sourceLink.attributes('target')).toBe('_blank');
+      expect(sourceLink.attributes('rel')).toBe('noopener noreferrer');
+
+      const changelogLink = strip.find('[data-testid="drawer-changelog-link"]');
+      expect(changelogLink.exists()).toBe(true);
+      expect(changelogLink.text()).toContain('Release notes');
+      expect(changelogLink.attributes('href')).toBe(
+        'https://github.com/getwud/wud/releases/tag/9.11.0',
+      );
+      expect(changelogLink.attributes('rel')).toBe('noopener noreferrer');
+
+      const docsLink = strip.find('[data-testid="drawer-docs-link"]');
+      expect(docsLink.exists()).toBe(true);
+      expect(docsLink.text()).toContain('Docs');
+      expect(docsLink.attributes('href')).toBe('https://getwud.github.io/wud/');
+      expect(docsLink.attributes('rel')).toBe('noopener noreferrer');
+      slotWrapper.unmount();
+    });
+
+    it('renders Changelog label in drawer quick-links when updateAvailable is false', async () => {
+      const slotWrapper = mountWithActionSlots();
+      slotWrapper.vm.openContainerDrawer({
+        id: 'c-changelog',
+        name: 'app',
+        displayName: 'App',
+        watcher: 'local',
+        updateAvailable: false,
+        changelogUrl: 'https://github.com/org/app/releases',
+        image: { registry: { name: 'ghcr' }, tag: { value: '1.0.0' } },
+      });
+      await slotWrapper.vm.$nextTick();
+
+      const changelogLink = slotWrapper.find('[data-testid="drawer-changelog-link"]');
+      expect(changelogLink.exists()).toBe(true);
+      expect(changelogLink.text()).toContain('Changelog');
+      expect(changelogLink.attributes('href')).toBe('https://github.com/org/app/releases');
+      expect(slotWrapper.find('[data-testid="drawer-source-link"]').exists()).toBe(false);
+      expect(slotWrapper.find('[data-testid="drawer-docs-link"]').exists()).toBe(false);
+      slotWrapper.unmount();
+    });
+
+    it('omits drawer quick-links strip when selected container has no safe external links', async () => {
+      const slotWrapper = mountWithActionSlots();
+      slotWrapper.vm.openContainerDrawer({
+        id: 'c-no-links',
+        name: 'bare',
+        displayName: 'Bare',
+        watcher: 'local',
+        updateAvailable: false,
+        upstreamUrl: 'javascript:alert(1)',
+        image: { registry: { name: 'hub' }, tag: { value: '1.0.0' } },
+      });
+      await slotWrapper.vm.$nextTick();
+
+      expect(slotWrapper.vm.hasSelectedContainerLinks).toBe(false);
+      expect(slotWrapper.find('[data-testid="drawer-quick-links"]').exists()).toBe(false);
+      slotWrapper.unmount();
+    });
+  });
 });

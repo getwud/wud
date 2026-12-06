@@ -7794,6 +7794,151 @@ describe('Docker Watcher', () => {
                 expect(updated.triggerInclude).toBe('dockercompose');
             });
 
+            test('addImageDetailsToContainer should discover OCI upstream and documentation URLs with zero extra image inspect calls when cached or normal inspect on first discovery', async () => {
+                storeContainer.getContainer.mockReturnValue(undefined);
+                mockImage.inspect.mockResolvedValue({
+                    Id: 'sha256:img-oci',
+                    Architecture: 'amd64',
+                    Os: 'linux',
+                    Config: { Labels: {} },
+                });
+                mockParse.mockReturnValueOnce({
+                    domain: 'ghcr.io',
+                    path: 'getwud/wud',
+                    tag: '9.10.0',
+                });
+
+                const discovered = await docker.addImageDetailsToContainer({
+                    Id: 'c-oci-1',
+                    Image: 'ghcr.io/getwud/wud:9.10.0',
+                    Names: ['/wud'],
+                    State: 'running',
+                    Labels: {
+                        'org.opencontainers.image.source':
+                            'https://github.com/getwud/wud.git',
+                        'org.opencontainers.image.documentation':
+                            'https://getwud.github.io/wud/',
+                    },
+                });
+
+                expect(mockImage.inspect).toHaveBeenCalledTimes(1);
+                expect(mockContainer.inspect).not.toHaveBeenCalled();
+                expect(discovered.upstreamUrl).toBe(
+                    'https://github.com/getwud/wud',
+                );
+                expect(discovered.documentationUrl).toBe(
+                    'https://getwud.github.io/wud/',
+                );
+            });
+
+            test('onDockerEvent should fall back to OCI labels when explicit wud.link.* labels are removed', async () => {
+                const existing = {
+                    id: 'c-oci-event',
+                    name: 'app',
+                    displayName: 'app',
+                    status: 'running',
+                    upstreamUrl: 'https://custom.example.com/repo',
+                    documentationUrl: 'https://custom.example.com/docs',
+                    changelogUrl: 'https://custom.example.com/changelog',
+                    link: 'https://custom.example.com/docs',
+                    labels: {
+                        'wud.link.upstream': 'https://custom.example.com/repo',
+                        'wud.link.doc': 'https://custom.example.com/docs',
+                        'wud.link.changelog':
+                            'https://custom.example.com/changelog',
+                        'org.opencontainers.image.source':
+                            'https://github.com/org/repo.git',
+                        'org.opencontainers.image.documentation':
+                            'https://docs.org.io/',
+                    },
+                };
+                storeContainer.getContainer.mockReturnValue(existing);
+                mockContainer.inspect.mockResolvedValue({
+                    Id: 'c-oci-event',
+                    Name: '/app',
+                    State: { Status: 'running' },
+                    Config: {
+                        Labels: {
+                            'org.opencontainers.image.source':
+                                'https://github.com/org/repo.git',
+                            'org.opencontainers.image.documentation':
+                                'https://docs.org.io/',
+                        },
+                    },
+                });
+
+                const chunk = Buffer.from(
+                    JSON.stringify({
+                        Action: 'update',
+                        Actor: {
+                            ID: 'c-oci-event',
+                            Attributes: { name: 'app' },
+                        },
+                    }),
+                );
+
+                await docker.onDockerEvent(chunk);
+
+                expect(storeContainer.updateContainer).toHaveBeenCalled();
+                const updated = (storeContainer.updateContainer as jest.Mock)
+                    .mock.calls[0][0];
+                expect(updated.upstreamUrl).toBe('https://github.com/org/repo');
+                expect(updated.documentationUrl).toBe('https://docs.org.io/');
+                expect(updated.changelogUrl).toBeUndefined();
+                expect(updated.link).toBe('https://docs.org.io/');
+            });
+
+            test('addImageDetailsToContainer cache-hit should fall back to OCI labels when explicit wud.link.* labels are removed', async () => {
+                const existing = {
+                    id: 'c-oci-cache',
+                    name: 'app',
+                    displayName: 'app',
+                    status: 'running',
+                    watcher: docker.name,
+                    upstreamUrl: 'https://custom.example.com/repo',
+                    documentationUrl: 'https://custom.example.com/docs',
+                    changelogUrl: 'https://custom.example.com/changelog',
+                    link: 'https://custom.example.com/docs',
+                    image: {
+                        registry: {},
+                        name: 'org/app',
+                        tag: { value: '1.0.0', semver: true },
+                        digest: { watch: false },
+                    },
+                    labels: {
+                        'wud.link.upstream': 'https://custom.example.com/repo',
+                        'wud.link.doc': 'https://custom.example.com/docs',
+                        'wud.link.changelog':
+                            'https://custom.example.com/changelog',
+                        'org.opencontainers.image.source':
+                            'https://github.com/org/repo.git',
+                    },
+                };
+                storeContainer.getContainer.mockReturnValue(existing);
+
+                await docker.addImageDetailsToContainer({
+                    Id: 'c-oci-cache',
+                    Image: 'sha256:img-oci-cache',
+                    Name: '/app',
+                    Config: {
+                        Image: 'org/app:1.0.0',
+                        Labels: {
+                            'org.opencontainers.image.source':
+                                'https://github.com/org/repo.git',
+                        },
+                    },
+                });
+
+                expect(mockImage.inspect).not.toHaveBeenCalled();
+                expect(storeContainer.updateContainer).toHaveBeenCalled();
+                const updated = (storeContainer.updateContainer as jest.Mock)
+                    .mock.calls[0][0];
+                expect(updated.upstreamUrl).toBe('https://github.com/org/repo');
+                expect(updated.documentationUrl).toBeUndefined();
+                expect(updated.changelogUrl).toBeUndefined();
+                expect(updated.link).toBe('https://github.com/org/repo');
+            });
+
             test('runReconcileContainer should prune superseded container with the same name from store', async () => {
                 mockContainer.inspect.mockResolvedValue({
                     Id: 'new-c456',

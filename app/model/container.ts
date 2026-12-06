@@ -8,6 +8,7 @@ import * as tag from '../tag';
 const log = logger.child({ component: 'model-container' });
 
 const uriSchema = joi.string().uri();
+const httpUriSchema = joi.string().uri({ scheme: ['http', 'https'] });
 
 /**
  * Validate whether a string is a valid URI.
@@ -20,6 +21,54 @@ export function isValidUri(uri: string | undefined | null): boolean {
         return false;
     }
     return !uriSchema.validate(uri.trim()).error;
+}
+
+/**
+ * Sanitize and validate an untrusted HTTP(S) URL (such as one extracted from
+ * OCI or legacy image labels).
+ *
+ * - Rejects non-strings, empty/whitespace-only strings, and ASCII control chars.
+ * - Strictly allows only `http:` and `https:` protocols.
+ * - Requires a non-empty hostname and rejects embedded credentials.
+ * - Optionally strips a trailing `.git` (or `.git/`) suffix from repository paths.
+ * - Validates the normalized URL with Joi's HTTP(S) URI schema.
+ */
+export function sanitizeHttpUrl(
+    raw: unknown,
+    options?: { stripGitSuffix?: boolean },
+): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+        return undefined;
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+            return undefined;
+        }
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return undefined;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return undefined;
+    }
+    if (!parsed.hostname || parsed.username || parsed.password) {
+        return undefined;
+    }
+    if (options?.stripGitSuffix && /[^/]\.git\/?$/i.test(parsed.pathname)) {
+        parsed.pathname = parsed.pathname.replace(/\.git\/?$/i, '');
+    }
+    if (httpUriSchema.validate(parsed.href).error) {
+        return undefined;
+    }
+    return parsed.href;
 }
 const {
     parse: parseSemver,
@@ -360,6 +409,12 @@ const TEMPLATE_LABEL_KEYS = [
     'wud.getwud.io/link.template',
 ];
 
+export const OCI_SOURCE_LABEL = 'org.opencontainers.image.source';
+export const LEGACY_VCS_URL_LABEL = 'org.label-schema.vcs-url';
+export const OCI_DOCUMENTATION_LABEL = 'org.opencontainers.image.documentation';
+export const OCI_URL_LABEL = 'org.opencontainers.image.url';
+export const OCI_UPSTREAM_LABEL_KEYS = [OCI_SOURCE_LABEL, LEGACY_VCS_URL_LABEL];
+
 function getFirstLabel(
     labels: Record<string, string> | undefined,
     keys: string[],
@@ -372,6 +427,47 @@ function getFirstLabel(
         }
     }
     return undefined;
+}
+
+function getFirstValidOciUrl(
+    labels: Record<string, string> | undefined,
+    keys: string[],
+    containerName: string,
+    options?: { stripGitSuffix?: boolean },
+): string | undefined {
+    if (!labels) {
+        return undefined;
+    }
+    for (const key of keys) {
+        const raw = labels[key];
+        if (raw === undefined || raw === null) {
+            continue;
+        }
+        const rawStr = typeof raw === 'string' ? raw : String(raw);
+        if (rawStr.trim() === '') {
+            continue;
+        }
+        const sanitized = sanitizeHttpUrl(raw, options);
+        if (sanitized) {
+            return sanitized;
+        }
+        log.debug(
+            `Ignoring invalid OCI label "${key}" ("${rawStr}") for container ${containerName}`,
+        );
+    }
+    return undefined;
+}
+
+function areUrlsEquivalent(a: string, b: string): boolean {
+    try {
+        const urlA = new URL(a);
+        const urlB = new URL(b);
+        urlA.pathname = urlA.pathname.replace(/\/+$/, '');
+        urlB.pathname = urlB.pathname.replace(/\/+$/, '');
+        return urlA.href === urlB.href;
+    } catch {
+        return a === b;
+    }
 }
 
 /**
@@ -718,35 +814,86 @@ export function resolveContainerMetadata(container: Container): Container {
     }
 
     // 3. upstreamUrl resolution
-    const rawUpstream =
-        getFirstLabel(labels, UPSTREAM_LABEL_KEYS) || container.upstreamUrl;
-    let resolvedUpstream = renderLinkTemplate(rawUpstream, container);
-    if (resolvedUpstream && !isValidUri(resolvedUpstream)) {
-        log.warn(
-            `Invalid upstream URL "${resolvedUpstream}" for container ${container.name || container.id}, ignoring`,
+    const containerIdentifier = container.name || container.id;
+    const explicitUpstream =
+        getFirstLabel(labels, UPSTREAM_LABEL_KEYS) ||
+        (typeof container.upstreamUrl === 'string' &&
+        container.upstreamUrl.trim() !== ''
+            ? container.upstreamUrl.trim()
+            : undefined);
+    let resolvedUpstream: string | undefined;
+    if (explicitUpstream) {
+        resolvedUpstream = renderLinkTemplate(explicitUpstream, container);
+        if (resolvedUpstream && !isValidUri(resolvedUpstream)) {
+            log.warn(
+                `Invalid upstream URL "${resolvedUpstream}" for container ${containerIdentifier}, ignoring`,
+            );
+            resolvedUpstream = undefined;
+        }
+    } else {
+        resolvedUpstream = getFirstValidOciUrl(
+            labels,
+            OCI_UPSTREAM_LABEL_KEYS,
+            containerIdentifier,
+            { stripGitSuffix: true },
         );
-        resolvedUpstream = undefined;
     }
     container.upstreamUrl = resolvedUpstream || undefined;
 
     // 4. documentationUrl resolution
-    const rawDoc =
+    const explicitDoc =
         getFirstLabel(labels, DOC_LABEL_KEYS) ||
         getFirstLabel(labels, TEMPLATE_LABEL_KEYS) ||
-        container.linkTemplate ||
-        container.documentationUrl;
-    let resolvedDoc = renderLinkTemplate(rawDoc, container);
-    if (!resolvedDoc && container.isOfficial && image?.name) {
-        const repoName = image.name.trim().replace(/^library\//, '');
-        if (repoName) {
-            resolvedDoc = `https://hub.docker.com/_/${repoName}`;
+        (typeof container.linkTemplate === 'string' &&
+        container.linkTemplate.trim() !== ''
+            ? container.linkTemplate.trim()
+            : undefined) ||
+        (typeof container.documentationUrl === 'string' &&
+        container.documentationUrl.trim() !== ''
+            ? container.documentationUrl.trim()
+            : undefined);
+    let resolvedDoc: string | undefined;
+    if (explicitDoc) {
+        resolvedDoc = renderLinkTemplate(explicitDoc, container);
+        if (resolvedDoc && !isValidUri(resolvedDoc)) {
+            log.warn(
+                `Invalid documentation URL "${resolvedDoc}" for container ${containerIdentifier}, ignoring`,
+            );
+            resolvedDoc = undefined;
         }
-    }
-    if (resolvedDoc && !isValidUri(resolvedDoc)) {
-        log.warn(
-            `Invalid documentation URL "${resolvedDoc}" for container ${container.name || container.id}, ignoring`,
+    } else {
+        resolvedDoc = getFirstValidOciUrl(
+            labels,
+            [OCI_DOCUMENTATION_LABEL],
+            containerIdentifier,
         );
-        resolvedDoc = undefined;
+        if (!resolvedDoc) {
+            const ociUrl = getFirstValidOciUrl(
+                labels,
+                [OCI_URL_LABEL],
+                containerIdentifier,
+            );
+            if (
+                ociUrl &&
+                (!resolvedUpstream ||
+                    !areUrlsEquivalent(ociUrl, resolvedUpstream))
+            ) {
+                resolvedDoc = ociUrl;
+            }
+        }
+        if (!resolvedDoc && container.isOfficial && image?.name) {
+            const repoName = image.name.trim().replace(/^library\//, '');
+            if (repoName) {
+                const hubDoc = `https://hub.docker.com/_/${repoName}`;
+                if (isValidUri(hubDoc)) {
+                    resolvedDoc = hubDoc;
+                } else {
+                    log.warn(
+                        `Invalid documentation URL "${hubDoc}" for container ${containerIdentifier}, ignoring`,
+                    );
+                }
+            }
+        }
     }
     container.documentationUrl = resolvedDoc || undefined;
 

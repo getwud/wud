@@ -1577,6 +1577,12 @@ export class Docker extends Watcher {
                                     inspectLabels,
                                 )
                             ) {
+                                const prevDocUrl =
+                                    containerFound.documentationUrl;
+                                const prevUpstreamUrl =
+                                    containerFound.upstreamUrl;
+                                const prevChangelogUrl =
+                                    containerFound.changelogUrl;
                                 containerFound.labels = inspectLabels;
                                 containerFound.triggerInclude =
                                     inspectLabels[wudTriggerInclude] ||
@@ -1592,6 +1598,24 @@ export class Docker extends Watcher {
                                     inspectLabels[wudTagTransform] || undefined;
                                 containerFound.linkTemplate =
                                     inspectLabels[wudLinkTemplate] || undefined;
+                                containerFound.changelogUrl =
+                                    inspectLabels[wudLinkChangelog] ||
+                                    undefined;
+                                containerFound.upstreamUrl =
+                                    inspectLabels[wudLinkUpstream] || undefined;
+                                containerFound.documentationUrl =
+                                    inspectLabels[wudLinkDoc] || undefined;
+                                if (
+                                    !containerFound.linkTemplate &&
+                                    containerFound.link !== undefined &&
+                                    (containerFound.link === prevDocUrl ||
+                                        containerFound.link ===
+                                            prevUpstreamUrl ||
+                                        containerFound.link ===
+                                            prevChangelogUrl)
+                                ) {
+                                    delete containerFound.link;
+                                }
                                 if (inspectLabels[wudDisplayIcon]) {
                                     containerFound.displayIcon =
                                         inspectLabels[wudDisplayIcon];
@@ -2376,7 +2400,28 @@ export class Docker extends Watcher {
                             containerLabels,
                         )
                     ) {
+                        const prevDocUrl = containerInStore.documentationUrl;
+                        const prevUpstreamUrl = containerInStore.upstreamUrl;
+                        const prevChangelogUrl = containerInStore.changelogUrl;
                         containerInStore.labels = containerLabels;
+                        containerInStore.linkTemplate =
+                            linkTemplate ??
+                            (containerLabels[wudLinkTemplate] || undefined);
+                        containerInStore.changelogUrl =
+                            containerLabels[wudLinkChangelog] || undefined;
+                        containerInStore.upstreamUrl =
+                            containerLabels[wudLinkUpstream] || undefined;
+                        containerInStore.documentationUrl =
+                            containerLabels[wudLinkDoc] || undefined;
+                        if (
+                            !containerInStore.linkTemplate &&
+                            containerInStore.link !== undefined &&
+                            (containerInStore.link === prevDocUrl ||
+                                containerInStore.link === prevUpstreamUrl ||
+                                containerInStore.link === prevChangelogUrl)
+                        ) {
+                            delete containerInStore.link;
+                        }
                         resolveContainerMetadata(containerInStore);
                         isUpdated = true;
                     }
