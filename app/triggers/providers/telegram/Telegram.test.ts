@@ -764,3 +764,257 @@ test('triggerBatch with disabletitle should also include message_thread_id from 
         undefined,
     );
 });
+
+describe('HTML messageformat rendering', () => {
+    test.each([false, true])(
+        'trigger should preserve valid HTML tags and escape query ampersands in links (disabletitle=%s)',
+        async (disabletitle) => {
+            telegram.configuration = {
+                ...configurationValid,
+                messageformat: 'HTML',
+                disabletitle,
+                simpletitle: 'Update for <code>${container.name}</code>',
+                simplebody:
+                    '<b>${container.name}</b>: <code>${container.updateKind.localValue}</code> -> <code>${container.updateKind.remoteValue}</code>\n<a href="${link}">Release Notes</a>',
+            };
+
+            const container: Container = {
+                name: 'nginx',
+                updateKind: {
+                    kind: 'tag',
+                    localValue: '1.26.0',
+                    remoteValue: '1.27.0',
+                },
+                result: {
+                    link: 'https://github.com/org/repo/releases?a=1&b=2',
+                },
+            } as Container;
+
+            await telegram.trigger(container);
+
+            const expectedBody =
+                '<b>nginx</b>: <code>1.26.0</code> -&gt; <code>1.27.0</code>\n<a href="https://github.com/org/repo/releases?a=1&amp;b=2">Release Notes</a>';
+            const expectedText = disabletitle
+                ? expectedBody
+                : `<b>Update for </b><code>nginx</code>\n\n${expectedBody}`;
+
+            expect(mockedPost).toHaveBeenCalledWith(
+                'https://api.telegram.org/bottoken/sendMessage',
+                {
+                    chat_id: configurationValid.chatid,
+                    text: expectedText,
+                    parse_mode: 'HTML',
+                },
+                undefined,
+            );
+        },
+    );
+
+    test.each([false, true])(
+        'trigger should render conditional JS HTML link in simplebody (disabletitle=%s)',
+        async (disabletitle) => {
+            telegram.configuration = {
+                ...configurationValid,
+                messageformat: 'HTML',
+                disabletitle,
+                simpletitle: 'New update for ${container.name}',
+                simplebody:
+                    '<b>${container.name}</b> updated to <code>${container.updateKind.remoteValue}</code>${container.result && container.result.link ? "\\n<a href=\\"" + container.result.link + "\\">Release Notes</a>" : ""}',
+            };
+
+            const containerWithLink: Container = {
+                name: 'traefik',
+                updateKind: {
+                    kind: 'tag',
+                    localValue: '3.0.0',
+                    remoteValue: '3.1.0',
+                },
+                result: {
+                    link: 'https://github.com/traefik/traefik/releases/tag/v3.1.0?tab=notes&src=wud',
+                },
+            } as Container;
+
+            await telegram.trigger(containerWithLink);
+
+            const expectedBody =
+                '<b>traefik</b> updated to <code>3.1.0</code>\n<a href="https://github.com/traefik/traefik/releases/tag/v3.1.0?tab=notes&amp;src=wud">Release Notes</a>';
+            const expectedText = disabletitle
+                ? expectedBody
+                : `<b>New update for traefik</b>\n\n${expectedBody}`;
+
+            expect(mockedPost).toHaveBeenCalledWith(
+                'https://api.telegram.org/bottoken/sendMessage',
+                {
+                    chat_id: configurationValid.chatid,
+                    text: expectedText,
+                    parse_mode: 'HTML',
+                },
+                undefined,
+            );
+        },
+    );
+
+    test.each([false, true])(
+        'triggerBatch should preserve HTML markup while escaping unsafe dynamic values (disabletitle=%s)',
+        async (disabletitle) => {
+            telegram.configuration = {
+                ...configurationValid,
+                messageformat: 'HTML',
+                disabletitle,
+                batchtitle:
+                    '<code>${containers.length}</code> updates available',
+                simplebody:
+                    '<b>${container.name}</b>: <code>${container.updateKind.localValue}</code> -> <code>${container.updateKind.remoteValue}</code>',
+            };
+
+            const containers: Container[] = [
+                {
+                    name: 'container<1>',
+                    updateKind: {
+                        kind: 'tag',
+                        localValue: '1.0.0',
+                        remoteValue: '2.0.0',
+                    },
+                } as Container,
+            ];
+
+            await telegram.triggerBatch(containers);
+
+            const expectedBody =
+                '- <b>container&lt;1&gt;</b>: <code>1.0.0</code> -&gt; <code>2.0.0</code>\n';
+            const expectedText = disabletitle
+                ? expectedBody
+                : `<code>1</code><b> updates available</b>\n\n${expectedBody}`;
+
+            expect(mockedPost).toHaveBeenCalledWith(
+                'https://api.telegram.org/bottoken/sendMessage',
+                {
+                    chat_id: configurationValid.chatid,
+                    text: expectedText,
+                    parse_mode: 'HTML',
+                },
+                undefined,
+            );
+        },
+    );
+
+    test.each([false, true])(
+        'trigger should preserve HTML in lifecycle success and failure templates while escaping error values (disabletitle=%s)',
+        async (disabletitle) => {
+            telegram.configuration = {
+                ...configurationValid,
+                messageformat: 'HTML',
+                disabletitle,
+                successtitle: 'Updated <code>${container.name}</code>',
+                successbody:
+                    '<b>Success</b>: <code>${container.name}</code> updated to <code>${container.updateKind.remoteValue}</code>',
+                failuretitle:
+                    'Update failed for <code>${container.name}</code>',
+                failurebody:
+                    '<b>Failure</b>: <code>${container.name}</code>\n<blockquote>${error}</blockquote>',
+            };
+
+            const successContainer: Container = {
+                name: 'app&web',
+                updateEvent: 'success',
+                updateKind: {
+                    kind: 'tag',
+                    localValue: '1.0.0',
+                    remoteValue: '1.1.0',
+                },
+            } as Container;
+
+            await telegram.trigger(successContainer);
+
+            const expectedSuccessBody =
+                '<b>Success</b>: <code>app&amp;web</code> updated to <code>1.1.0</code>';
+            const expectedSuccessText = disabletitle
+                ? expectedSuccessBody
+                : `<b>Updated </b><code>app&amp;web</code>\n\n${expectedSuccessBody}`;
+
+            expect(mockedPost).toHaveBeenLastCalledWith(
+                'https://api.telegram.org/bottoken/sendMessage',
+                {
+                    chat_id: configurationValid.chatid,
+                    text: expectedSuccessText,
+                    parse_mode: 'HTML',
+                },
+                undefined,
+            );
+
+            const failureContainer: Container = {
+                name: 'api<1>',
+                updateEvent: 'failure',
+                error: {
+                    message: 'pull failed: <nil> & timeout',
+                },
+                updateKind: {
+                    kind: 'tag',
+                    localValue: '1.0.0',
+                    remoteValue: '1.1.0',
+                },
+            } as Container;
+
+            await telegram.trigger(failureContainer);
+
+            const expectedFailureBody =
+                '<b>Failure</b>: <code>api&lt;1&gt;</code>\n<blockquote>pull failed: &lt;nil&gt; &amp; timeout</blockquote>';
+            const expectedFailureText = disabletitle
+                ? expectedFailureBody
+                : `<b>Update failed for </b><code>api&lt;1&gt;</code>\n\n${expectedFailureBody}`;
+
+            expect(mockedPost).toHaveBeenLastCalledWith(
+                'https://api.telegram.org/bottoken/sendMessage',
+                {
+                    chat_id: configurationValid.chatid,
+                    text: expectedFailureText,
+                    parse_mode: 'HTML',
+                },
+                undefined,
+            );
+        },
+    );
+
+    test.each([false, true])(
+        'triggerRollback should preserve HTML templates while escaping unsafe values and unbalanced tags (disabletitle=%s)',
+        async (disabletitle) => {
+            telegram.configuration = {
+                ...configurationValid,
+                messageformat: 'HTML',
+                disabletitle,
+                rollbacktitle: 'Rollback of <code>${name}</code> (${reason})',
+                rollbackbody:
+                    '<b>Status</b>: <code>${status}</code>\nReason: ${reason}\nError: <blockquote>${error_message}</blockquote>',
+            };
+
+            const rollbackReport = {
+                scope: 'container' as const,
+                status: 'failed' as const,
+                container: { name: 'my-app' } as Container,
+                reason: 'healthcheck <failed> & unbalanced <b> tag',
+                error: {
+                    step: 'recreate',
+                    message: 'err <nil> & stray <b> open',
+                },
+            };
+
+            await telegram.triggerRollback(rollbackReport);
+
+            const expectedBody =
+                '<b>Status</b>: <code>failed</code>\nReason: healthcheck &lt;failed&gt; &amp; unbalanced &lt;b&gt; tag\nError: <blockquote>err &lt;nil&gt; &amp; stray &lt;b&gt; open</blockquote>';
+            const expectedText = disabletitle
+                ? expectedBody
+                : `<b>Rollback of </b><code>my-app</code><b> (healthcheck &lt;failed&gt; &amp; unbalanced &lt;b&gt; tag)</b>\n\n${expectedBody}`;
+
+            expect(mockedPost).toHaveBeenCalledWith(
+                'https://api.telegram.org/bottoken/sendMessage',
+                {
+                    chat_id: configurationValid.chatid,
+                    text: expectedText,
+                    parse_mode: 'HTML',
+                },
+                undefined,
+            );
+        },
+    );
+});
