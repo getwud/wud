@@ -3124,41 +3124,79 @@ services:
     });
 
     describe('preload', () => {
-        test('supportsPreload should return true', () => {
-            expect(dockercompose.supportsPreload()).toBe(true);
+        let preloadCompose: Dockercompose;
+
+        const makePreloadContainer = (overrides: Record<string, any> = {}) => ({
+            id: '123456789',
+            name: 'compose-service',
+            watcher: 'local',
+            updateAvailable: true,
+            updateKind: {
+                kind: 'tag',
+                remoteValue: '2.0.0',
+                semverDiff: 'major',
+            },
+            image: {
+                name: 'my-compose-app',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                registry: { name: 'hub', url: 'hub.docker.com' },
+            },
+            result: { tag: '2.0.0' },
+            labels: {
+                'com.docker.compose.service': 'compose-service',
+                'com.docker.compose.project.config_files':
+                    '/stacks/app/docker-compose.yml',
+            },
+            ...overrides,
         });
 
-        test('preload should delegate to super.preload and execute image pull', async () => {
+        beforeEach(() => {
+            preloadCompose = new Dockercompose();
+            preloadCompose.log = log;
+            preloadCompose.configuration = preloadCompose.validateConfiguration(
+                {
+                    auto: false,
+                    preload: true,
+                },
+            );
+        });
+
+        test('supportsPreload should return true', () => {
+            expect(preloadCompose.supportsPreload()).toBe(true);
+        });
+
+        test('preload should delegate to super.preload when container is defined directly in compose file', async () => {
             const pullImageSpy = jest
                 .spyOn(Docker.prototype, 'pullImage')
                 .mockResolvedValue(undefined);
-
-            const container: any = {
-                id: '123456789',
-                name: 'compose-service',
-                watcher: 'local',
-                updateAvailable: true,
-                updateKind: {
-                    kind: 'tag',
-                    remoteValue: '2.0.0',
-                    semverDiff: 'major',
-                },
-                image: {
-                    name: 'my-compose-app',
-                    tag: { value: '1.0.0', semver: true },
-                    digest: { watch: false },
-                    registry: { name: 'hub', url: 'hub.docker.com' },
-                },
-                result: { tag: '2.0.0' },
-            };
-
             const watcherSpy = jest
-                .spyOn(dockercompose, 'getWatcher')
+                .spyOn(preloadCompose, 'getWatcher')
                 .mockReturnValue({
-                    dockerApi: {},
+                    dockerApi: {
+                        modem: { socketPath: '/var/run/docker.sock' },
+                    },
                 } as any);
 
-            await dockercompose.preload(container);
+            (fs.access as jest.Mock).mockResolvedValue(undefined);
+            (fs.readFile as jest.Mock).mockResolvedValue(
+                Buffer.from(
+                    yaml.stringify({
+                        services: {
+                            'compose-service': {
+                                image: 'my-compose-app:1.0.0',
+                            },
+                        },
+                    }),
+                ),
+            );
+
+            const container: any = makePreloadContainer();
+
+            await expect(preloadCompose.canPreload(container)).resolves.toBe(
+                true,
+            );
+            await preloadCompose.preload(container);
 
             expect(pullImageSpy).toHaveBeenCalledWith(
                 expect.anything(),
@@ -3168,6 +3206,174 @@ services:
                 expect.anything(),
             );
             expect(container.result.preloaded).toBe(true);
+
+            pullImageSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('canPreload and preload should allow containers defined via compose include directive', async () => {
+            const pullImageSpy = jest
+                .spyOn(Docker.prototype, 'pullImage')
+                .mockResolvedValue(undefined);
+            const watcherSpy = jest
+                .spyOn(preloadCompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        modem: { socketPath: '/var/run/docker.sock' },
+                    },
+                } as any);
+
+            const rootFile = '/stacks/app/docker-compose.yml';
+            const includedFile = '/stacks/app/services/app.yml';
+            (fs.access as jest.Mock).mockImplementation(async (p: string) => {
+                if (p === rootFile || p === includedFile) {
+                    return undefined;
+                }
+                throw new Error('ENOENT');
+            });
+            (fs.readFile as jest.Mock).mockImplementation(async (p: string) => {
+                if (p === rootFile) {
+                    return Buffer.from(
+                        yaml.stringify({
+                            include: ['./services/app.yml'],
+                        }),
+                    );
+                }
+                if (p === includedFile) {
+                    return Buffer.from(
+                        yaml.stringify({
+                            services: {
+                                'compose-service': {
+                                    image: 'my-compose-app:1.0.0',
+                                },
+                            },
+                        }),
+                    );
+                }
+                throw new Error(`Unexpected read ${p}`);
+            });
+
+            const container: any = makePreloadContainer();
+            await expect(preloadCompose.canPreload(container)).resolves.toBe(
+                true,
+            );
+            await preloadCompose.preload(container);
+            expect(pullImageSpy).toHaveBeenCalledTimes(1);
+            expect(container.result.preloaded).toBe(true);
+
+            pullImageSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('canPreload and preload should skip when watcher is missing', async () => {
+            const pullImageSpy = jest
+                .spyOn(Docker.prototype, 'pullImage')
+                .mockResolvedValue(undefined);
+            const watcherSpy = jest
+                .spyOn(preloadCompose, 'getWatcher')
+                .mockReturnValue(undefined);
+
+            const container: any = makePreloadContainer();
+            await expect(preloadCompose.canPreload(container)).resolves.toBe(
+                false,
+            );
+            await preloadCompose.preload(container);
+            expect(pullImageSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBeUndefined();
+
+            pullImageSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('canPreload and preload should skip remote watchers (socketPath === "")', async () => {
+            const pullImageSpy = jest
+                .spyOn(Docker.prototype, 'pullImage')
+                .mockResolvedValue(undefined);
+            const watcherSpy = jest
+                .spyOn(preloadCompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        modem: { socketPath: '' },
+                    },
+                } as any);
+
+            const container: any = makePreloadContainer({ watcher: 'remote' });
+            await expect(preloadCompose.canPreload(container)).resolves.toBe(
+                false,
+            );
+            await preloadCompose.preload(container);
+            expect(pullImageSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBeUndefined();
+
+            pullImageSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('canPreload and preload should skip when compose file is missing or inaccessible', async () => {
+            const pullImageSpy = jest
+                .spyOn(Docker.prototype, 'pullImage')
+                .mockResolvedValue(undefined);
+            const watcherSpy = jest
+                .spyOn(preloadCompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        modem: { socketPath: '/var/run/docker.sock' },
+                    },
+                } as any);
+
+            // No compose file label and no default configured file
+            const noFileContainer: any = makePreloadContainer({ labels: {} });
+            await expect(
+                preloadCompose.canPreload(noFileContainer),
+            ).resolves.toBe(false);
+            await preloadCompose.preload(noFileContainer);
+
+            // Compose file does not exist on disk
+            (fs.access as jest.Mock).mockRejectedValue(new Error('ENOENT'));
+            const missingFileContainer: any = makePreloadContainer();
+            await expect(
+                preloadCompose.canPreload(missingFileContainer),
+            ).resolves.toBe(false);
+            await preloadCompose.preload(missingFileContainer);
+
+            expect(pullImageSpy).not.toHaveBeenCalled();
+
+            pullImageSpy.mockRestore();
+            watcherSpy.mockRestore();
+        });
+
+        test('canPreload and preload should skip when container is not defined in compose file', async () => {
+            const pullImageSpy = jest
+                .spyOn(Docker.prototype, 'pullImage')
+                .mockResolvedValue(undefined);
+            const watcherSpy = jest
+                .spyOn(preloadCompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        modem: { socketPath: '/var/run/docker.sock' },
+                    },
+                } as any);
+
+            (fs.access as jest.Mock).mockResolvedValue(undefined);
+            (fs.readFile as jest.Mock).mockResolvedValue(
+                Buffer.from(
+                    yaml.stringify({
+                        services: {
+                            'other-service': {
+                                image: 'other/app:1.0.0',
+                            },
+                        },
+                    }),
+                ),
+            );
+
+            const container: any = makePreloadContainer();
+            await expect(preloadCompose.canPreload(container)).resolves.toBe(
+                false,
+            );
+            await preloadCompose.preload(container);
+            expect(pullImageSpy).not.toHaveBeenCalled();
+            expect(container.result.preloaded).toBeUndefined();
 
             pullImageSpy.mockRestore();
             watcherSpy.mockRestore();
