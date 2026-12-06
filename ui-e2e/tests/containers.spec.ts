@@ -308,4 +308,131 @@ test.describe('Containers View', () => {
     await expect(tableRows).toHaveCount(1);
     await expect(tableRows.first()).toContainText('Home Assistant');
   });
+
+  test('should provide 1-click upstream source link in table actions and quick-links strip in detail drawer', async ({ page }) => {
+    await page.route('**/api/events', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: ': keepalive\n\n',
+      });
+    });
+
+    await page.route('**/api/containers/*/triggers', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([]),
+      });
+    });
+
+    await page.route('**/api/containers', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'wud-links-e2e',
+            name: 'wud',
+            displayName: 'WUD',
+            displayIcon: 'mdi:docker',
+            status: 'running',
+            watcher: 'local',
+            upstreamUrl: 'https://github.com/getwud/wud',
+            documentationUrl: 'https://getwud.github.io/wud/',
+            changelogUrl: 'https://github.com/getwud/wud/releases',
+            image: {
+              id: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+              registry: { name: 'ghcr', url: 'https://ghcr.io' },
+              name: 'getwud/wud',
+              tag: { value: '9.10.0', semver: true },
+              digest: { watch: false },
+              architecture: 'amd64',
+              os: 'linux',
+              created: '2026-11-10T12:00:00.000Z',
+            },
+            result: {
+              tag: '9.10.0',
+            },
+            updateAvailable: false,
+            updateKind: { kind: 'unknown' },
+          },
+          {
+            id: 'bare-container-e2e',
+            name: 'bare',
+            displayName: 'Bare Service',
+            displayIcon: 'mdi:docker',
+            status: 'running',
+            watcher: 'local',
+            image: {
+              id: 'sha256:2222222222222222222222222222222222222222222222222222222222222222',
+              registry: { name: 'hub', url: 'https://registry-1.docker.io/v2' },
+              name: 'custom/bare',
+              tag: { value: '1.0.0', semver: true },
+              digest: { watch: false },
+              architecture: 'amd64',
+              os: 'linux',
+              created: '2026-11-01T12:00:00.000Z',
+            },
+            updateAvailable: false,
+            updateKind: { kind: 'unknown' },
+          },
+        ]),
+      });
+    });
+
+    await page.reload();
+    await expect(page).toHaveURL(/\/containers/);
+
+    const tableRows = page.locator('.v-data-table tbody tr');
+    await expect(tableRows).toHaveCount(2, { timeout: 10000 });
+
+    const wudRow = tableRows.filter({ hasText: 'WUD' });
+    const bareRow = tableRows.filter({ hasText: 'Bare Service' });
+
+    // 1. Inline 1-click source link visible even when updateAvailable is false
+    const sourceBtn = wudRow.getByTestId('source-link-btn');
+    await expect(sourceBtn).toBeVisible();
+    await expect(sourceBtn).toHaveAttribute('href', 'https://github.com/getwud/wud');
+    await expect(sourceBtn).toHaveAttribute('target', '_blank');
+    await expect(sourceBtn).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(sourceBtn).toHaveAttribute('aria-label', 'View source code for WUD');
+
+    // Tooltip shows host/path
+    await sourceBtn.hover();
+    await expect(
+      page.locator('.v-overlay__content', { hasText: 'Source code · github.com/getwud/wud' }),
+    ).toBeVisible();
+
+    // Absent when upstreamUrl is unset
+    await expect(bareRow.getByTestId('source-link-btn')).toHaveCount(0);
+
+    // Clicking source link does not open the detail drawer (@click.stop)
+    await sourceBtn.evaluate((el) => {
+      el.addEventListener('click', (e) => e.preventDefault(), { once: true });
+    });
+    await sourceBtn.click();
+    await expect(page.getByTestId('drawer-quick-links')).toHaveCount(0);
+
+    // 2. Clicking row opens drawer with quick-links strip immediately visible
+    await wudRow.locator('td').nth(1).click();
+    const quickLinks = page.getByTestId('drawer-quick-links');
+    await expect(quickLinks).toBeVisible();
+    await expect(quickLinks.getByTestId('drawer-source-link')).toHaveAttribute(
+      'href',
+      'https://github.com/getwud/wud',
+    );
+    await expect(quickLinks.getByTestId('drawer-changelog-link')).toHaveAttribute(
+      'href',
+      'https://github.com/getwud/wud/releases',
+    );
+    await expect(quickLinks.getByTestId('drawer-docs-link')).toHaveAttribute(
+      'href',
+      'https://getwud.github.io/wud/',
+    );
+  });
 });

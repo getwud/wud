@@ -778,4 +778,37 @@ describe('Container Store (SQLite)', () => {
             container.completeContainerShapeForApi(inserted).image.upstream,
         ).toEqual(upstream);
     });
+
+    test('insertContainer and getContainer preserve OCI-discovered upstreamUrl and documentationUrl across SQLite round-trip (#1620)', () => {
+        const ociContainer = {
+            ...sampleContainer,
+            id: 'container-oci-links-roundtrip',
+            image: {
+                ...sampleContainer.image,
+                name: 'getwud/wud',
+            },
+            labels: {
+                'org.opencontainers.image.source':
+                    'https://github.com/getwud/wud.git',
+                'org.opencontainers.image.documentation':
+                    'https://getwud.github.io/wud/',
+            },
+        };
+
+        const inserted = container.insertContainer(ociContainer);
+        expect(inserted.upstreamUrl).toBe('https://github.com/getwud/wud');
+        expect(inserted.documentationUrl).toBe('https://getwud.github.io/wud/');
+
+        const fetched = container.getContainer('container-oci-links-roundtrip');
+        expect(fetched).toBeDefined();
+        expect(fetched?.upstreamUrl).toBe('https://github.com/getwud/wud');
+        expect(fetched?.documentationUrl).toBe('https://getwud.github.io/wud/');
+        expect(fetched?.link).toBe('https://getwud.github.io/wud/');
+
+        const apiShaped = container.completeContainerShapeForApi(inserted);
+        expect(apiShaped.upstreamUrl).toBe('https://github.com/getwud/wud');
+        expect(apiShaped.documentationUrl).toBe(
+            'https://getwud.github.io/wud/',
+        );
+    });
 });

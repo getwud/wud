@@ -516,20 +516,11 @@ export class Swarm extends Watcher {
                         containerInStore.linkTemplate = linkTemplate;
                         isUpdated = true;
                     }
-                    if (containerInStore.changelogUrl !== changelogUrl) {
-                        containerInStore.changelogUrl = changelogUrl;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.upstreamUrl !== upstreamUrl) {
-                        containerInStore.upstreamUrl = upstreamUrl;
-                        isUpdated = true;
-                    }
-                    if (
-                        containerInStore.documentationUrl !== documentationUrl
-                    ) {
-                        containerInStore.documentationUrl = documentationUrl;
-                        isUpdated = true;
-                    }
+                    const prevChangelogUrl = containerInStore.changelogUrl;
+                    const prevUpstreamUrl = containerInStore.upstreamUrl;
+                    const prevDocumentationUrl =
+                        containerInStore.documentationUrl;
+                    const prevLink = containerInStore.link;
                     const resolvedDisplayName = displayName || serviceName;
                     if (containerInStore.displayName !== resolvedDisplayName) {
                         containerInStore.displayName = resolvedDisplayName;
@@ -589,7 +580,38 @@ export class Swarm extends Watcher {
                         isUpdated = true;
                     }
 
+                    containerInStore.changelogUrl = changelogUrl;
+                    containerInStore.upstreamUrl = upstreamUrl;
+                    containerInStore.documentationUrl = documentationUrl;
+                    if (
+                        !linkTemplate &&
+                        prevLink !== undefined &&
+                        (prevLink === prevDocumentationUrl ||
+                            prevLink === prevUpstreamUrl ||
+                            prevLink === prevChangelogUrl)
+                    ) {
+                        delete containerInStore.link;
+                    }
+
                     resolveContainerMetadata(containerInStore);
+
+                    if (
+                        !linkTemplate &&
+                        !containerInStore.link &&
+                        containerInStore.changelogUrl
+                    ) {
+                        containerInStore.link = containerInStore.changelogUrl;
+                    }
+
+                    if (
+                        containerInStore.changelogUrl !== prevChangelogUrl ||
+                        containerInStore.upstreamUrl !== prevUpstreamUrl ||
+                        containerInStore.documentationUrl !==
+                            prevDocumentationUrl ||
+                        containerInStore.link !== prevLink
+                    ) {
+                        isUpdated = true;
+                    }
 
                     if (isUpdated) {
                         storeContainer.updateContainer(containerInStore);

@@ -1019,6 +1019,21 @@ components:
                     type: string
                 watcher:
                     type: string
+                isOfficial:
+                    type: boolean
+                    description: Whether the container uses an official Docker Hub library image.
+                documentationUrl:
+                    type: string
+                    format: uri
+                    description: Documentation URL resolved from explicit WUD labels (`wud.link.doc` / `wud.link.template`), or auto-discovered from `org.opencontainers.image.documentation`, `org.opencontainers.image.url` (when distinct from `upstreamUrl`), or the official Docker Hub page.
+                changelogUrl:
+                    type: string
+                    format: uri
+                    description: Changelog or release notes URL resolved from explicit WUD labels (`wud.link.changelog`).
+                upstreamUrl:
+                    type: string
+                    format: uri
+                    description: Upstream source repository URL resolved from explicit WUD labels (`wud.link.upstream`), or auto-discovered from `org.opencontainers.image.source` or `org.label-schema.vcs-url` (with trailing `.git` stripped).
                 stack:
                     type: string
                     description: Docker Compose project / stack name
@@ -1168,6 +1183,10 @@ components:
                         link:
                             type: string
                             description: Link to the image on the registry, when a link template is available.
+                        changelogUrl:
+                            type: string
+                            format: uri
+                            description: Candidate-version changelog or release notes URL rendered from `wud.link.changelog` against `result.tag`.
                 created:
                     type: string
                 architecture:

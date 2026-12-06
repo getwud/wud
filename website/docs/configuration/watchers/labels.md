@@ -80,7 +80,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
-    Link or URL template pointing to container or application documentation
+    Link or URL template pointing to container or application documentation (auto-discovered from OCI image labels or the official Docker Hub page when omitted; see [Automatic OCI & Legacy Image Label Discovery](#automatic-oci--legacy-image-label-discovery))
   </ConfigOption>
 
   <ConfigOption
@@ -97,7 +97,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
-    Link or URL template pointing to upstream source code repository (GitHub, GitLab, etc.)
+    Link or URL template pointing to the upstream source code repository, such as GitHub or GitLab (auto-discovered from OCI or legacy image labels when omitted; see [Automatic OCI & Legacy Image Label Discovery](#automatic-oci--legacy-image-label-discovery))
   </ConfigOption>
 
   <ConfigOption
@@ -647,7 +647,7 @@ services:
 
 ### 6. Container Links & Rich Metadata (Changelog, Documentation, Upstream Source)
 
-WUD provides dedicated labels to attach rich metadata links to your containers and workloads. These links appear as direct action buttons in the Web UI and are passed to all notification triggers (Discord, Telegram, Slack, Webhooks, etc.):
+WUD provides dedicated labels to attach rich metadata links to your containers and workloads. These links appear as one-click action buttons in the Web UI (both in the containers table and in the container detail drawer) and are passed to all notification triggers (Discord, Telegram, Slack, Webhooks, etc.):
 
 - **Documentation (`link.doc`)**: Link or URL template pointing to application documentation or guides.
 - **Changelog (`link.changelog`)**: Link or URL template pointing to release notes or changelog entries.
@@ -679,11 +679,43 @@ Link templates also support secure, bounded `.padStart(len[, 'fill'])` and `.pad
 - `${minor.padStart(2, '0')}`: Pads the minor version with leading zeros to ensure a minimum length of 2 (e.g. `4` becomes `04`).
 - `${minor.padEnd(2, '0')}`: Pads with trailing zeros (e.g. `4` becomes `40`).
 
+#### Automatic OCI & Legacy Image Label Discovery
+
+Even without adding any `wud.link.*` labels, WUD automatically discovers upstream repository and documentation links from standard OCI and legacy Label Schema annotations embedded in your container images. Discovery reads labels already available from local container or workload metadata and requires **zero extra registry API calls**.
+
+- **Upstream Source (`upstreamUrl`)** precedence:
+  1. Explicit WUD label (`wud.link.upstream`, `getwud.app/link.upstream`, `wud/link.upstream`, or `wud.getwud.io/link.upstream`).
+  2. `org.opencontainers.image.source` (trailing `.git` suffix automatically stripped).
+  3. `org.label-schema.vcs-url` (trailing `.git` suffix automatically stripped).
+- **Documentation (`documentationUrl`)** precedence:
+  1. Explicit WUD label (`wud.link.doc` or legacy `wud.link.template`, including orchestrator aliases).
+  2. `org.opencontainers.image.documentation`.
+  3. `org.opencontainers.image.url`, only when it points to a different URL than the resolved `upstreamUrl` (trailing slashes are normalized during deduplication).
+  4. Official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`) for official library images.
+
+:::note[Watcher Behavior]
+
+- **Docker**: Container inspection automatically inherits labels embedded in the image (`org.opencontainers.image.*`, `org.label-schema.vcs-url`), so OCI link discovery works out of the box with zero extra registry calls.
+- **Docker Swarm, Kubernetes, and Nomad**: WUD inspects labels, annotations, or `meta` blocks already present on the service, workload, or task without making extra registry calls to fetch remote image configs. If those include OCI/legacy keys they are resolved automatically; otherwise set explicit `getwud.app/link.*` annotations or labels.
+
+:::
+
+:::info[URL Sanitization & Security]
+
+All links auto-discovered from OCI or legacy image labels are strictly validated:
+
+- Only `http://` and `https://` URLs with a valid hostname are accepted.
+- Non-HTTP(S) schemes (such as `ssh://`, `git://`, `javascript:`, or `data:`), embedded credentials (`user:pass@host`), and control characters are ignored.
+- OCI and legacy image label values are never evaluated as link templates (`${...}` expressions are not interpolated).
+- If an explicit `wud.link.*` label is configured with an invalid URL, WUD logs a warning and leaves that field unset instead of silently falling back to an OCI label.
+
+:::
+
 #### Automatic Official Docker Hub Detection
 
 For official Docker Hub images (e.g. `postgres`, `redis`, `nginx`, `alpine` or `library/postgres`), WUD automatically detects their official status (`isOfficial = true`).
 
-When no custom documentation link is specified, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
+When no custom documentation label or distinct OCI documentation/project URL is present, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
 
 :::warning[Deprecation Notice: wud.link.template]
 The label `wud.link.template` (and its orchestrator aliases `getwud.app/link.template`) is **deprecated** in favor of `wud.link.doc` (for documentation) and `wud.link.changelog` (for version-specific release notes).

@@ -878,6 +878,97 @@ describe('Swarm Watcher - Service Discovery & Mapping', () => {
         expect(containers).toHaveLength(1);
         expect(containers[0]).toBe(existing);
     });
+
+    test('should resolve OCI upstream and documentation links on Swarm service and avoid spurious store updates on subsequent watch cycle (#1620)', async () => {
+        const serviceSpec = {
+            Spec: {
+                Name: 'api',
+                Labels: {
+                    'org.opencontainers.image.source':
+                        'https://github.com/getwud/wud.git',
+                    'org.opencontainers.image.documentation':
+                        'https://getwud.github.io/wud/',
+                },
+                TaskTemplate: {
+                    ContainerSpec: {
+                        Image: 'ghcr.io/getwud/wud:9.10.0',
+                        Labels: {},
+                    },
+                },
+            },
+        };
+        mockDocker.listServices.mockResolvedValue([serviceSpec]);
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(undefined);
+
+        // Cycle 1: initial discovery
+        const firstRun = await watcher.getContainers();
+        expect(firstRun).toHaveLength(1);
+        expect(firstRun[0].upstreamUrl).toBe('https://github.com/getwud/wud');
+        expect(firstRun[0].documentationUrl).toBe(
+            'https://getwud.github.io/wud/',
+        );
+
+        // Cycle 2: cache-hit with identical labels -> must NOT trigger spurious updateContainer
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(firstRun[0]);
+        (storeContainer.updateContainer as jest.Mock).mockClear();
+
+        const secondRun = await watcher.getContainers();
+        expect(secondRun).toHaveLength(1);
+        expect(secondRun[0].upstreamUrl).toBe('https://github.com/getwud/wud');
+        expect(secondRun[0].documentationUrl).toBe(
+            'https://getwud.github.io/wud/',
+        );
+        expect(storeContainer.updateContainer).not.toHaveBeenCalled();
+    });
+
+    test('should fall back to OCI labels on Swarm cache-hit when explicit wud.link.upstream is removed (#1620)', async () => {
+        const initialSpec = {
+            Spec: {
+                Name: 'api',
+                Labels: {
+                    'wud.link.upstream': 'https://custom.example.com/repo',
+                    'org.opencontainers.image.source':
+                        'https://github.com/getwud/wud.git',
+                },
+                TaskTemplate: {
+                    ContainerSpec: {
+                        Image: 'ghcr.io/getwud/wud:9.10.0',
+                        Labels: {},
+                    },
+                },
+            },
+        };
+        mockDocker.listServices.mockResolvedValue([initialSpec]);
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(undefined);
+
+        const [stored] = await watcher.getContainers();
+        expect(stored.upstreamUrl).toBe('https://custom.example.com/repo');
+
+        // Remove explicit wud.link.upstream on next cycle
+        mockDocker.listServices.mockResolvedValue([
+            {
+                Spec: {
+                    Name: 'api',
+                    Labels: {
+                        'org.opencontainers.image.source':
+                            'https://github.com/getwud/wud.git',
+                    },
+                    TaskTemplate: {
+                        ContainerSpec: {
+                            Image: 'ghcr.io/getwud/wud:9.10.0',
+                            Labels: {},
+                        },
+                    },
+                },
+            },
+        ]);
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(stored);
+        (storeContainer.updateContainer as jest.Mock).mockClear();
+
+        const [updated] = await watcher.getContainers();
+        expect(updated.upstreamUrl).toBe('https://github.com/getwud/wud');
+        expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('Swarm Watcher - Version Lookup & Watch Cycle', () => {
