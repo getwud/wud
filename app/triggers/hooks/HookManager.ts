@@ -1,12 +1,37 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { PassThrough } from 'stream';
 import Dockerode from 'dockerode';
 import Joi from 'joi';
 import { Logger } from 'pino';
 import { Container } from '../../model/container';
 import { getState } from '../../registry';
-import { getSelfContainerId, isSelfContainer } from '../providers/docker/self';
+import {
+    getSelfContainerId,
+    isRunningInContainer,
+    isSelfContainer,
+} from '../providers/docker/self';
 
 const HEX_ID_REGEX = /^[0-9a-f]{12,64}$/i;
+
+export const MAX_HOOK_DEPTH = 3;
+
+export type HookSource = 'global' | 'label';
+
+interface HookExecutionTrace {
+    depth: number;
+    visitedTriggers: Set<string>;
+}
+
+const hookTraceStorage = new AsyncLocalStorage<HookExecutionTrace>();
+
+interface RegisteredTriggerLike {
+    name?: string;
+    type?: string;
+    trigger: (container: Container) => Promise<unknown>;
+    supportsSimulation?: () => boolean;
+    isMutating?: () => boolean;
+    isTriggerEnabled?: (container: Container) => boolean;
+}
 
 export interface Hook {
     type: 'exec' | 'trigger';
@@ -15,6 +40,8 @@ export interface Hook {
     target?: string;
     trigger?: string;
     timeout?: number;
+    /** Set internally by getHooksForPhase; never accepted from user input. */
+    source?: HookSource;
 }
 
 export interface HookContext {
@@ -22,6 +49,10 @@ export interface HookContext {
     dockerApi?: Dockerode;
     log: Logger;
     selfContainerId?: string;
+    labelProvenanceVerified?: boolean;
+    allowLabelHooks?: boolean;
+    allowCrossContainerHooks?: boolean;
+    hookDepth?: number;
 }
 
 export const hookSchema = Joi.object({
@@ -65,9 +96,12 @@ export function parseContainerHooks(labels?: Record<string, string>): Hook[] {
             if (prop === 'phase') {
                 const normalized = value.toLowerCase();
                 if (
-                    ['pre', 'post', 'failure', 'rollback'].includes(normalized)
+                    normalized === 'pre' ||
+                    normalized === 'post' ||
+                    normalized === 'failure' ||
+                    normalized === 'rollback'
                 ) {
-                    hook.phase = normalized as any;
+                    hook.phase = normalized;
                 }
             } else if (prop === 'type') {
                 const normalized = value.toLowerCase();
@@ -123,11 +157,17 @@ export function getHooksForPhase(
     container: Container,
     globalHooks?: Hook[],
 ): Hook[] {
-    const containerHooks = parseContainerHooks(container.labels);
-    const normalizedGlobal = (globalHooks || []).map((h) => ({
+    const containerHooks: Hook[] = parseContainerHooks(container.labels).map(
+        (h) => ({
+            ...h,
+            source: 'label' as const,
+        }),
+    );
+    const normalizedGlobal: Hook[] = (globalHooks || []).map((h) => ({
         ...h,
         target: h.target || 'self',
         timeout: h.timeout !== undefined ? h.timeout : 60000,
+        source: 'global' as const,
     }));
     const merged = [...normalizedGlobal, ...containerHooks];
     return merged.filter((h) => h.phase === phase);
@@ -140,10 +180,9 @@ async function executeExecHook(
     hook: Hook,
     container: Container,
     dockerApi: Dockerode,
-    triggerName: string,
-    log: Logger,
-    selfContainerId?: string,
+    context: HookContext,
 ): Promise<void> {
+    const { triggerName, log, selfContainerId } = context;
     const isSelfTarget =
         !hook.target ||
         hook.target === 'self' ||
@@ -154,15 +193,43 @@ async function executeExecHook(
         ? container.id || container.name
         : hook.target!;
 
+    if (
+        hook.source === 'label' &&
+        !isSelfTarget &&
+        context.allowCrossContainerHooks !== true
+    ) {
+        throw new Error(
+            `Refusing to execute label-defined ${hook.phase}-update cross-container exec hook targeting '${targetIdOrName}': set allowcrosscontainerhooks=true to permit cross-container label hooks`,
+        );
+    }
+
     const targetContainer = dockerApi.getContainer(targetIdOrName);
 
     const selfId =
         selfContainerId ?? (await getSelfContainerId(dockerApi, log));
 
+    if (!selfId) {
+        if (!isSelfTarget) {
+            throw new Error(
+                `Refusing to execute ${hook.phase}-update cross-container exec hook targeting '${targetIdOrName}': unable to resolve WUD's own container id (set WUD_CONTAINER_ID)`,
+            );
+        }
+        if (isRunningInContainer()) {
+            throw new Error(
+                `Refusing to execute ${hook.phase}-update exec hook targeting '${targetIdOrName}': WUD is running in a container whose id could not be resolved (set WUD_CONTAINER_ID)`,
+            );
+        }
+    }
+
     let resolvedTargetId: string | undefined;
     if (typeof targetContainer.inspect === 'function') {
         const targetInspect = await targetContainer.inspect();
         resolvedTargetId = targetInspect?.Id;
+        if (!resolvedTargetId && !HEX_ID_REGEX.test(targetIdOrName) && selfId) {
+            throw new Error(
+                `Refusing to execute ${hook.phase}-update exec hook targeting '${targetIdOrName}': unable to verify target container id`,
+            );
+        }
     }
 
     const targetsWudSelf =
@@ -332,11 +399,27 @@ async function executeExecHook(
 async function executeTriggerHook(
     hook: Hook,
     container: Container,
-    triggerName: string,
-    log: Logger,
+    context: HookContext,
 ): Promise<void> {
-    const triggers = getState().trigger || {};
-    let targetTrigger = triggers[hook.trigger!];
+    const { triggerName, log } = context;
+    const activeTrace = hookTraceStorage.getStore();
+    const currentDepth = Math.max(
+        context.hookDepth ?? 0,
+        activeTrace?.depth ?? 0,
+    );
+    if (currentDepth >= MAX_HOOK_DEPTH) {
+        throw new Error(
+            `Refusing to execute ${hook.phase}-update trigger hook '${hook.trigger}': maximum hook recursion depth (${MAX_HOOK_DEPTH}) exceeded`,
+        );
+    }
+
+    const triggers = (getState().trigger || {}) as Record<
+        string,
+        RegisteredTriggerLike
+    >;
+    let targetTriggerId = hook.trigger!;
+    let targetTrigger: RegisteredTriggerLike | undefined =
+        triggers[targetTriggerId];
 
     if (!targetTrigger) {
         for (const [id, t] of Object.entries(triggers)) {
@@ -346,6 +429,7 @@ async function executeTriggerHook(
                 id.endsWith(`.${hook.trigger}`)
             ) {
                 targetTrigger = t;
+                targetTriggerId = id;
                 break;
             }
         }
@@ -353,6 +437,53 @@ async function executeTriggerHook(
 
     if (!targetTrigger) {
         throw new Error(`Trigger '${hook.trigger}' not found`);
+    }
+
+    const visitedTriggers = new Set<string>(activeTrace?.visitedTriggers ?? []);
+    if (triggerName) {
+        visitedTriggers.add(triggerName.toLowerCase());
+    }
+    const candidateKeys = [
+        targetTriggerId,
+        targetTrigger.name,
+        targetTrigger.type && targetTrigger.name
+            ? `${targetTrigger.type}.${targetTrigger.name}`
+            : undefined,
+    ]
+        .filter((k): k is string => Boolean(k))
+        .map((k) => k.toLowerCase());
+
+    if (candidateKeys.some((key) => visitedTriggers.has(key))) {
+        throw new Error(
+            `Refusing to execute ${hook.phase}-update trigger hook '${hook.trigger}': trigger cycle detected`,
+        );
+    }
+
+    if (hook.source === 'label') {
+        const supportsSimulation =
+            typeof targetTrigger.supportsSimulation === 'function' &&
+            targetTrigger.supportsSimulation() === true;
+        const isMutating =
+            typeof targetTrigger.isMutating === 'function'
+                ? targetTrigger.isMutating()
+                : ['docker', 'dockercompose', 'nomad', 'command'].includes(
+                      (targetTrigger.type || '').toLowerCase(),
+                  );
+
+        if (!supportsSimulation || isMutating) {
+            throw new Error(
+                `Refusing to execute label-defined ${hook.phase}-update trigger hook targeting non-notification trigger '${hook.trigger}'`,
+            );
+        }
+
+        if (
+            typeof targetTrigger.isTriggerEnabled !== 'function' ||
+            !targetTrigger.isTriggerEnabled(container)
+        ) {
+            throw new Error(
+                `Refusing to execute label-defined ${hook.phase}-update trigger hook targeting '${hook.trigger}': trigger is not enabled for container '${container.name}'`,
+            );
+        }
     }
 
     log.info(
@@ -370,6 +501,9 @@ async function executeTriggerHook(
         },
     };
 
+    const nextVisited = new Set<string>(visitedTriggers);
+    candidateKeys.forEach((key) => nextVisited.add(key));
+
     const timeoutMs = hook.timeout || 60000;
     let timer: NodeJS.Timeout;
     const timeoutPromise = new Promise<never>((_, reject) => {
@@ -384,7 +518,13 @@ async function executeTriggerHook(
 
     try {
         await Promise.race([
-            targetTrigger.trigger(enrichedContainer),
+            hookTraceStorage.run(
+                {
+                    depth: currentDepth + 1,
+                    visitedTriggers: nextVisited,
+                },
+                () => targetTrigger!.trigger(enrichedContainer),
+            ),
             timeoutPromise,
         ]);
     } finally {
@@ -459,6 +599,20 @@ export class HookManager {
         );
 
         for (const hook of hooks) {
+            if (hook.source === 'label') {
+                if (context.allowLabelHooks === false) {
+                    context.log.warn(
+                        `[Hook ${phase}] Skipping label-defined ${hook.type} hook for container '${container.name}' because label hooks are disabled`,
+                    );
+                    continue;
+                }
+                if (context.labelProvenanceVerified !== true) {
+                    throw new Error(
+                        `Refusing to execute label-defined ${phase}-update ${hook.type} hook for container '${container.name}': container label provenance was not verified`,
+                    );
+                }
+            }
+
             if (hook.type === 'exec') {
                 if (!context.dockerApi) {
                     throw new Error(
@@ -469,17 +623,10 @@ export class HookManager {
                     hook,
                     container,
                     context.dockerApi,
-                    context.triggerName,
-                    context.log,
-                    context.selfContainerId,
+                    context,
                 );
             } else if (hook.type === 'trigger') {
-                await executeTriggerHook(
-                    hook,
-                    container,
-                    context.triggerName,
-                    context.log,
-                );
+                await executeTriggerHook(hook, container, context);
             }
         }
     }
