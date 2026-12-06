@@ -45,6 +45,7 @@ const buildTrigger = ({
     restoreBackupFails = false,
     gateThrowsFor = null,
     stopNotRunningFor = null,
+    stopErrorByService = {},
     pruneDisabled = false,
     archiveMissingFor = null,
     archiveRemoveFailsFor = null,
@@ -191,6 +192,10 @@ const buildTrigger = ({
             Promise.reject(new Error('container is not running')),
         );
     }
+
+    Object.entries(stopErrorByService).forEach(([name, err]) => {
+        newContainers[name].stop = jest.fn(() => Promise.reject(err));
+    });
 
     if (archiveRemoveFailsFor) {
         archives[archiveRemoveFailsFor].remove = jest.fn(() =>
@@ -624,6 +629,126 @@ test('should tolerate an already-stopped new container during the revert', async
     expect(result).toBe(false);
     expect(archives.web.rename).toHaveBeenCalled();
     expect(emitSpy.mock.calls[0][0].status).toEqual('succeeded');
+});
+
+test('should tolerate a Docker Engine HTTP 304 already-stopped error during the revert', async () => {
+    const docker304Error = Object.assign(
+        new Error('(HTTP code 304) container already stopped -  '),
+        {
+            statusCode: 304,
+            reason: 'container already stopped',
+        },
+    );
+    const { trigger, archives, newContainers } = buildTrigger({
+        services: [
+            {
+                container: { name: 'web', rollbackEnabled: true },
+                health: 'unhealthy',
+            },
+        ],
+        stopErrorByService: { web: docker304Error },
+    });
+    const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+
+    const result = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [{ name: 'web', rollbackEnabled: true }],
+        [{ current: 'app:1', update: 'app:2' }],
+    );
+
+    expect(result).toBe(false);
+    expect(newContainers.web.remove).toHaveBeenCalledWith({ force: true });
+    expect(archives.web.rename).toHaveBeenCalledWith({ name: 'web' });
+    expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalledWith(
+        composeFile,
+    );
+    expect(emitSpy.mock.calls[0][0].status).toEqual('succeeded');
+});
+
+test('should tolerate an HTTP 304 error with an empty message during the revert', async () => {
+    const { trigger, archives } = buildTrigger({
+        services: [
+            {
+                container: { name: 'web', rollbackEnabled: true },
+                health: 'unhealthy',
+            },
+        ],
+        stopErrorByService: {
+            web: Object.assign(new Error(''), { statusCode: 304 }),
+        },
+    });
+    const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+
+    const result = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [{ name: 'web', rollbackEnabled: true }],
+        [{ current: 'app:1', update: 'app:2' }],
+    );
+
+    expect(result).toBe(false);
+    expect(archives.web.rename).toHaveBeenCalledWith({ name: 'web' });
+    expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalledWith(
+        composeFile,
+    );
+    expect(emitSpy.mock.calls[0][0].status).toEqual('succeeded');
+});
+
+test('should tolerate a case-insensitive already-stopped message during the revert', async () => {
+    const { trigger, archives } = buildTrigger({
+        services: [
+            {
+                container: { name: 'web', rollbackEnabled: true },
+                health: 'unhealthy',
+            },
+        ],
+        stopErrorByService: {
+            web: new Error('Container ALREADY STOPPED'),
+        },
+    });
+    const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+
+    const result = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [{ name: 'web', rollbackEnabled: true }],
+        [{ current: 'app:1', update: 'app:2' }],
+    );
+
+    expect(result).toBe(false);
+    expect(archives.web.rename).toHaveBeenCalledWith({ name: 'web' });
+    expect(emitSpy.mock.calls[0][0].status).toEqual('succeeded');
+});
+
+test('should fail to revert a service when stopping its new container fails with a genuine error', async () => {
+    const serverError = Object.assign(
+        new Error('(HTTP code 500) server error'),
+        { statusCode: 500 },
+    );
+    const { trigger, archives, newContainers } = buildTrigger({
+        services: [
+            {
+                container: { name: 'web', rollbackEnabled: true },
+                health: 'unhealthy',
+            },
+        ],
+        stopErrorByService: { web: serverError },
+    });
+    const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+
+    const result = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [{ name: 'web', rollbackEnabled: true }],
+        [{ current: 'app:1', update: 'app:2' }],
+    );
+
+    expect(result).toBe(false);
+    expect(newContainers.web.remove).not.toHaveBeenCalled();
+    expect(archives.web.rename).not.toHaveBeenCalled();
+    expect(trigger.restoreComposeFileFromBackup).not.toHaveBeenCalled();
+    expect(emitSpy.mock.calls[0][0].status).toEqual('failed');
 });
 
 test('should not fail the commit when an archive removal fails', async () => {
