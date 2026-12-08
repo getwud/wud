@@ -15,3 +15,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Handle Docker Engine HTTP 304 `container already stopped` errors during Docker and Docker Compose rollback so already-stopped replacement containers do not abort rollback (fixes #1630)
 - 🐛 [TRIGGER] Preserve supported HTML tags and valid entities when using `MESSAGEFORMAT=HTML` in the Telegram trigger while escaping unsupported tags, invalid attributes, malformed markup, and bare `&`, `<`, and `>` characters (fixes #1616)
 - 🐛 [TRIGGER] Persist image preload state across watch cycles, coalesce concurrent preload pulls, verify local image cache before re-pulling, and scope Docker Compose preloads to local matching stacks (fixes #1617)
+
+- 🚀 [CORE/UI] Add opt-in verified version evidence for supported image publishers, including numbered release aliases, source revisions, development builds, and component versions. Preserve configured tags, publisher metadata, and existing update detection (`WUD_VERSIONEVIDENCE_ENABLED=true`).

@@ -176,6 +176,7 @@
             <v-window-item v-if="container.result">
               <container-update
                 :result="container.result"
+                  :version-container="container"
                 :semver="container.image.tag.semver"
                 :update-kind="container.updateKind"
                 :update-available="container.updateAvailable"
@@ -190,7 +191,7 @@
               <container-triggers :container="container" />
             </v-window-item>
             <v-window-item>
-              <container-image :image="container.image" />
+              <container-image :image="container.image" :version-container="container" />
             </v-window-item>
             <v-window-item>
               <container-detail :container="container" />

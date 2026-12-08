@@ -1,3 +1,4 @@
+import { resolvedVersion } from "./versionEvidence";
 import { dateTime as defaultDateTime, short as defaultShort } from "@/filters";
 
 export interface VersionFilters {
@@ -121,7 +122,10 @@ export function formatCurrentVersion(
   container?: VersionContainerLike | null,
 ): FormattedCurrentVersion {
   const primary = container?.image?.tag?.value?.trim() ?? "";
-  const rawVersion = container?.image?.version?.trim() || undefined;
+  const rawVersion =
+    resolvedVersion(container, "installed") ||
+    container?.image?.version?.trim() ||
+    undefined;
   const secondary =
     rawVersion && isDistinctVersion(rawVersion, primary) ? rawVersion : undefined;
 
@@ -173,15 +177,27 @@ export function formatNewVersion(
       : "unknown";
     const fullDigest = rawDigest || undefined;
 
-    const resultVersion = container.result?.version?.trim() || undefined;
-    const localVersion = container.image?.version?.trim() || undefined;
+    const verifiedAvailable = resolvedVersion(container, "available");
+
+    const resultVersion =
+      verifiedAvailable ||
+      container.result?.version?.trim() ||
+      undefined;
+
+    const localVersion =
+      container.image?.version?.trim() || undefined;
+
     const tag = container.image?.tag?.value?.trim() || undefined;
 
     if (resultVersion && isDistinctVersion(resultVersion, tag)) {
+      // Verified provenance identifies the image version, not
+      // whether its contents are merely a rebuild. Keep the
+      // underlying update classification unchanged.
       const isRebuild =
-        container.updateKind?.semverDiff === "rebuild" ||
-        (Boolean(localVersion) &&
-          normalizeVersion(resultVersion) === normalizeVersion(localVersion));
+        !verifiedAvailable &&
+        (container.updateKind?.semverDiff === "rebuild" ||
+          (Boolean(localVersion) &&
+            normalizeVersion(resultVersion) === normalizeVersion(localVersion)));
 
       if (isRebuild) {
         return {
@@ -202,7 +218,8 @@ export function formatNewVersion(
         primary: resultVersion,
         secondary: rawDigest ? shortDigest : undefined,
         inlineLabel: resultVersion,
-        copyValue: resultVersion,
+        copyValue:
+          verifiedAvailable && fullDigest ? fullDigest : resultVersion,
         isRebuild: false,
         isDigest: true,
         fullDigest,

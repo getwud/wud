@@ -91,6 +91,13 @@ class Hub extends Custom {
             },
         };
 
+        if (requestOptions.responseType === 'arraybuffer') {
+            axiosConfig.signal = requestOptions.signal;
+            axiosConfig.timeout = 12000;
+            axiosConfig.maxContentLength = 65536;
+            axiosConfig.maxRedirects = 0;
+        }
+
         // Add Authorization if any
         const credentials = this.getAuthCredentials();
         if (credentials) {

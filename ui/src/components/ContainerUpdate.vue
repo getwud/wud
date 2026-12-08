@@ -88,11 +88,30 @@
           </v-tooltip>
         </v-list-item-subtitle>
       </v-list-item>
+      <v-list-item v-if="versionDetails">
+        <template v-slot:prepend>
+          <v-icon color="secondary">mdi-check-decagram</v-icon>
+        </template>
+        <v-list-item-title>{{ versionDetails.title }}</v-list-item-title>
+        <v-list-item-subtitle>{{ versionDetails.label }}</v-list-item-subtitle>
+        <v-list-item-subtitle v-if="versionDetails.releaseTag">
+          Release: {{ versionDetails.releaseTag }}
+        </v-list-item-subtitle>
+        <v-list-item-subtitle
+          v-if="versionDetails.revision"
+          :title="versionDetails.revision"
+        >
+          Commit: {{ versionDetails.revision.slice(0, 12) }}
+        </v-list-item-subtitle>
+        <v-list-item-subtitle v-if="versionDetails.created">
+          Built: {{ $filters.dateTime(versionDetails.created) }}
+        </v-list-item-subtitle>
+      </v-list-item>
       <v-list-item v-if="result.version">
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-package-variant</v-icon>
         </template>
-        <v-list-item-title>Version</v-list-item-title>
+        <v-list-item-title>Version (publisher metadata)</v-list-item-title>
         <v-list-item-subtitle>
           {{ result.version }}
         </v-list-item-subtitle>
@@ -164,12 +183,17 @@
 </template>
 
 <script lang="ts">
+import { resolvedVersionDetails } from "@/services/versionEvidence";
 import { defineComponent } from "vue";
 import { copyToClipboard } from "@/services/clipboard";
 
 export default defineComponent({
   emits: ["override-cooldown"],
   props: {
+    versionContainer: {
+      type: Object,
+      default: null,
+    },
     canWrite: {
       type: Boolean,
       default: true,
@@ -213,6 +237,12 @@ export default defineComponent({
     },
   },
   computed: {
+    versionDetails() {
+      return resolvedVersionDetails(
+        this.versionContainer,
+        "available",
+      );
+    },
     updateKindFormatted() {
       let kind = "Unknown";
       if (this.updateKind) {

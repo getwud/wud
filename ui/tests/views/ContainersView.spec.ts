@@ -834,6 +834,10 @@ describe('ContainersView', () => {
       expect(onSpy).toHaveBeenCalledWith('wud:container-removed', expect.any(Function));
       expect(onSpy).toHaveBeenCalledWith('wud:container-report', expect.any(Function));
       expect(onSpy).toHaveBeenCalledWith('wud:watch-stop', expect.any(Function));
+      expect(onSpy).toHaveBeenCalledWith(
+        'wud:version-evidence-changed',
+        expect.any(Function),
+      );
 
       testWrapper.unmount();
 
@@ -842,6 +846,10 @@ describe('ContainersView', () => {
       expect(offSpy).toHaveBeenCalledWith('wud:container-removed', expect.any(Function));
       expect(offSpy).toHaveBeenCalledWith('wud:container-report', expect.any(Function));
       expect(offSpy).toHaveBeenCalledWith('wud:watch-stop', expect.any(Function));
+      expect(offSpy).toHaveBeenCalledWith(
+        'wud:version-evidence-changed',
+        expect.any(Function),
+      );
 
       onSpy.mockRestore();
       offSpy.mockRestore();
@@ -908,6 +916,40 @@ describe('ContainersView', () => {
       wrapper.vm.onSseContainerReport(report);
       const found = wrapper.vm.containers.find((c: any) => c.id === '1');
       expect(found.displayName).toBe('Container 1 Reported');
+    });
+
+    it('refreshes the open drawer when new evidence is available', async () => {
+      const { getAllContainers } = require('@/services/container');
+
+      const existing = wrapper.vm.containers[0];
+
+      const original = {
+        ...existing,
+        image: {
+          ...existing.image,
+          tag: {
+            value: '2',
+            semver: false,
+          },
+        },
+      };
+
+      const refreshed = {
+        ...original,
+        versionEvidence: {
+          channel: original.image.tag.value,
+          installed: { version: '2.5.13' },
+        },
+      };
+
+      wrapper.vm.selectedContainer = original;
+
+      getAllContainers.mockResolvedValueOnce([refreshed]);
+
+      await wrapper.vm.refreshContainers();
+
+      expect(wrapper.vm.containers[0]).toEqual(refreshed);
+      expect(wrapper.vm.selectedContainer).toEqual(refreshed);
     });
 
     it('reconciles containers on onSseWatchStop', async () => {

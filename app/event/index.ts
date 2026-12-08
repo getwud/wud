@@ -283,3 +283,21 @@ export function setMaxListeners(maxListeners: number): void {
 export function getMaxListeners(): number {
     return eventEmitter.getMaxListeners();
 }
+
+/**
+ * Optional version evidence changed.
+ * This is a display-only invalidation signal.
+ */
+const WUD_VERSION_EVIDENCE_CHANGED = 'wud:version-evidence-changed';
+
+export function emitVersionEvidenceChanged(): void {
+    eventEmitter.emit(WUD_VERSION_EVIDENCE_CHANGED, {});
+}
+
+export function registerVersionEvidenceChanged(handler: () => void): void {
+    eventEmitter.on(WUD_VERSION_EVIDENCE_CHANGED, handler);
+}
+
+export function unregisterVersionEvidenceChanged(handler: () => void): void {
+    eventEmitter.off(WUD_VERSION_EVIDENCE_CHANGED, handler);
+}
