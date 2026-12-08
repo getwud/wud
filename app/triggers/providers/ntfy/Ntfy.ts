@@ -1,6 +1,22 @@
+import { openMeaningfulNotificationState } from '../../meaningfulNotificationState';
 import axios, { AxiosRequestConfig } from 'axios';
 import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
+import type { ContainerReport } from '../Trigger';
+import * as event from '../../../event';
+import * as storeContainer from '../../../store/container';
+import {
+    classificationEnabled,
+    readUpdateClassification,
+} from '../../../watchers/classificationRuntime';
+import { classificationTarget } from '../../../watchers/updateClassification';
+import {
+    MeaningfulNotificationQueue,
+    notificationEvidence,
+    notificationSummary,
+    requiresClassification,
+} from '../../meaningfulNotifications';
+import type { NotificationClaim } from '../../meaningfulNotifications';
 
 export interface NtfyAuthConfiguration {
     user?: string;
@@ -16,6 +32,7 @@ export interface NtfyConfiguration extends TriggerConfiguration {
     icon?: string;
     click?: string;
     markdown?: boolean;
+    meaningfulonly?: boolean;
     auth?: NtfyAuthConfiguration;
 }
 
@@ -35,6 +52,322 @@ export interface NtfyMessageBody {
  */
 class Ntfy extends Trigger {
     public configuration: NtfyConfiguration = {};
+
+    private meaningfulQueue = new MeaningfulNotificationQueue(
+        readUpdateClassification,
+    );
+
+    private readonly meaningfulSummaries = new WeakMap<Container, string>();
+
+    private classificationStopped = false;
+    private evidenceSubscribed = false;
+    private flushing = false;
+    private flushRequested = false;
+
+    private meaningfulOnly(): boolean {
+        return this.configuration.meaningfulonly === true;
+    }
+
+    private readonly evidenceChanged = () => {
+        void this.flushMeaningfulNotifications();
+    };
+
+    async init(): Promise<void> {
+        this.classificationStopped = false;
+
+        if (
+            this.meaningfulOnly() &&
+            this.configuration.auto &&
+            this.getSubscribedEvents().includes('available')
+        ) {
+            this.restoreMeaningfulNotifications();
+        }
+
+        await super.init();
+
+        if (
+            this.meaningfulOnly() &&
+            this.configuration.auto &&
+            this.getSubscribedEvents().includes('available')
+        ) {
+            if (!classificationEnabled()) {
+                this.log.warn(
+                    'meaningfulonly requires update classification; digest notifications will be withheld until evidence is enabled',
+                );
+            }
+
+            if (!this.evidenceSubscribed) {
+                event.registerVersionEvidenceChanged(this.evidenceChanged);
+
+                this.evidenceSubscribed = true;
+            }
+        }
+    }
+
+    private restoreMeaningfulNotifications(): void {
+        try {
+            const storage = openMeaningfulNotificationState({
+                id: this.getId(),
+                url: this.configuration.url ?? '',
+                topic: this.configuration.topic ?? '',
+            });
+
+            const queue = new MeaningfulNotificationQueue(
+                readUpdateClassification,
+                Date.now,
+                (entries) => {
+                    try {
+                        storage.save(entries);
+                    } catch {
+                        this.log.warn(
+                            'Unable to persist meaningful notification state',
+                        );
+                    }
+                },
+            );
+
+            try {
+                queue.restore(storage.load());
+            } catch {
+                this.log.warn(
+                    'Unable to restore meaningful notification state',
+                );
+            }
+
+            this.meaningfulQueue = queue;
+        } catch {
+            this.log.warn(
+                'Meaningful notification persistence unavailable; using in-memory state',
+            );
+        }
+    }
+
+    async deregisterComponent(): Promise<void> {
+        this.classificationStopped = true;
+
+        if (this.evidenceSubscribed) {
+            event.unregisterVersionEvidenceChanged(this.evidenceChanged);
+
+            this.evidenceSubscribed = false;
+        }
+
+        this.meaningfulQueue = new MeaningfulNotificationQueue(
+            readUpdateClassification,
+        );
+
+        await super.deregisterComponent();
+    }
+
+    private readonly meaningfulEligible = (container: Container): boolean => {
+        return (
+            container.updateAvailable === true &&
+            container.error === undefined &&
+            !container.isSnoozed &&
+            requiresClassification(container) &&
+            this.getSubscribedEvents(container).includes('available') &&
+            this.isTriggerContainerMatch(container)
+        );
+    };
+
+    /**
+     * Automatic availability reports only. Direct trigger
+     * calls and update lifecycle notifications bypass this.
+     */
+    async handleContainerReport(report: ContainerReport): Promise<void> {
+        if (!this.meaningfulOnly()) {
+            return super.handleContainerReport(report);
+        }
+
+        if (this.classificationStopped || !report?.container) {
+            return;
+        }
+
+        this.meaningfulQueue.observe(
+            report,
+            this.configuration.once === true,
+            this.meaningfulEligible,
+        );
+
+        if (!requiresClassification(report.container)) {
+            await super.handleContainerReport(report);
+        }
+
+        await this.flushMeaningfulNotifications();
+    }
+
+    async handleContainerReports(reports: ContainerReport[]): Promise<void> {
+        if (!this.meaningfulOnly()) {
+            return super.handleContainerReports(reports);
+        }
+
+        if (this.classificationStopped) return;
+
+        const ordinary: ContainerReport[] = [];
+
+        for (const report of reports) {
+            if (!report?.container) continue;
+
+            this.meaningfulQueue.observe(
+                report,
+                this.configuration.once === true,
+                this.meaningfulEligible,
+            );
+
+            if (!requiresClassification(report.container)) {
+                ordinary.push(report);
+            }
+        }
+
+        if (ordinary.length > 0) {
+            await super.handleContainerReports(ordinary);
+        }
+
+        await this.flushMeaningfulNotifications();
+    }
+
+    /**
+     * Recheck the exact current candidate before sending.
+     * Never deliver evidence for a removed, updated,
+     * snoozed or otherwise ineligible container.
+     */
+    private prepareClaim(claim: NotificationClaim): Container | undefined {
+        if (this.classificationStopped) return undefined;
+
+        const current = storeContainer.getContainer(claim.container.id);
+
+        if (
+            !current ||
+            !this.meaningfulEligible(current) ||
+            classificationTarget(current)?.key !==
+                classificationTarget(claim.container)?.key
+        ) {
+            return undefined;
+        }
+
+        const evidence = readUpdateClassification(current);
+
+        if (!evidence || !notificationEvidence(evidence)) {
+            return undefined;
+        }
+
+        const copy = structuredClone(current);
+
+        this.meaningfulSummaries.set(copy, notificationSummary(evidence));
+
+        return copy;
+    }
+
+    private async deliverClaims(claims: NotificationClaim[]): Promise<void> {
+        if (this.configuration.mode?.toLowerCase() === 'batch') {
+            const prepared: Container[] = [];
+            const accepted: NotificationClaim[] = [];
+
+            try {
+                for (const claim of claims) {
+                    const container = this.prepareClaim(claim);
+
+                    if (!container) {
+                        claim.finish(false);
+                        continue;
+                    }
+
+                    prepared.push(container);
+                    accepted.push(claim);
+                }
+
+                if (prepared.length > 0) {
+                    await this.triggerBatch(prepared);
+
+                    accepted.forEach((claim) => claim.finish(true));
+                }
+            } catch {
+                claims.forEach((claim) => claim.finish(false));
+
+                this.log.warn(
+                    'Deferred ntfy batch delivery failed; retained for retry',
+                );
+            }
+
+            return;
+        }
+
+        for (const claim of claims) {
+            try {
+                const container = this.prepareClaim(claim);
+
+                if (!container) {
+                    claim.finish(false);
+                    continue;
+                }
+
+                await this.trigger(container);
+
+                claim.finish(true);
+
+                this.increasePrometheusTriggerCounter('success');
+            } catch {
+                claim.finish(false);
+
+                this.log.warn(
+                    'Deferred ntfy delivery failed; retained for retry',
+                );
+
+                this.increasePrometheusTriggerCounter('error');
+            }
+        }
+    }
+
+    /**
+     * Share existing watcher/evidence events instead of
+     * creating an independent polling timer.
+     */
+    async flushMeaningfulNotifications(): Promise<void> {
+        if (
+            !this.meaningfulOnly() ||
+            this.classificationStopped ||
+            !classificationEnabled()
+        ) {
+            return;
+        }
+
+        if (this.flushing) {
+            this.flushRequested = true;
+            return;
+        }
+
+        this.flushing = true;
+
+        try {
+            do {
+                this.flushRequested = false;
+
+                const claims = this.meaningfulQueue.claim(
+                    storeContainer.getContainer,
+                    this.meaningfulEligible,
+                );
+
+                if (claims.length > 0) {
+                    await this.deliverClaims(claims);
+                }
+            } while (this.flushRequested && !this.classificationStopped);
+        } catch {
+            this.log.warn('Unable to process deferred ntfy notifications');
+        } finally {
+            this.flushing = false;
+        }
+    }
+
+    /**
+     * Add classification context only to claimed automatic
+     * notifications. Existing templates remain the prefix.
+     */
+    renderSimpleBody(container: Container): string {
+        const body = super.renderSimpleBody(container);
+
+        const summary = this.meaningfulSummaries.get(container);
+
+        return summary ? `${body}\n${summary}` : body;
+    }
 
     /**
      * Get the Trigger configuration schema.
@@ -70,6 +403,7 @@ class Ntfy extends Trigger {
                 .default(''),
             click: this.joi.string().allow(''),
             markdown: this.joi.boolean().default(false),
+            meaningfulonly: this.joi.boolean().optional(),
             auth: this.joi.object({
                 user: this.joi.string(),
                 password: this.joi.string(),
@@ -125,7 +459,11 @@ class Ntfy extends Trigger {
         if (this.configuration.markdown) {
             body.markdown = true;
         }
-        await this.sendHttpRequest(body);
+        if (this.meaningfulSummaries.has(container)) {
+            await this.sendHttpRequest(body, 15000);
+        } else {
+            await this.sendHttpRequest(body);
+        }
     }
 
     /**
@@ -158,7 +496,15 @@ class Ntfy extends Trigger {
         if (this.configuration.markdown) {
             body.markdown = true;
         }
-        await this.sendHttpRequest(body);
+        if (
+            containers.some((container) =>
+                this.meaningfulSummaries.has(container),
+            )
+        ) {
+            await this.sendHttpRequest(body, 15000);
+        } else {
+            await this.sendHttpRequest(body);
+        }
     }
 
     /**
@@ -208,7 +554,10 @@ class Ntfy extends Trigger {
      * @param body
      * @returns {Promise<unknown>}
      */
-    async sendHttpRequest(body: NtfyMessageBody): Promise<unknown> {
+    async sendHttpRequest(
+        body: NtfyMessageBody,
+        timeout?: number,
+    ): Promise<unknown> {
         const options: AxiosRequestConfig = {
             method: 'POST',
             url: this.configuration.url,
@@ -216,6 +565,7 @@ class Ntfy extends Trigger {
                 'Content-Type': 'application/json',
             },
             data: body,
+            ...(timeout !== undefined ? { timeout } : {}),
         };
         if (
             this.configuration.auth &&

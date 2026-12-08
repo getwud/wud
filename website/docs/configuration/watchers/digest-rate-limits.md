@@ -241,3 +241,19 @@ completes and refreshes the container list.
 When evidence cannot be verified, WUD retains its normal
 metadata display. Missing evidence does not imply that an
 image is unsafe, unchanged, or out of date.
+
+---
+
+## 6. Meaningful Update Classification
+
+Enable `WUD_UPDATECLASSIFICATION_ENABLED=true` on the WUD service. Disabled by default.
+
+Classification distinguishes identical platform images, application updates, dependency updates, combined updates, security updates, and unverified changes. Pending evidence is displayed separately.
+
+Supported evidence includes immutable image identities, LinuxServer package inventories, publisher releases, SPDX attestations, and inherited base image layers. Selected Alpine package changes are assessed against OSV and the official Alpine security database.
+
+Security evidence may be incomplete and does not establish that an image is free of vulnerabilities. Publisher signatures are not verified.
+
+The container list and update drawer display available evidence. Existing tags, update detection, and automatic update actions remain unchanged.
+
+Evidence resolution uses bounded caches, request budgets, deadlines, and a shared scheduler. Unsupported updates retain their original metadata. Image filesystem layers are not downloaded.

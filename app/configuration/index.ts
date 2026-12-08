@@ -217,3 +217,19 @@ export function getVersionEvidenceConfiguration(): { enabled: boolean } {
 
     return result.value;
 }
+
+/**
+ * Optional meaningful update classification.
+ * Disabled by default to preserve existing monitoring.
+ */
+export function getUpdateClassificationConfiguration(): { enabled: boolean } {
+    const schema = joi.object({
+        enabled: joi.boolean().default(false),
+    });
+
+    const result = schema.validate(get('wud.updateclassification', wudEnvVars));
+
+    if (result.error) throw result.error;
+
+    return result.value;
+}

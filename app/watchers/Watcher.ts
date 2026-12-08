@@ -1,7 +1,7 @@
 import Component from '../registry/Component';
 import { Container } from '../model/container';
 import * as event from '../event';
-import { scheduleVersionEvidence } from './versionEvidence';
+import { scheduleEvidence } from './classificationRuntime';
 
 export interface ReconcileOptions {
     /** Previous container ID that was superseded or replaced */
@@ -103,7 +103,7 @@ abstract class Watcher extends Component {
         this.containerChecks.set(container.id, check);
         try {
             const report = await check;
-            scheduleVersionEvidence(report?.container);
+            scheduleEvidence(report?.container);
             return report;
         } finally {
             if (this.containerChecks.get(container.id) === check)

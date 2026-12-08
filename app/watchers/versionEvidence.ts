@@ -1,3 +1,5 @@
+import { sharedEvidenceJobGate } from './evidenceScheduler';
+import type { EvidenceJobGate } from './evidenceScheduler';
 import * as event from '../event';
 import axios from 'axios';
 import type { Container, ContainerImage } from '../model/container';
@@ -69,6 +71,29 @@ const POLICIES: Readonly<Record<string, PublisherPolicy>> = {
         },
     },
 };
+
+/**
+ * Share the existing verified release policies with optional
+ * update classification without duplicating publisher rules.
+ */
+export function classificationReleasePolicy(image: ContainerImage) {
+    const policy = POLICIES[`${image.registry.url}/${image.name}`];
+
+    if (
+        !policy?.release ||
+        !policy.github ||
+        policy.channel !== image.tag.value ||
+        image.upstream
+    ) {
+        return undefined;
+    }
+
+    return {
+        registryType: policy.registryType,
+        github: policy.github,
+        release: { ...policy.release },
+    };
+}
 
 const MAX_ENTRIES = 128;
 const MIN_JOB_INTERVAL = 60_000;
@@ -313,6 +338,7 @@ export class VersionEvidenceCache {
     constructor(
         private readonly resolve: (target: Target) => Promise<ResolvedVersions>,
         private readonly clock = Date.now,
+        private readonly gate?: EvidenceJobGate,
     ) {}
 
     private entry(target: Target, role: Role): CacheEntry | undefined {
@@ -423,7 +449,11 @@ export class VersionEvidenceCache {
             this.pending.delete(oldest);
         }
 
-        if (this.busy || now < this.nextJob) {
+        if (
+            this.busy ||
+            now < this.nextJob ||
+            (this.gate && !this.gate.canStart(now))
+        ) {
             return undefined;
         }
 
@@ -445,6 +475,8 @@ export class VersionEvidenceCache {
 
         if (!job) return undefined;
 
+        const releasePermit = this.gate?.start(now);
+
         this.busy = true;
         this.nextJob = now + MIN_JOB_INTERVAL;
 
@@ -458,11 +490,16 @@ export class VersionEvidenceCache {
             })
             .finally(() => {
                 this.busy = false;
+                releasePermit?.();
             });
     }
 }
 
-const cache = new VersionEvidenceCache(resolveTarget);
+const cache = new VersionEvidenceCache(
+    resolveTarget,
+    Date.now,
+    sharedEvidenceJobGate,
+);
 
 function enabled(): boolean {
     try {
@@ -474,16 +511,18 @@ function enabled(): boolean {
 
 export function scheduleVersionEvidence(
     container: Container | undefined,
-): void {
-    if (container && enabled()) {
-        const request = cache.request(container);
+): boolean {
+    if (!container || !enabled()) return false;
 
-        if (request) {
-            void request
-                .then(() => event.emitVersionEvidenceChanged())
-                .catch(() => undefined);
-        }
-    }
+    const request = cache.request(container);
+
+    if (!request) return false;
+
+    void request
+        .then(() => event.emitVersionEvidenceChanged())
+        .catch(() => undefined);
+
+    return true;
 }
 
 export function withVersionEvidence(container: Container): Container & {

@@ -304,6 +304,9 @@
                     </template>
                     <span class="text-caption">{{ getFormattedNewVersion(item.raw || item).fullDigest || getFormattedNewVersion(item.raw || item).secondary }}</span>
                   </v-tooltip>
+                  <ContainerClassificationSummary
+                    :container="item.raw || item"
+                  />
                 </div>
               </template>
               <template v-else-if="(item.raw ? item.raw.isSnoozed : item.isSnoozed) || (item.raw ? item.raw.snoozedVersion : item.snoozedVersion)">
@@ -750,9 +753,11 @@ import {
   VersionFilters,
 } from "@/services/version";
 import { defineComponent } from "vue";
+import ContainerClassificationSummary from "@/components/ContainerClassificationSummary.vue";
 
 export default defineComponent({
   components: {
+    ContainerClassificationSummary,
     ContainerFilter,
     ContainerDetail,
     ContainerError,

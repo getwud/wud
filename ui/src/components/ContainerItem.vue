@@ -121,6 +121,9 @@
               <span class="text-caption">{{ newVersionTooltip }}</span>
             </v-tooltip>
           </span>
+          <ContainerClassificationSummary
+            :container="container"
+          />
         </div>
         
         <v-spacer />
@@ -352,6 +355,7 @@ import ContainerUpdate from "@/components/ContainerUpdate.vue";
 import ContainerUpdateDialog from "@/components/ContainerUpdateDialog.vue";
 import IconRenderer from "@/components/IconRenderer.vue";
 import { defineComponent } from "vue";
+import ContainerClassificationSummary from "@/components/ContainerClassificationSummary.vue";
 
 export default defineComponent({
   setup() {
@@ -359,6 +363,7 @@ export default defineComponent({
     return { smAndUp, mdAndUp };
   },
   components: {
+    ContainerClassificationSummary,
     ContainerDetail,
     ContainerError,
     ContainerImage,

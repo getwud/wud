@@ -23,6 +23,7 @@ const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 export interface VerifiedImageEvidence {
     identity: ImageIdentity;
     configBytes: Buffer;
+    manifestBytes?: Buffer;
 }
 
 type RawLookup = (
@@ -206,5 +207,6 @@ export async function resolveVerifiedImageEvidence(
             config: config.digest,
         },
         configBytes,
+        manifestBytes: raw,
     };
 }

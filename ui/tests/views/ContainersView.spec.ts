@@ -1155,6 +1155,68 @@ describe('ContainersView', () => {
       testWrapper.unmount();
     });
 
+    it('renders classification in the update column and rejects stale evidence', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const installed = `sha256:${'1'.repeat(64)}`;
+      const candidate = `sha256:${'2'.repeat(64)}`;
+      const container = {
+        id: 'classified-app',
+        displayName: 'Classified App',
+        watcher: 'local',
+        image: {
+          id: `sha256:${'a'.repeat(64)}`,
+          registry: { name: 'hub' },
+          tag: { value: 'latest' },
+          digest: { value: installed },
+        },
+        updateAvailable: true,
+        updateKind: {
+          kind: 'digest',
+          localValue: installed,
+          remoteValue: candidate,
+        },
+        result: {
+          tag: 'latest',
+          digest: candidate,
+        },
+        updateClassification: {
+          status: 'assessed',
+          installedReference: installed,
+          availableReference: candidate,
+          classification: 'dependency_update',
+          meaningful: true,
+          reason: 'Verified package changes',
+          changes: [
+            { package: 'openssl', type: 'apk', before: '1', after: '2' },
+          ],
+        },
+      };
+
+      testWrapper.vm.onRefreshAllContainers([container]);
+      await testWrapper.vm.$nextTick();
+
+      const selector = '[data-testid="update-classification-summary"]';
+      expect(testWrapper.get(selector).text()).toContain('Dependency update');
+      expect(testWrapper.get(selector).text()).toContain('1 package change');
+
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          ...container,
+          result: {
+            ...container.result,
+            digest: `sha256:${'3'.repeat(64)}`,
+          },
+        },
+      ]);
+
+      await testWrapper.vm.$nextTick();
+
+      expect(testWrapper.find(selector).exists()).toBe(false);
+      expect(testWrapper.vm.containers[0].updateAvailable).toBe(true);
+
+      testWrapper.unmount();
+    });
+
     it('renders OCI version subtext for floating tags and digest updates (#1607)', async () => {
       const testWrapper = mountWithSlotStubs();
       const fullDigest =

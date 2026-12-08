@@ -83,6 +83,7 @@ describe('Strict registry version evidence', () => {
         );
 
         expect(evidence.identity.manifest).toBe(digest(manifest));
+        expect(evidence.manifestBytes).toEqual(manifest);
         expect(evidence.identity.config).toBe(digest(config));
         expect(lookup).toHaveBeenCalledTimes(2);
     });
@@ -103,6 +104,7 @@ describe('Strict registry version evidence', () => {
         );
 
         expect(evidence.identity.manifest).toBe(digest(manifest));
+        expect(evidence.manifestBytes).toEqual(manifest);
 
         expect(lookup.mock.calls[1][0]).toBe(`manifests/${digest(manifest)}`);
     });

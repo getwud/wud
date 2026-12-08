@@ -57,6 +57,47 @@ describe('ContainerItem', () => {
     expect(wrapper.text()).toContain('hub');
   });
 
+  it('shows compact classification without changing update availability', async () => {
+    const installed = `sha256:${'1'.repeat(64)}`;
+    const candidate = `sha256:${'2'.repeat(64)}`;
+
+    await wrapper.setProps({
+      container: {
+        ...mockContainer,
+        image: {
+          ...mockContainer.image,
+          id: `sha256:${'a'.repeat(64)}`,
+          tag: { value: 'latest', semver: false },
+          digest: { value: installed },
+        },
+        result: {
+          tag: 'latest',
+          digest: candidate,
+        },
+        updateKind: {
+          kind: 'digest',
+          localValue: installed,
+          remoteValue: candidate,
+        },
+        updateClassification: {
+          status: 'assessed',
+          installedReference: installed,
+          availableReference: candidate,
+          classification: 'identical_platform_image',
+          meaningful: false,
+          reason: 'Verified identical platform image',
+          changes: [],
+        },
+      },
+    });
+
+    expect(
+      wrapper.get('[data-testid="update-classification-summary"]').text(),
+    ).toContain('Identical platform image');
+
+    expect(wrapper.vm.container.updateAvailable).toBe(true);
+  });
+
   it('displays stack chip when container has stack', async () => {
     await wrapper.setProps({
       container: {

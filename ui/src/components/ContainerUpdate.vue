@@ -179,15 +179,21 @@
       </v-list-item>
     </v-list>
     <v-card-text v-else>No update available</v-card-text>
+    <ContainerClassification
+      v-if="updateAvailable && !isSnoozed && !upstream"
+      :container="versionContainer"
+    />
   </div>
 </template>
 
 <script lang="ts">
 import { resolvedVersionDetails } from "@/services/versionEvidence";
 import { defineComponent } from "vue";
+import ContainerClassification from "@/components/ContainerClassification.vue";
 import { copyToClipboard } from "@/services/clipboard";
 
 export default defineComponent({
+  components: { ContainerClassification },
   emits: ["override-cooldown"],
   props: {
     versionContainer: {
