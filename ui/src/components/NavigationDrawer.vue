@@ -215,22 +215,36 @@
 
             <v-divider class="my-2 opacity-50" />
 
-            <!-- Theme Item: click to cycle light / dark / follow system -->
+            <!-- Theme Item: light / dark / follow system -->
             <v-list-item rounded="md" class="px-3">
               <template v-slot:prepend>
                 <v-icon icon="mdi-palette-outline" class="mr-2" size="20" />
               </template>
               <v-list-item-title class="text-body-2">Theme</v-list-item-title>
               <template v-slot:append>
-                <v-btn
-                  :icon="themeIcon"
-                  variant="text"
-                  size="small"
-                  density="comfortable"
-                  :title="themeLabel"
-                  :aria-label="themeLabel"
-                  @click="cycleThemePreference"
-                />
+                <v-btn-toggle
+                  :model-value="themePreference"
+                  @update:model-value="setThemePreference"
+                  mandatory
+                  divided
+                  density="compact"
+                  variant="outlined"
+                  rounded="lg"
+                  color="primary"
+                >
+                  <v-btn value="light" icon size="small" aria-label="Light theme">
+                    <v-icon icon="mdi-weather-sunny" />
+                    <v-tooltip activator="parent" location="top">Light</v-tooltip>
+                  </v-btn>
+                  <v-btn value="dark" icon size="small" aria-label="Dark theme">
+                    <v-icon icon="mdi-weather-night" />
+                    <v-tooltip activator="parent" location="top">Dark</v-tooltip>
+                  </v-btn>
+                  <v-btn value="system" icon size="small" aria-label="System theme">
+                    <v-icon icon="mdi-theme-light-dark" />
+                    <v-tooltip activator="parent" location="top">System</v-tooltip>
+                  </v-btn>
+                </v-btn-toggle>
               </template>
             </v-list-item>
 
@@ -306,7 +320,6 @@ import {
   getStoredThemePreference,
   isThemePreference,
   storeThemePreference,
-  THEME_PREFERENCES,
   themePreference,
 } from "@/services/theme";
 import { getLogIcon } from "@/services/log";
@@ -373,12 +386,6 @@ export default defineComponent({
       });
     });
 
-    const themeIcon = computed(() => {
-      if (themePreference.value === "dark") return "mdi-weather-night";
-      if (themePreference.value === "system") return "mdi-theme-light-dark";
-      return "mdi-weather-sunny";
-    });
-
     const setThemePreference = (value: unknown) => {
       if (!isThemePreference(value)) {
         return;
@@ -388,18 +395,6 @@ export default defineComponent({
       if (props.user) {
         updatePreferences({ theme: value }).catch(() => {});
       }
-    };
-
-    const themeLabel = computed(() => {
-      if (themePreference.value === "dark") return "Theme: Dark";
-      if (themePreference.value === "system") return "Theme: System";
-      return "Theme: Light";
-    });
-
-    // Light -> Dark -> System -> Light
-    const cycleThemePreference = () => {
-      const index = THEME_PREFERENCES.indexOf(themePreference.value);
-      setThemePreference(THEME_PREFERENCES[(index + 1) % THEME_PREFERENCES.length]);
     };
 
     const performLogout = async () => {
@@ -479,13 +474,10 @@ export default defineComponent({
     return {
       mini,
       themePreference,
-      themeIcon,
-      themeLabel,
       containerIcon: getContainerIcon(),
       logIcon: getLogIcon(),
       configurationItemsSorted,
       setThemePreference,
-      cycleThemePreference,
       logout: performLogout,
       userName,
       userRole,

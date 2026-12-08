@@ -9,6 +9,7 @@ import {
 describe('theme service', () => {
   beforeEach(() => {
     localStorage.clear();
+    themePreference.value = 'light';
   });
 
   describe('isThemePreference', () => {

@@ -68,14 +68,14 @@
               hide-details
             >
               <v-radio
-                label="Dark theme"
-                value="dark"
+                label="Light theme"
+                value="light"
                 color="primary"
                 class="mb-2"
               ></v-radio>
               <v-radio
-                label="Light theme"
-                value="light"
+                label="Dark theme"
+                value="dark"
                 color="primary"
                 class="mb-2"
               ></v-radio>
@@ -554,9 +554,14 @@ export default defineComponent({
       try {
         profile.value = await getProfile();
         const preference = profile.value?.preferences?.theme;
-        selectedTheme.value = isThemePreference(preference)
-          ? preference
-          : getStoredThemePreference();
+        if (isThemePreference(preference)) {
+          // The saved preference may have been changed in another tab or device:
+          // apply it, so the active theme, radio and drawer stay in sync.
+          applyThemePreference(theme, preference);
+          storeThemePreference(preference);
+        } else {
+          selectedTheme.value = getStoredThemePreference();
+        }
         tokens.value = await listTokens();
       } catch (e: any) {
         notify(e.message || 'Failed to load profile', 'error');

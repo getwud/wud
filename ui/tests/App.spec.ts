@@ -3,6 +3,7 @@ import { reactive, nextTick } from 'vue';
 import App from '@/App.vue';
 import { getUser } from '@/services/auth';
 import { eventService } from '@/services/event';
+import { themePreference } from '@/services/theme';
 
 const mockRoute = reactive({
   name: 'home',
@@ -49,6 +50,7 @@ describe('App.vue', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    themePreference.value = 'light';
     mockRoute.name = 'home';
     mockRoute.fullPath = '/';
     (getUser as jest.Mock).mockResolvedValue(null);
