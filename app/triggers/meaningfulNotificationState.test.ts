@@ -297,3 +297,62 @@ describe('Persistent notification state', () => {
         expect(restarted.claim(() => container, eligible)).toEqual([]);
     });
 });
+
+describe('Persistent verified change history', () => {
+    const changes: EnrichedClassification = {
+        ...known,
+        changes: [{ package: 'openssl', type: 'apk', before: '1', after: '2' }],
+    };
+
+    test('suppresses equivalent rebuilt candidates after restart without raw package metadata', () => {
+        const original = queue(changes);
+        const first = fixture();
+        original.observe({ container: first, changed: true }, true, eligible);
+        original.claim(() => first, eligible)[0].finish(true);
+        const raw = readFileSync(
+            join(directory, readdirSync(directory)[0]),
+            'utf8',
+        );
+        expect(raw).not.toContain('openssl');
+        const restarted = queue(changes);
+        const second = fixture(sha('3'));
+        restarted.observe({ container: second, changed: true }, true, eligible);
+        expect(restarted.claim(() => second, eligible)).toEqual([]);
+        expect(queue(changes).claim(() => second, eligible)).toEqual([]);
+    });
+
+    test('accepts old state without inventing previously delivered evidence', () => {
+        const original = queue(changes);
+        const first = fixture();
+        original.observe({ container: first, changed: true }, true, eligible);
+        original.claim(() => first, eligible)[0].finish(true);
+        const old = original
+            .snapshot()
+            .map(({ id, key, pending, sent, retryAfter }) => ({
+                id,
+                key,
+                pending,
+                sent,
+                retryAfter,
+            }));
+        const restored = queue(changes);
+        restored.restore(old);
+        restored.observe({ container: first, changed: false }, true, eligible);
+        expect(restored.claim(() => first, eligible)).toEqual([]);
+        const second = fixture(sha('3'));
+        restored.observe({ container: second, changed: true }, true, eligible);
+        expect(restored.claim(() => second, eligible)).toHaveLength(1);
+    });
+
+    test('rejects malformed reported change history', () => {
+        const original = queue(changes);
+        const first = fixture();
+        original.observe({ container: first, changed: true }, true, eligible);
+        original.claim(() => first, eligible)[0].finish(true);
+        const before = original.snapshot();
+        expect(() =>
+            original.restore([{ ...before[0], reported: [['not-a-hash']] }]),
+        ).toThrow();
+        expect(original.snapshot()).toEqual(before);
+    });
+});

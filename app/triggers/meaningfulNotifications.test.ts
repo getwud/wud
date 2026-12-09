@@ -401,3 +401,244 @@ describe('Deferred notification delivery', () => {
         expect(count).toBe(128);
     });
 });
+
+describe('Verified changes across rebuilt candidates', () => {
+    const extended: EnrichedClassification = {
+        ...known,
+        changes: [
+            ...known.changes,
+            { package: 'busybox', type: 'apk', before: '1', after: '2' },
+        ],
+    };
+
+    function security(cves: string[]): EnrichedClassification {
+        const identity = {
+            registry: 'hub.public',
+            repository: 'example/image',
+            os: 'linux',
+            architecture: 'amd64',
+            manifest: sha('1'),
+            config: sha('a'),
+        };
+        return {
+            ...extended,
+            classification: 'security_update',
+            applicationChanged: null,
+            securityEvidence: {
+                installed: identity,
+                available: {
+                    ...identity,
+                    manifest: sha('2'),
+                    config: sha('b'),
+                },
+                status: 'confirmed',
+                count: cves.length,
+                assessed: 1,
+                incomplete: 0,
+                fixes: cves.map((cve) => ({
+                    cve,
+                    package: 'openssl',
+                    binaryPackages: ['libssl'],
+                    ecosystem: 'Alpine:v3.24',
+                    before: '1',
+                    after: '2',
+                    fixed: '2',
+                    advisory: 'ALPINE-' + cve,
+                    url: 'https://example.test',
+                })),
+            },
+        };
+    }
+
+    test('suppresses the same or reordered package evidence across digests', () => {
+        const state = setup();
+        state.setEvidence(extended);
+        state.observe();
+        state.claim()[0].finish(true);
+        state.setEvidence({
+            ...extended,
+            changes: [...extended.changes].reverse(),
+        });
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toEqual([]);
+        state.setEvidence(known);
+        state.observe(fixture(sha('4')));
+        expect(state.claim()).toEqual([]);
+    });
+
+    test('delivers newly verified package transitions and suppresses subsequent rebuilds', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        state.setEvidence(extended);
+        state.observe(fixture(sha('3')));
+        state.claim()[0].finish(true);
+        state.observe(fixture(sha('4')));
+        expect(state.claim()).toEqual([]);
+        state.setEvidence({
+            ...known,
+            changes: [{ ...known.changes[0], after: '3' }],
+        });
+        state.observe(fixture(sha('5')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('suppresses repeated CVEs but delivers a new verified CVE', () => {
+        const state = setup();
+        state.setEvidence(security(['CVE-2026-1234']));
+        state.observe();
+        state.claim()[0].finish(true);
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toEqual([]);
+        state.setEvidence(security(['CVE-2026-1234', 'CVE-2026-1235']));
+        state.observe(fixture(sha('4')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('does not suppress changes after the installed image changes', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        const replacement = fixture(sha('3'));
+        replacement.image.id = sha('b');
+        state.observe(replacement);
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('preserves per-candidate behavior for verified application changes', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        state.setEvidence({
+            ...known,
+            applicationChanged: true,
+            classification: 'application_and_dependency_update',
+        });
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('preserves per-candidate behavior for verified base changes', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        const identity = {
+            registry: 'hub.public',
+            repository: 'example/image',
+            os: 'linux',
+            architecture: 'amd64',
+            manifest: sha('1'),
+            config: sha('a'),
+        };
+        state.setEvidence({
+            ...known,
+            baseEvidence: {
+                installed: identity,
+                available: identity,
+                repository: 'example/base',
+                installedManifest: sha('1'),
+                availableManifest: sha('2'),
+                installedInheritedLayers: 1,
+                availableInheritedLayers: 2,
+                changed: true,
+            },
+        });
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('failed delivery is not recorded as reported evidence', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(false);
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('preserves reported evidence during temporary ineligibility', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        const snoozed = fixture();
+        snoozed.isSnoozed = true;
+        state.observe(snoozed);
+        expect(state.claim()).toEqual([]);
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toEqual([]);
+    });
+
+    test('does not hide newly verified facts for a previously suppressed candidate', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toEqual([]);
+        state.setEvidence(extended);
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('does not infer a combined delivery from separate reported fact sets', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        state.claim()[0].finish(true);
+        state.setEvidence({ ...known, changes: [extended.changes[1]] });
+        state.observe(fixture(sha('3')));
+        state.claim()[0].finish(true);
+        state.setEvidence(extended);
+        state.observe(fixture(sha('4')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('preserves intentional once=false delivery across rebuilds', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe(fixture(), true, false);
+        state.claim()[0].finish(true);
+        state.observe(fixture(sha('3')), true, false);
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('compares large change sets exactly without unbounded history', () => {
+        const state = setup();
+        const large = {
+            ...known,
+            changes: Array.from({ length: 33 }, (_, i) => ({
+                ...known.changes[0],
+                package: 'package-' + i,
+            })),
+        };
+        state.setEvidence(large);
+        state.observe();
+        state.claim()[0].finish(true);
+        state.setEvidence({ ...large, changes: [...large.changes].reverse() });
+        state.observe(fixture(sha('3')));
+        expect(state.claim()).toEqual([]);
+        state.setEvidence({
+            ...large,
+            changes: [
+                ...large.changes,
+                { ...known.changes[0], package: 'extra' },
+            ],
+        });
+        state.observe(fixture(sha('4')));
+        expect(state.claim()).toHaveLength(1);
+    });
+
+    test('records a successful earlier delivery even when a replacement is waiting', () => {
+        const state = setup();
+        state.setEvidence(known);
+        state.observe();
+        const original = state.claim()[0];
+        state.observe(fixture(sha('3')));
+        original.finish(true);
+        expect(state.claim()).toEqual([]);
+    });
+});

@@ -1,5 +1,6 @@
 import { openMeaningfulNotificationState } from '../../meaningfulNotificationState';
 import axios, { AxiosRequestConfig } from 'axios';
+import { isDeepStrictEqual } from 'node:util';
 import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
 import type { ContainerReport } from '../Trigger';
@@ -246,7 +247,14 @@ class Ntfy extends Trigger {
 
         const evidence = readUpdateClassification(current);
 
-        if (!evidence || !notificationEvidence(evidence)) {
+        if (
+            !evidence ||
+            !notificationEvidence(evidence) ||
+            !isDeepStrictEqual(
+                JSON.parse(JSON.stringify(evidence)),
+                JSON.parse(JSON.stringify(claim.evidence)),
+            )
+        ) {
             return undefined;
         }
 

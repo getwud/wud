@@ -583,3 +583,29 @@ describe('Restart-safe meaningful notifications', () => {
         await state.ntfy.deregisterComponent();
     });
 });
+
+describe('Verified rebuild notification filtering', () => {
+    test('sends one automatic notification for equivalent digests and another for new changes', async () => {
+        const state = setup();
+        read.mockReturnValue(known);
+        await state.observe();
+        await state.observe(fixture(sha('3')));
+        expect(http).toHaveBeenCalledTimes(1);
+        read.mockReturnValue({
+            ...known,
+            changes: [{ ...known.changes[0], after: '3' }],
+        });
+        await state.observe(fixture(sha('4')));
+        expect(http).toHaveBeenCalledTimes(2);
+    });
+
+    test('does not record a different evidence payload than the one delivered', async () => {
+        const state = setup();
+        read.mockReturnValueOnce(known).mockReturnValue({
+            ...known,
+            changes: [{ ...known.changes[0], after: '3' }],
+        });
+        await state.observe();
+        expect(http).not.toHaveBeenCalled();
+    });
+});

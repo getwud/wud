@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Container } from '../model/container';
 import type { EnrichedClassification } from '../registries/updateClassificationEnrichment';
 import { classificationTarget } from '../watchers/updateClassification';
+import type { ClassificationTarget } from '../watchers/updateClassification';
 
 const MAX_ENTRIES = 128;
 const MAX_CLAIMS = 16;
@@ -26,6 +27,8 @@ export interface NotificationStateEntry {
     pending: boolean;
     sent: boolean;
     retryAfter: number;
+    scope?: string;
+    reported?: string[][];
 }
 
 interface Entry extends NotificationStateEntry {
@@ -40,6 +43,148 @@ export interface NotificationClaim {
 
 function candidateKey(key: string): string {
     return createHash('sha256').update(key).digest('hex');
+}
+
+// Bounded, hashed evidence history: no raw image or package metadata on disk.
+const MAX_REPORTED_FACTS = 32;
+const MAX_REPORTED_SETS = 4;
+
+function validHash(value: unknown): value is string {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+function validHistory(value: unknown): value is string[][] {
+    return (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.length <= MAX_REPORTED_SETS &&
+        value.every(
+            (set) =>
+                Array.isArray(set) && set.length > 0 && set.every(validHash),
+        ) &&
+        value.reduce((total, set) => total + set.length, 0) <=
+            MAX_REPORTED_FACTS
+    );
+}
+
+function installedScope(target: ClassificationTarget): string {
+    const { image } = target;
+    return candidateKey(
+        JSON.stringify([
+            'notification-scope-v1',
+            image.registry.name,
+            image.registry.url,
+            image.name,
+            image.id,
+            image.os,
+            image.architecture,
+            image.variant ?? '',
+            image.tag.value,
+            target.installedReference,
+        ]),
+    );
+}
+
+// Only compare evidence we can represent without confusing image identity
+// with application/base equivalence. Unknown application state is not proof
+// of unchanged application code; this compares the verified changes alone.
+function verifiedFacts(evidence: EnrichedClassification): string[] | undefined {
+    if (
+        evidence.applicationChanged === true ||
+        evidence.classification === 'application_update' ||
+        evidence.classification === 'application_and_dependency_update' ||
+        evidence.baseEvidence?.changed
+    ) {
+        return undefined;
+    }
+    const facts = new Set<string>();
+    for (const change of evidence.changes) {
+        if (
+            !change.type ||
+            !change.package ||
+            (change.before !== null && typeof change.before !== 'string') ||
+            (change.after !== null && typeof change.after !== 'string') ||
+            change.before === change.after
+        )
+            return undefined;
+        facts.add(
+            candidateKey(
+                JSON.stringify([
+                    'package',
+                    change.type,
+                    change.package,
+                    change.before,
+                    change.after,
+                ]),
+            ),
+        );
+    }
+    const security = evidence.securityEvidence;
+    if (
+        evidence.classification === 'security_update' ||
+        (security && security.count > 0)
+    ) {
+        if (
+            !security ||
+            !['confirmed', 'incomplete'].includes(security.status) ||
+            !Array.isArray(security.fixes) ||
+            security.count <= 0
+        )
+            return undefined;
+        const cves = new Set<string>();
+        for (const fix of security.fixes) {
+            if (
+                !/^CVE-[0-9]{4}-[0-9]{4,}$/.test(fix.cve) ||
+                !fix.package ||
+                !fix.ecosystem ||
+                !fix.before ||
+                !fix.after
+            )
+                return undefined;
+            cves.add(fix.cve);
+            facts.add(
+                candidateKey(
+                    JSON.stringify([
+                        'cve',
+                        fix.cve,
+                        fix.package,
+                        fix.ecosystem,
+                        fix.before,
+                        fix.after,
+                    ]),
+                ),
+            );
+        }
+        if (cves.size !== security.count) return undefined;
+    }
+    if (facts.size === 0) return undefined;
+    const sorted = [...facts].sort();
+    // Large updates still support exact equivalence without persisting an
+    // unbounded number of individual hashes. Subset checks are conservative.
+    return sorted.length <= MAX_REPORTED_FACTS
+        ? sorted
+        : [candidateKey(JSON.stringify(['complete-facts-v1', sorted]))];
+}
+
+function isCovered(facts: string[], prior: string[]): boolean {
+    return facts.every((fact) => prior.includes(fact));
+}
+
+function rememberFacts(entry: Entry, facts: string[]): void {
+    // Keep separate accepted sets; never infer that a combination of separate
+    // deliveries was itself delivered. Prefer the latest/superset evidence.
+    const history = [
+        facts,
+        ...(entry.reported ?? []).filter((old) => !isCovered(old, facts)),
+    ];
+    let remaining = MAX_REPORTED_FACTS;
+    entry.reported = [];
+    for (const set of history) {
+        if (entry.reported.length >= MAX_REPORTED_SETS) break;
+        if (set.length > remaining) continue;
+        entry.reported.push([...set]);
+        remaining -= set.length;
+    }
 }
 
 /**
@@ -126,6 +271,10 @@ export class MeaningfulNotificationQueue {
             pending: entry.pending,
             sent: entry.sent,
             retryAfter: entry.retryAfter,
+            ...(entry.scope ? { scope: entry.scope } : {}),
+            ...(entry.reported
+                ? { reported: structuredClone(entry.reported) }
+                : {}),
         }));
     }
 
@@ -147,7 +296,10 @@ export class MeaningfulNotificationQueue {
                 !/^[0-9a-f]{64}$/.test(item.key) ||
                 typeof item.pending !== 'boolean' ||
                 typeof item.sent !== 'boolean' ||
-                (!item.pending && !item.sent) ||
+                (item.scope !== undefined && !validHash(item.scope)) ||
+                (item.reported !== undefined &&
+                    (!validHash(item.scope) || !validHistory(item.reported))) ||
+                (!item.pending && !item.sent && item.reported === undefined) ||
                 !Number.isSafeInteger(item.retryAfter) ||
                 item.retryAfter < 0 ||
                 restored.has(item.id)
@@ -160,6 +312,10 @@ export class MeaningfulNotificationQueue {
                 key: item.key,
                 pending: item.pending,
                 sent: item.sent,
+                ...(item.scope ? { scope: item.scope } : {}),
+                ...(item.reported
+                    ? { reported: structuredClone(item.reported) }
+                    : {}),
                 inFlight: false,
                 retryAfter: Math.min(
                     item.retryAfter,
@@ -212,13 +368,21 @@ export class MeaningfulNotificationQueue {
             !target ||
             !eligible(container)
         ) {
-            this.entries.delete(container.id);
+            const previous = this.entries.get(container.id);
+            if (once && previous?.reported) {
+                previous.pending = false;
+            } else {
+                this.entries.delete(container.id);
+            }
             return;
         }
 
         const key = candidateKey(target.key);
 
+        const scope = once ? installedScope(target) : undefined;
         let entry = this.entries.get(container.id);
+        const reported =
+            scope && entry?.scope === scope ? entry.reported : undefined;
 
         if (entry && entry.key !== key) {
             this.entries.delete(container.id);
@@ -227,6 +391,12 @@ export class MeaningfulNotificationQueue {
 
         if (entry) {
             if (entry.inFlight) return;
+
+            if (scope !== entry.scope) {
+                delete entry.reported;
+                if (scope) entry.scope = scope;
+                else delete entry.scope;
+            }
 
             if (!once) {
                 entry.pending = true;
@@ -237,12 +407,14 @@ export class MeaningfulNotificationQueue {
             return;
         }
 
-        if (once && !report.changed) return;
+        if (once && !report.changed && !reported) return;
 
         this.entries.set(container.id, {
             id: container.id,
             key,
-            pending: true,
+            ...(scope ? { scope } : {}),
+            ...(reported ? { reported } : {}),
+            pending: !once || report.changed,
             sent: false,
             inFlight: false,
             retryAfter: 0,
@@ -292,8 +464,15 @@ export class MeaningfulNotificationQueue {
                 !eligible(current) ||
                 candidateKey(target.key) !== entry.key
             ) {
-                this.entries.delete(entry.id);
-                removed = true;
+                if (current && entry.reported) {
+                    if (entry.pending) {
+                        entry.pending = false;
+                        removed = true;
+                    }
+                } else {
+                    this.entries.delete(entry.id);
+                    removed = true;
+                }
                 continue;
             }
 
@@ -307,6 +486,19 @@ export class MeaningfulNotificationQueue {
                 continue;
             }
 
+            const facts =
+                entry.scope === installedScope(target)
+                    ? verifiedFacts(evidence)
+                    : undefined;
+            if (
+                facts &&
+                entry.reported?.some((prior) => isCovered(facts, prior))
+            ) {
+                // Not a delivery receipt. Keep pending so newly verified
+                // evidence can become eligible without another digest change.
+                continue;
+            }
+            const scope = entry.scope;
             entry.inFlight = true;
 
             let finished = false;
@@ -320,7 +512,20 @@ export class MeaningfulNotificationQueue {
 
                     finished = true;
 
-                    if (this.entries.get(entry.id) !== entry) {
+                    const replacement = this.entries.get(entry.id);
+                    if (replacement !== entry) {
+                        // Acknowledgement can arrive after a replacement report.
+                        // Record facts, not delivery of that replacement.
+                        if (
+                            success &&
+                            facts &&
+                            scope &&
+                            replacement?.scope === scope &&
+                            !replacement.inFlight
+                        ) {
+                            rememberFacts(replacement, facts);
+                            this.save();
+                        }
                         return;
                     }
 
@@ -330,6 +535,8 @@ export class MeaningfulNotificationQueue {
                         entry.sent = true;
                         entry.pending = false;
                         entry.retryAfter = 0;
+                        if (facts && scope === entry.scope)
+                            rememberFacts(entry, facts);
                     } else {
                         entry.pending = true;
                         entry.retryAfter = this.clock() + RETRY_INTERVAL;
