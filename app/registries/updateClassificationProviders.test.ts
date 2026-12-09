@@ -236,6 +236,32 @@ describe('LinuxServer publisher inventories', () => {
         ).toBe('dependency_update');
     });
 
+    test('compares inventories containing duplicate-count annotations', async () => {
+        const lookup = jest.fn(async (url: string) =>
+            Buffer.from(
+                url.includes(oldRevision)
+                    ? 'NAME VERSION TYPE\nexample-library 1 dotnet (+1 duplicate)\nopenssl 1 apk'
+                    : 'NAME VERSION TYPE\nexample-library 1 dotnet (+5 duplicates)\nopenssl 2 apk',
+            ),
+        );
+
+        const result = await resolveLinuxServerPackageChanges(
+            pair,
+            versions,
+            lookup,
+        );
+
+        expect(result?.installedPackageCount).toBe(2);
+        expect(result?.availablePackageCount).toBe(2);
+        expect(result?.applicationChanged).toBe(false);
+        expect(result?.changes).toEqual([
+            { package: 'openssl', type: 'apk', before: '1', after: '2' },
+        ]);
+        expect(
+            classifyVerifiedPair({ ...pair, packages: result }).classification,
+        ).toBe('dependency_update');
+    });
+
     test('detects combined application and dependency changes', async () => {
         const updatedPair = {
             ...pair,

@@ -98,7 +98,13 @@ export function parsePackages(text: string): Map<string, string> {
 
         if (parts[0].toUpperCase() === 'NAME') continue;
 
-        if (parts.length !== 3) {
+        // Publisher inventories may annotate collapsed duplicate occurrences.
+        // The count is not a separate package or a version change.
+        const annotated =
+            parts.length === 5 &&
+            /^\(\+[1-9][0-9]* duplicates?\)$/.test(parts.slice(3).join(' '));
+
+        if (parts.length !== 3 && !annotated) {
             throw new Error('Unknown inventory format');
         }
 

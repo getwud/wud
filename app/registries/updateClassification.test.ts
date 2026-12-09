@@ -144,6 +144,34 @@ describe('Publisher package comparison', () => {
         expect(() => parsePackages(raw)).toThrow();
     });
 
+    test('accepts publisher duplicate-count annotations without changing identity', () => {
+        const before = parsePackages(
+            'NAME VERSION TYPE\nexample-library 1 dotnet (+1 duplicate)\nalpha 1 apk',
+        );
+        const after = parsePackages(
+            'NAME VERSION TYPE\nexample-library 1 dotnet (+5 duplicates)\nalpha 2 apk',
+        );
+
+        expect(before).toEqual(
+            parsePackages('example-library 1 dotnet\nalpha 1 apk'),
+        );
+        expect(packageDiff(before, after)).toEqual([
+            { package: 'alpha', type: 'apk', before: '1', after: '2' },
+        ]);
+    });
+
+    test.each([
+        'alpha 1 dotnet (+0 duplicates)',
+        'alpha 1 dotnet (+-1 duplicate)',
+        'alpha 1 dotnet (+2 unknown)',
+        'alpha 1 dotnet (+2 duplicates) extra',
+        'alpha 1 dotnet unexpected data',
+        'alpha 1 dotnet (+2 duplicates)\nalpha 2 dotnet',
+        'alpha 1 dotnet (+2 duplicates)\nalpha 1 dotnet',
+    ])('rejects invalid annotated inventory: %p', (raw) => {
+        expect(() => parsePackages(raw)).toThrow();
+    });
+
     test('rejects oversized inventories', () => {
         expect(() => parsePackages('a'.repeat(1024 * 1024 + 1))).toThrow(
             'too large',
