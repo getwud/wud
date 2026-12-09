@@ -186,7 +186,7 @@
           </template>
 
           <!-- Popover Card -->
-          <v-card min-width="250" rounded="lg" elevation="6" class="pa-2 bg-surface border">
+          <v-card min-width="280" rounded="lg" elevation="6" class="pa-2 bg-surface border">
             <!-- User info header -->
             <div class="px-3 py-2 d-flex align-center">
               <v-avatar color="primary" variant="tonal" size="36" class="font-weight-bold text-primary mr-3">
@@ -226,22 +226,19 @@
                   :model-value="themePreference"
                   @update:model-value="setThemePreference"
                   mandatory
-                  divided
-                  density="compact"
-                  variant="outlined"
-                  rounded="lg"
-                  color="primary"
+                  variant="text"
+                  class="theme-toggle ml-6"
                 >
-                  <v-btn value="light" icon size="small" aria-label="Light theme">
-                    <v-icon icon="mdi-weather-sunny" />
+                  <v-btn value="light" icon aria-label="Light theme">
+                    <v-icon icon="mdi-weather-sunny" size="18" />
                     <v-tooltip activator="parent" location="top">Light</v-tooltip>
                   </v-btn>
-                  <v-btn value="dark" icon size="small" aria-label="Dark theme">
-                    <v-icon icon="mdi-weather-night" />
+                  <v-btn value="dark" icon aria-label="Dark theme">
+                    <v-icon icon="mdi-weather-night" size="18" />
                     <v-tooltip activator="parent" location="top">Dark</v-tooltip>
                   </v-btn>
-                  <v-btn value="system" icon size="small" aria-label="System theme">
-                    <v-icon icon="mdi-theme-light-dark" />
+                  <v-btn value="system" icon aria-label="System theme">
+                    <v-icon icon="mdi-monitor" size="18" />
                     <v-tooltip activator="parent" location="top">System</v-tooltip>
                   </v-btn>
                 </v-btn-toggle>
@@ -517,6 +514,37 @@ export default defineComponent({
 
 .user-item {
   cursor: pointer;
+}
+
+/* Segmented theme switch: grey track, raised selected button */
+.theme-toggle {
+  height: auto;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: rgba(var(--v-theme-on-surface), 0.06);
+}
+
+.theme-toggle .v-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: rgba(var(--v-theme-on-surface), 0.7);
+}
+
+.theme-toggle .v-btn.v-btn--active {
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.theme-toggle.v-btn-toggle .v-btn.v-btn--active :deep(.v-btn__overlay) {
+  opacity: 0;
+}
+
+.v-theme--dark .theme-toggle .v-btn.v-btn--active {
+  background: rgba(var(--v-theme-on-surface), 0.14);
+  box-shadow: none;
 }
 </style>
 
