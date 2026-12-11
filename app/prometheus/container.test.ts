@@ -311,6 +311,7 @@ test('gauge should register container with delay and cool-down labels without wa
         name: 'app',
         watcher: 'test',
         delay: '24h',
+        delayFrom: 'detected',
         isCoolingDown: true,
         coolingDownUntil: 1700000000000,
         image: {
@@ -337,6 +338,7 @@ test('gauge should register container with delay and cool-down labels without wa
     expect(spySet).toHaveBeenCalledWith(
         expect.objectContaining({
             delay: '24h',
+            delay_from: 'detected',
             is_cooling_down: true,
             cooling_down_until: 1700000000000,
         }),
