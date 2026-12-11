@@ -64,6 +64,17 @@ To customize how WUD monitors specific containers or workloads (opt-in/opt-out, 
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_CONTAINERTAGS"
+    type="JSON string or object"
+    required={false}
+    defaultValue="Unset (existing defaults)"
+    supported={
+      <>Exact Docker container names mapped to objects with <code>taginclude</code>, <code>tagexclude</code>, or both</>
+    }>
+    Configure tag filters in WUD for selected Docker containers. See [Central Tag Filters](#central-tag-filters).
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_{watcher_name}_CRON"
     required={false}
     type="url"
@@ -240,6 +251,34 @@ Enabling digest watching uses WUD's existing SHA-256 digest comparison. WUD's ex
 | `18.6` | `18.7` or `19.0` | Different | Yes |
 
 Normal tag discovery and tag filters still select the remote candidate, including newer major versions. If either digest is unavailable, WUD uses its existing fallback behavior. Setting `watchdigest` to `false` disables digest watching for that container; tag-based update checks continue. Detected updates still follow the configured cooldowns and notification or update triggers. Digest polling makes registry requests; see [Digest Watching & Rate Limits](digest-rate-limits.md).
+
+---
+
+## Central Tag Filters
+
+Set `WUD_WATCHER_{watcher_name}_CONTAINERTAGS` on the WUD service to filter candidate tags for selected Docker containers without editing their labels or Compose files. Keys match literal, case-sensitive Docker container names with the leading `/` omitted. If the Compose service `database` creates a container named `immich_postgres`, use `immich_postgres` as the key. Each entry applies to containers monitored by that watcher.
+
+The setting accepts a JSON string or a native configuration object. Each entry must contain `taginclude`, `tagexclude`, or both. Use the same JavaScript regular expressions as the [tag filter labels](labels.md#3-filter-tags-with-regular-expressions) in the filter values. Configuration validation rejects invalid JSON, unknown fields, non-string filters, and invalid regular expressions.
+
+WUD resolves each filter separately. An explicit `wud.tag.include` or `wud.tag.exclude` label takes precedence over the matching central setting. An empty string clears the filter when used as a label value or as a central value with no corresponding label. Containers without an entry and fields omitted from an entry retain their existing behavior.
+
+Combine the tag filter with [digest watching](#central-digest-configuration) to monitor rebuilds of a specific tag. This example follows the exact `18-vectorchord1.5.0` tag on `immich_postgres` and excludes other tags, including PostgreSQL 19 and upgrade variants.
+
+```yaml title="compose.yaml"
+services:
+  whatsupdocker:
+    image: getwud/wud
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      WUD_WATCHER_LOCAL_CONTAINERTAGS: >-
+        {"immich_postgres":{"taginclude":"^18-vectorchord1\\.5\\.0$$"}}
+      WUD_WATCHER_LOCAL_CONTAINERDIGESTS: '{"immich_postgres":{"watchdigest":true}}'
+```
+
+In the inline JSON, `\\` encodes one backslash for the regular expression. Docker Compose converts `$$` to the final `$` anchor. To load the map from a mounted JSON file, set `WUD_WATCHER_LOCAL_CONTAINERTAGS__FILE` to its path inside WUD and use a single `$` anchor in the file.
+
+Recreate WUD after changing its environment. WUD reads the referenced file at startup, so restart WUD after editing the file. Monitored containers can stay running while WUD loads the new configuration.
 
 ---
 
