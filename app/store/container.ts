@@ -327,11 +327,15 @@ export function insertContainer(container: any): Container {
 /**
  * Update existing container.
  */
-export function updateContainer(container: any): Container {
+export function updateContainer(
+    container: any,
+    options?: { refreshLabels: boolean },
+): Container {
     const containerToReturn = validateContainer(container);
     const db = getDb();
     // Listeners keyed by name (MQTT topics) need the old one to clean up after a rename.
     const previousContainer = getContainer(containerToReturn.id);
+    const clearedLabelValue = options?.refreshLabels ? null : undefined;
 
     // 1. Update or upsert container record
     db.insert(schema.containers)
@@ -364,14 +368,18 @@ export function updateContainer(container: any): Container {
                 displayIcon: containerToReturn.displayIcon,
                 status: containerToReturn.status,
                 watcher: containerToReturn.watcher,
-                stack: containerToReturn.stack,
-                includeTags: containerToReturn.includeTags,
-                excludeTags: containerToReturn.excludeTags,
-                transformTags: containerToReturn.transformTags,
-                linkTemplate: containerToReturn.linkTemplate,
-                link: containerToReturn.link,
-                triggerInclude: containerToReturn.triggerInclude,
-                triggerExclude: containerToReturn.triggerExclude,
+                stack: containerToReturn.stack ?? clearedLabelValue,
+                includeTags: containerToReturn.includeTags ?? null,
+                excludeTags: containerToReturn.excludeTags ?? null,
+                transformTags:
+                    containerToReturn.transformTags ?? clearedLabelValue,
+                linkTemplate:
+                    containerToReturn.linkTemplate ?? clearedLabelValue,
+                link: containerToReturn.link ?? clearedLabelValue,
+                triggerInclude:
+                    containerToReturn.triggerInclude ?? clearedLabelValue,
+                triggerExclude:
+                    containerToReturn.triggerExclude ?? clearedLabelValue,
                 labels: containerToReturn.labels,
                 snoozedVersion:
                     containerToReturn.snoozedVersion !== undefined
@@ -381,7 +389,7 @@ export function updateContainer(container: any): Container {
                     containerToReturn.snoozedUntil !== undefined
                         ? containerToReturn.snoozedUntil
                         : sql`snoozed_until`,
-                delay: containerToReturn.delay,
+                delay: containerToReturn.delay ?? clearedLabelValue,
                 updatedAt: sql`CURRENT_TIMESTAMP`,
             },
         })

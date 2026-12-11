@@ -1,3 +1,4 @@
+import type { Container } from '../../../model/container';
 import parse from 'parse-docker-image-name';
 
 /**
@@ -147,5 +148,24 @@ export function parseUpstreamImageRef(
         domain: parsed.domain || '',
         path: parsed.path,
         tag: parsed.tag || undefined,
+    };
+}
+
+export function getLookupContainer(container: Container): Container {
+    const upstream = container?.image?.upstream;
+    if (!upstream) {
+        return container;
+    }
+    return {
+        ...container,
+        image: {
+            ...container.image,
+            name: upstream.name,
+            registry: { ...upstream.registry },
+            tag: {
+                value: upstream.tag,
+                semver: container.image.tag.semver,
+            },
+        },
     };
 }
