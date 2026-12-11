@@ -68,6 +68,8 @@ Explore the **[Interactive Live Demo](/demo)** right in your browser with simula
 
 ![Containers Overview](assets/screenshots/containers-list.png)
 
+On phones, the Containers view uses compact cards with wrapping version tags and expandable details. Tap the update count to toggle the updates-only filter without clearing your other filters.
+
 ### Home Dashboard
 
 ![Home Dashboard](assets/screenshots/home-dashboard.png)
