@@ -186,7 +186,7 @@
           </template>
 
           <!-- Popover Card -->
-          <v-card min-width="250" rounded="lg" elevation="6" class="pa-2 bg-surface border">
+          <v-card min-width="280" rounded="lg" elevation="6" class="pa-2 bg-surface border">
             <!-- User info header -->
             <div class="px-3 py-2 d-flex align-center">
               <v-avatar color="primary" variant="tonal" size="36" class="font-weight-bold text-primary mr-3">
@@ -215,22 +215,33 @@
 
             <v-divider class="my-2 opacity-50" />
 
-            <!-- Dark Mode Switch Item -->
-            <v-list-item rounded="md" class="px-3" @click="toggleDarkMode(!darkMode)">
+            <!-- Theme Item: light / dark / follow system -->
+            <v-list-item rounded="md" class="px-3">
               <template v-slot:prepend>
-                <v-icon :icon="darkMode ? 'mdi-weather-night' : 'mdi-weather-sunny'" class="mr-2" size="20" />
+                <v-icon icon="mdi-palette-outline" class="mr-2" size="20" />
               </template>
-              <v-list-item-title class="text-body-2">Dark mode</v-list-item-title>
+              <v-list-item-title class="text-body-2">Theme</v-list-item-title>
               <template v-slot:append>
-                <v-switch
-                  :model-value="darkMode"
-                  @update:model-value="toggleDarkMode"
-                  hide-details
-                  density="compact"
-                  color="primary"
-                  inset
-                  @click.stop
-                />
+                <v-btn-toggle
+                  :model-value="themePreference"
+                  @update:model-value="setThemePreference"
+                  mandatory
+                  variant="text"
+                  class="theme-toggle ml-6"
+                >
+                  <v-btn value="light" icon aria-label="Light theme">
+                    <v-icon icon="mdi-weather-sunny" size="18" />
+                    <v-tooltip activator="parent" location="top">Light</v-tooltip>
+                  </v-btn>
+                  <v-btn value="dark" icon aria-label="Dark theme">
+                    <v-icon icon="mdi-weather-night" size="18" />
+                    <v-tooltip activator="parent" location="top">Dark</v-tooltip>
+                  </v-btn>
+                  <v-btn value="system" icon aria-label="System theme">
+                    <v-icon icon="mdi-monitor" size="18" />
+                    <v-tooltip activator="parent" location="top">System</v-tooltip>
+                  </v-btn>
+                </v-btn-toggle>
               </template>
             </v-list-item>
 
@@ -301,6 +312,13 @@ import { getWatcherIcon } from "@/services/watcher";
 import { getAuthenticationIcon } from "@/services/authentication";
 import { getUserIcon } from "@/services/user";
 import { updatePreferences } from "@/services/profile";
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  isThemePreference,
+  storeThemePreference,
+  themePreference,
+} from "@/services/theme";
 import { getLogIcon } from "@/services/log";
 import { logout } from "@/services/auth";
 import { getAppInfos } from "@/services/app";
@@ -319,7 +337,7 @@ export default defineComponent({
     const eventBus = inject("eventBus") as any;
 
     const mini = ref(true);
-    const darkMode = ref(localStorage.darkMode === "true");
+    themePreference.value = getStoredThemePreference();
     const version = ref("");
 
     const configurationItems = [
@@ -365,12 +383,14 @@ export default defineComponent({
       });
     });
 
-    const toggleDarkMode = (value: boolean) => {
-      darkMode.value = value;
-      localStorage.darkMode = String(darkMode.value);
-      theme.global.name.value = darkMode.value ? "dark" : "light";
+    const setThemePreference = (value: unknown) => {
+      if (!isThemePreference(value)) {
+        return;
+      }
+      storeThemePreference(value);
+      applyThemePreference(theme, value);
       if (props.user) {
-        updatePreferences({ theme: darkMode.value ? "dark" : "light" }).catch(() => {});
+        updatePreferences({ theme: value }).catch(() => {});
       }
     };
 
@@ -439,7 +459,7 @@ export default defineComponent({
     });
 
     onMounted(async () => {
-      theme.global.name.value = darkMode.value ? "dark" : "light";
+      applyThemePreference(theme, themePreference.value);
       try {
         const appInfos = await getAppInfos();
         version.value = appInfos.version || "";
@@ -450,11 +470,11 @@ export default defineComponent({
 
     return {
       mini,
-      darkMode,
+      themePreference,
       containerIcon: getContainerIcon(),
       logIcon: getLogIcon(),
       configurationItemsSorted,
-      toggleDarkMode,
+      setThemePreference,
       logout: performLogout,
       userName,
       userRole,
@@ -494,6 +514,37 @@ export default defineComponent({
 
 .user-item {
   cursor: pointer;
+}
+
+/* Segmented theme switch: grey track, raised selected button */
+.theme-toggle {
+  height: auto;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: rgba(var(--v-theme-on-surface), 0.06);
+}
+
+.theme-toggle .v-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: rgba(var(--v-theme-on-surface), 0.7);
+}
+
+.theme-toggle .v-btn.v-btn--active {
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.theme-toggle.v-btn-toggle .v-btn.v-btn--active :deep(.v-btn__overlay) {
+  opacity: 0;
+}
+
+.v-theme--dark .theme-toggle .v-btn.v-btn--active {
+  background: rgba(var(--v-theme-on-surface), 0.14);
+  box-shadow: none;
 }
 </style>
 

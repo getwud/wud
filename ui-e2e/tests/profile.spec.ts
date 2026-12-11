@@ -35,6 +35,18 @@ test.describe('User Profile & Personal API Tokens', () => {
     await lightRadio.check();
     await expect(page.locator('.v-application')).toHaveClass(/v-theme--light/);
 
+    // System theme follows the OS color scheme live
+    const systemRadio = page.getByLabel('System theme (follow device setting)');
+    await systemRadio.check();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(page.locator('.v-application')).toHaveClass(/v-theme--dark/);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(page.locator('.v-application')).toHaveClass(/v-theme--light/);
+
+    // Reset to light theme
+    await lightRadio.check();
+    await expect(page.locator('.v-application')).toHaveClass(/v-theme--light/);
+
     // Verify Personal API Tokens section
     await expect(page.getByText('Personal API Tokens')).toBeVisible();
     const generateBtn = page.getByRole('button', { name: 'Generate Token' });

@@ -78,6 +78,26 @@ describe('Profile API Router', () => {
         });
     });
 
+    test('PUT /profile/preferences should store the system theme preference', async () => {
+        (userStore.updateUser as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'system' },
+        });
+
+        const res = await request(app)
+            .put('/profile/preferences')
+            .send({ theme: 'system' });
+
+        expect(res.status).toBe(200);
+        expect(res.body.preferences).toEqual({ theme: 'system' });
+        expect(userStore.updateUser).toHaveBeenCalledWith('user1', {
+            preferences: { theme: 'system' },
+        });
+    });
+
     test('PUT /profile/password should update password for local user', async () => {
         (userStore.getUserById as jest.Mock).mockResolvedValue({
             id: 'user1',
