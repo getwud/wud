@@ -60,6 +60,11 @@ export function init() {
         const onContainerReport = (data: unknown) =>
             writeEvent('wud:container-report', data);
 
+        const onVersionEvidenceChanged = () =>
+            writeEvent('wud:version-evidence-changed', {});
+
+        event.registerVersionEvidenceChanged(onVersionEvidenceChanged);
+
         event.registerWatchStart(onWatchStart);
         event.registerWatchProgress(onWatchProgress);
         event.registerWatchStop(onWatchStop);
@@ -76,6 +81,7 @@ export function init() {
             cleanedUp = true;
             activeClosers.delete(closeClient);
             clearInterval(keepAlive);
+            event.unregisterVersionEvidenceChanged(onVersionEvidenceChanged);
             event.unregisterWatchStart(onWatchStart);
             event.unregisterWatchProgress(onWatchProgress);
             event.unregisterWatchStop(onWatchStop);

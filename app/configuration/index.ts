@@ -202,3 +202,18 @@ export function getPublicUrl(req: Request) {
     }
     return `${origin.replace(/\/$/, '')}${basepath}`;
 }
+
+/**
+ * Optional publisher version evidence.
+ */
+export function getVersionEvidenceConfiguration(): { enabled: boolean } {
+    const schema = joi.object({
+        enabled: joi.boolean().default(false),
+    });
+
+    const result = schema.validate(get('wud.versionevidence', wudEnvVars));
+
+    if (result.error) throw result.error;
+
+    return result.value;
+}

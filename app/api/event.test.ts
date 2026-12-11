@@ -309,3 +309,57 @@ describe('Event API', () => {
         });
     });
 });
+
+describe('Version evidence SSE invalidation', () => {
+    afterEach(() => {
+        eventApi.close();
+        jest.restoreAllMocks();
+    });
+
+    it('delivers a display-only signal and removes its listener on disconnect', () => {
+        const unregister = jest.spyOn(
+            event,
+            'unregisterVersionEvidenceChanged',
+        );
+
+        const router = eventApi.init();
+
+        const req = new EventEmitter() as unknown as express.Request;
+
+        const write = jest.fn();
+
+        const res = {
+            writeHead: jest.fn(),
+            write,
+            writableEnded: false,
+            end: jest.fn(),
+        } as unknown as express.Response;
+
+        const layer = (router as any).stack.find(
+            (item: any) => item.route?.path === '/',
+        );
+
+        layer.route.stack[0].handle(req, res);
+
+        event.emitVersionEvidenceChanged();
+
+        expect(write).toHaveBeenCalledTimes(2);
+
+        const message = write.mock.calls[1][0] as string;
+
+        const payload = JSON.parse(message.replace(/^data: /, '').trim());
+
+        expect(payload).toMatchObject({
+            type: 'wud:version-evidence-changed',
+            data: {},
+        });
+
+        req.emit('close');
+
+        expect(unregister).toHaveBeenCalledTimes(1);
+
+        event.emitVersionEvidenceChanged();
+
+        expect(write).toHaveBeenCalledTimes(2);
+    });
+});

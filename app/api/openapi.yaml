@@ -1004,9 +1004,172 @@ components:
             required:
                 - type
                 - name
+        VersionEvidenceIdentity:
+            type: object
+            required:
+                - registry
+                - repository
+                - os
+                - architecture
+                - manifest
+                - config
+            properties:
+                registry:
+                    type: string
+                    format: uri
+                repository:
+                    type: string
+                os:
+                    type: string
+                architecture:
+                    type: string
+                variant:
+                    type: string
+                    nullable: true
+                manifest:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                config:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+        VersionEvidenceBase:
+            type: object
+            required:
+                - reference
+                - identity
+                - verifiedAt
+            properties:
+                reference:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                    description: Immutable image reference used to resolve this proof.
+                installedImageId:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                    description: Verified installed image ID, present on installed proofs only.
+                identity:
+                    $ref: '#/components/schemas/VersionEvidenceIdentity'
+                verifiedAt:
+                    type: integer
+                    format: int64
+                    description: Verification timestamp in Unix epoch milliseconds.
+        VersionEvidenceRelease:
+            allOf:
+                - $ref: '#/components/schemas/VersionEvidenceBase'
+                - type: object
+                  required:
+                      - kind
+                      - version
+                      - releaseTag
+                      - imageTag
+                  properties:
+                      kind:
+                          type: string
+                          enum: [release_alias]
+                      version:
+                          type: string
+                          description: Normalized numbered publisher release.
+                      releaseTag:
+                          type: string
+                      imageTag:
+                          type: string
+        VersionEvidenceBuildMetadata:
+            type: object
+            required:
+                - provider
+                - source
+                - revision
+                - created
+                - manifest
+                - config
+            properties:
+                provider:
+                    type: string
+                    enum: [immutable_image_config]
+                source:
+                    type: string
+                    format: uri
+                revision:
+                    type: string
+                    pattern: '^[0-9a-f]{40}$'
+                created:
+                    type: string
+                    format: date-time
+                manifest:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                config:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                component:
+                    type: string
+                    description: Name of the verified image component, when applicable.
+                componentVersion:
+                    type: string
+                    description: Component version recorded in the verified image configuration.
+        VersionEvidenceDevelopment:
+            type: object
+            required:
+                - version
+                - releaseTag
+                - branch
+                - source
+                - revision
+                - verifiedAt
+            properties:
+                version:
+                    type: string
+                    description: Publisher-declared development branch version.
+                releaseTag:
+                    type: string
+                branch:
+                    type: string
+                source:
+                    type: string
+                    format: uri
+                revision:
+                    type: string
+                    pattern: '^[0-9a-f]{40}$'
+                verifiedAt:
+                    type: integer
+                    format: int64
+        VersionEvidenceBuild:
+            allOf:
+                - $ref: '#/components/schemas/VersionEvidenceBase'
+                - type: object
+                  required:
+                      - kind
+                      - metadata
+                  properties:
+                      kind:
+                          type: string
+                          enum: [build]
+                      metadata:
+                          $ref: '#/components/schemas/VersionEvidenceBuildMetadata'
+                      development:
+                          $ref: '#/components/schemas/VersionEvidenceDevelopment'
+        VersionEvidenceProof:
+            oneOf:
+                - $ref: '#/components/schemas/VersionEvidenceRelease'
+                - $ref: '#/components/schemas/VersionEvidenceBuild'
+        ContainerVersionEvidence:
+            type: object
+            description: Optional display-only evidence for supported image publishers.
+            required:
+                - channel
+            properties:
+                channel:
+                    type: string
+                    description: Configured image tag to which the evidence is bound.
+                installed:
+                    $ref: '#/components/schemas/VersionEvidenceProof'
+                available:
+                    $ref: '#/components/schemas/VersionEvidenceProof'
         Container:
             type: object
             properties:
+                versionEvidence:
+                    $ref: '#/components/schemas/ContainerVersionEvidence'
                 id:
                     type: string
                 name:

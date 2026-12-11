@@ -10,6 +10,7 @@ import { requireRole } from './rbac';
 import logger from '../log';
 import joi from 'joi';
 import { Container } from '../model/container';
+import { withVersionEvidence } from '../watchers/versionEvidence';
 const log = logger.child({ component: 'container' });
 
 const router = express.Router();
@@ -48,7 +49,12 @@ export function getContainersFromStore(query) {
  */
 export function getContainers(req, res) {
     const { query } = req;
-    res.status(200).json(getContainersFromStore(query));
+    const containers = getContainersFromStore(query);
+    res.status(200).json(
+        Array.isArray(containers)
+            ? containers.map(withVersionEvidence)
+            : containers,
+    );
 }
 
 /**
@@ -60,7 +66,7 @@ export function getContainer(req, res) {
     const { id } = req.params;
     const container = storeContainer.getContainer(id);
     if (container) {
-        res.status(200).json(container);
+        res.status(200).json(withVersionEvidence(container));
     } else {
         res.sendStatus(404);
     }
