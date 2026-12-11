@@ -36,6 +36,66 @@ describe('ContainerFilter', () => {
     expect(wrapper.exists()).toBe(true);
   });
 
+  it('collapses phone filters without clearing them and keeps the watch action visible', async () => {
+    await wrapper.setProps({ compact: true });
+    expect(wrapper.get('.compact-toolbar .toolbar-title').text()).toBe('Containers');
+    const toggle = wrapper.get('button[aria-expanded]');
+    const controls = toggle.attributes('aria-controls').split(' ');
+    const fields = wrapper.get(`[id="${controls[1]}"]`);
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    expect(fields.isVisible()).toBe(false);
+    expect(wrapper.text()).toContain('Watch now');
+
+    await toggle.trigger('click');
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+    expect(fields.isVisible()).toBe(true);
+    await wrapper.setProps({ searchQueryInit: 'web' });
+    await toggle.trigger('click');
+    expect(toggle.text()).toContain('active');
+    expect(fields.isVisible()).toBe(false);
+    expect(wrapper.vm.searchQuery).toBe('web');
+
+    await wrapper.setProps({ compact: false });
+    expect(wrapper.find('.compact-toolbar').exists()).toBe(false);
+    expect(wrapper.find('button[aria-expanded]').exists()).toBe(false);
+    expect(fields.isVisible()).toBe(true);
+  });
+
+  it('renders a compact-only badge with the current count and pressed state', async () => {
+    const selector = 'button.updates-badge';
+
+    await wrapper.setProps({ updateCount: 0 });
+    expect(wrapper.find(selector).exists()).toBe(false);
+
+    await wrapper.setProps({ compact: true });
+    const badge = wrapper.get(selector);
+    expect(badge.text()).toBe('0 updates');
+    expect(badge.attributes('aria-pressed')).toBe('false');
+
+    await wrapper.setProps({ updateCount: 1, updateAvailable: true });
+    expect(badge.text()).toBe('1 update');
+    expect(badge.attributes('aria-pressed')).toBe('true');
+    expect(wrapper.get('button[aria-expanded]').text()).toContain('active');
+
+    await wrapper.setProps({ updateCount: 4, updateAvailable: false });
+    expect(badge.text()).toBe('4 updates');
+    expect(badge.attributes('aria-pressed')).toBe('false');
+  });
+
+  it('uses the existing update-available event without changing the other filters', async () => {
+    await wrapper.setProps({ compact: true, updateCount: 4, searchQueryInit: 'web' });
+    const badge = wrapper.get('button.updates-badge');
+
+    await badge.trigger('click');
+    expect(wrapper.emitted('update-available-changed')).toEqual([[]]);
+    expect(wrapper.vm.searchQuery).toBe('web');
+    expect(wrapper.emitted('reset-filters')).toBeUndefined();
+
+    await wrapper.setProps({ updateAvailable: true });
+    await badge.trigger('click');
+    expect(wrapper.emitted('update-available-changed')).toEqual([[], []]);
+  });
+
   it('emits registry-changed event when registry selection changes', async () => {
     wrapper.vm.registrySelected = 'hub';
     await wrapper.vm.emitRegistryChanged();

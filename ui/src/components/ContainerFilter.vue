@@ -1,11 +1,11 @@
 <template>
-  <div class="filter-toolbar pa-4 bg-surface">
+  <div class="filter-toolbar bg-surface" :class="compact ? 'compact-toolbar pa-2' : 'pa-4'">
     <!-- Top toolbar: Title, Stats, Toggles, Actions -->
-    <div class="d-flex flex-wrap align-center justify-space-between gap-3 mb-3">
+    <div class="d-flex flex-wrap align-center justify-space-between gap-3 toolbar-top" :class="{ 'mb-3': showFilters }">
       <!-- Left side: Icon, Title & Counts -->
-      <div class="d-flex align-center gap-2">
+      <div class="d-flex align-center gap-2 toolbar-heading">
         <v-icon color="primary" size="24" class="mr-2">mdi-docker</v-icon>
-        <span class="text-subtitle-1 font-weight-bold mr-2">Containers</span>
+        <span class="text-subtitle-1 font-weight-bold mr-2 toolbar-title">Containers</span>
         <v-chip
           v-if="totalCount !== undefined"
           size="small"
@@ -20,42 +20,73 @@
             {{ totalCount }}
           </template>
         </v-chip>
+        <v-btn
+          v-if="compact && updateCount !== undefined"
+          type="button"
+          size="small"
+          rounded="pill"
+          :color="updateCount === 0 && !updateAvailable ? undefined : 'warning'"
+          :variant="updateAvailable ? 'flat' : 'tonal'"
+          :aria-pressed="updateAvailable"
+          class="updates-badge font-weight-medium"
+          @click="emitUpdateAvailableChanged"
+        >
+          {{ updateCount }} {{ updateCount === 1 ? 'update' : 'updates' }}
+        </v-btn>
       </div>
 
       <!-- Right side: Switches, Reset & Refresh Button -->
-      <div class="d-flex align-center flex-wrap gap-3">
-        <v-switch
-          class="switch-compact mr-2"
-          label="Update available"
-          v-model="updateAvailableLocal"
-          @update:modelValue="emitUpdateAvailableChanged"
-          :hide-details="true"
-          density="compact"
-          color="warning"
-        />
-
-        <v-switch
-          class="switch-compact mr-2"
-          label="Oldest first"
-          v-model="oldestFirstLocal"
-          @update:modelValue="emitOldestFirstChanged"
-          :hide-details="true"
-          density="compact"
-          color="primary"
-        />
-
+      <div class="d-flex align-center flex-wrap gap-3 toolbar-actions">
         <v-btn
-          v-if="hasActiveFilters"
-          variant="text"
-          color="grey"
+          v-if="compact"
+          variant="tonal"
           size="small"
-          density="comfortable"
-          prepend-icon="mdi-filter-off-outline"
-          class="mr-2"
-          @click="resetFilters"
+          prepend-icon="mdi-filter-variant"
+          :aria-expanded="showFilters"
+          :aria-controls="`${filtersId}-toggles ${filtersId}-fields`"
+          @click="filtersExpanded = !filtersExpanded"
         >
-          Reset
+          Filters<span v-if="hasActiveFilters" class="d-sr-only"> (active)</span>
+          <v-icon v-if="hasActiveFilters" end size="x-small" aria-hidden="true">mdi-circle</v-icon>
         </v-btn>
+
+        <div v-show="showFilters" :id="`${filtersId}-toggles`" :class="compact ? 'compact-toggles' : 'desktop-filter-toggles'">
+          <div class="d-flex align-center flex-wrap" :class="{ 'desktop-filter-toggles': !compact }">
+            <v-switch
+              class="switch-compact mr-2"
+              label="Update available"
+              v-model="updateAvailableLocal"
+              @update:modelValue="emitUpdateAvailableChanged"
+              :hide-details="true"
+              density="compact"
+              color="warning"
+            />
+
+            <v-switch
+              class="switch-compact mr-2"
+              label="Oldest first"
+              v-model="oldestFirstLocal"
+              @update:modelValue="emitOldestFirstChanged"
+              :hide-details="true"
+              density="compact"
+              color="primary"
+            />
+
+            <v-btn
+              v-if="hasActiveFilters"
+              variant="text"
+              color="grey"
+              size="small"
+              density="comfortable"
+              prepend-icon="mdi-filter-off-outline"
+              class="mr-2"
+              @click="resetFilters"
+            >
+              Reset
+            </v-btn>
+
+          </div>
+        </div>
 
         <v-btn
           v-if="canWrite"
@@ -66,6 +97,7 @@
           :loading="isRefreshing"
           prepend-icon="mdi-refresh"
           class="font-weight-medium"
+          :class="{ 'compact-watch': compact }"
         >
           Watch now
         </v-btn>
@@ -73,7 +105,7 @@
     </div>
 
     <!-- Bottom Filters Row: Selects & Autocomplete -->
-    <v-row dense>
+    <v-row v-show="showFilters" :id="`${filtersId}-fields`" dense>
       <v-col cols="12" sm="6" md="4" lg="2">
         <v-text-field
           :hide-details="true"
@@ -161,10 +193,15 @@
 
 <script lang="ts">
 import { refreshAllContainers } from "@/services/container";
-import { defineComponent, type PropType } from "vue";
+import { defineComponent, useId, type PropType } from "vue";
 
 export default defineComponent({
+  setup() {
+    return { filtersId: useId() };
+  },
+
   props: {
+    compact: Boolean,
     totalCount: {
       type: Number,
       required: false,
@@ -173,6 +210,7 @@ export default defineComponent({
       type: Number,
       required: false,
     },
+    updateCount: Number,
     registries: {
       type: Array,
       required: true,
@@ -236,6 +274,7 @@ export default defineComponent({
 
   data() {
     return {
+      filtersExpanded: false,
       isRefreshing: false,
       registrySelected: "",
       watcherSelected: "",
@@ -249,6 +288,9 @@ export default defineComponent({
   },
 
   computed: {
+    showFilters(): boolean {
+      return !this.compact || this.filtersExpanded;
+    },
     hasActiveFilters(): boolean {
       return Boolean(
         this.registrySelected ||
@@ -339,6 +381,58 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.compact-toolbar .toolbar-top {
+  align-items: stretch !important;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compact-toolbar .toolbar-heading {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.compact-toolbar .toolbar-heading > .mr-2 {
+  margin-inline-end: 0 !important;
+}
+
+.compact-toolbar .toolbar-title {
+  white-space: nowrap;
+}
+
+.updates-badge {
+  min-width: 0;
+  height: 24px;
+  padding-inline: 8px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.updates-badge:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.compact-toolbar .toolbar-actions {
+  gap: 6px;
+}
+
+.compact-toolbar .toolbar-actions > .v-btn {
+  padding-inline: 8px;
+  letter-spacing: normal;
+}
+
+.compact-watch {
+  margin-inline-start: auto;
+}
+
+.compact-toggles {
+  order: 1;
+  flex-basis: 100%;
+}
+.desktop-filter-toggles {
+  display: contents !important;
+}
 .gap-2 {
   gap: 8px;
 }

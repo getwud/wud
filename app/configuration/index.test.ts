@@ -228,3 +228,24 @@ test('watcher digest JSON is preserved through __FILE and environment parsing', 
         fs.rmSync(directory, { recursive: true });
     }
 });
+
+test('watcher tag filters preserve JSON escaping through __FILE and environment parsing', () => {
+    const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'wud-container-tags-'),
+    );
+    const file = path.join(directory, 'tags.json');
+    const value = JSON.stringify({
+        immich_postgres: { taginclude: String.raw`^18-vectorchord1\.5\.0$` },
+        'Service-A': { tagexclude: '-upgrade$' },
+    });
+    try {
+        fs.writeFileSync(file, `${value}\n`);
+        const variables = { WUD_WATCHER_LOCAL_CONTAINERTAGS__FILE: file };
+        configuration.replaceSecrets(variables);
+        expect(configuration.get('wud.watcher', variables)).toEqual({
+            local: { containertags: value },
+        });
+    } finally {
+        fs.rmSync(directory, { recursive: true });
+    }
+});

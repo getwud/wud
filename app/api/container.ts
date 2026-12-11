@@ -370,7 +370,7 @@ export async function watchContainer(req, res) {
                 } else {
                     // Run watchContainer from the Provider
                     const containerReport =
-                        await watcher.watchContainer(container);
+                        await watcher.watchContainer(containerFound);
                     res.status(200).json(containerReport.container);
                 }
             } catch (e) {
