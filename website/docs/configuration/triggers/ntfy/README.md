@@ -229,7 +229,6 @@ With `ONCE=true`, already reported package and security changes are filtered acr
 
 Ordinary tag notifications retain existing behavior. Pending delivery and duplicate prevention state use the configured WUD storage directory. Persistent writable storage is required for restart recovery. Failed delivery remains eligible for retry. An interruption between remote delivery and the local state write may produce a duplicate.
 
-
 ### Per-update evidence enrichment
 
 Set `WUD_TRIGGER_NTFY_LOCAL_ENRICHUPDATES=true` and enable `WUD_UPDATECLASSIFICATION_ENABLED=true`. Do not combine this mode with `MEANINGFULONLY=true`.
