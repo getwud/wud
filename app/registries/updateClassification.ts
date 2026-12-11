@@ -32,6 +32,12 @@ export interface UpdateClassification {
     reason: string;
     applicationChanged: boolean | null;
     changes: PackageChange[];
+    release?: {
+        installedVersion: string;
+        availableVersion: string;
+        url: string;
+        highlights: string[];
+    };
 }
 
 export type PackageInventory = ReadonlyMap<string, string>;
@@ -419,6 +425,21 @@ export function classifyVerifiedPair(
         applicationChanged = packages.applicationChanged ?? null;
     }
 
+    const proof = input.publisherRelease;
+    const release =
+        proof &&
+        publisherApplicationChanged(input) === true &&
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(proof.source) &&
+        proof.releaseUrl ===
+            `${proof.source}/releases/tag/${proof.available.releaseTag}`
+            ? {
+                  installedVersion: proof.installed.version,
+                  availableVersion: proof.available.version,
+                  url: proof.releaseUrl,
+                  highlights: proof.releaseHighlights ?? [],
+              }
+            : undefined;
+
     if (applicationChanged === true && changes.length > 0) {
         return {
             classification: 'application_and_dependency_update',
@@ -426,6 +447,7 @@ export function classifyVerifiedPair(
             reason: `Verified application version change and ${changes.length} publisher package changes`,
             applicationChanged,
             changes,
+            ...(release ? { release } : {}),
         };
     }
 
@@ -436,6 +458,7 @@ export function classifyVerifiedPair(
             reason: 'Verified increasing application release version',
             applicationChanged,
             changes,
+            ...(release ? { release } : {}),
         };
     }
 

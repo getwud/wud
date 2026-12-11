@@ -22,6 +22,7 @@ export interface VerifiedPublisherRelease {
     available: ReleaseRole;
     evidenceUrl: string;
     releaseUrl: string;
+    releaseHighlights?: string[];
 }
 
 const HUB = 'https://registry-1.docker.io/v2';
@@ -158,12 +159,52 @@ async function releaseCommit(
     return undefined;
 }
 
+export function publisherReleaseHighlights(body: unknown): string[] {
+    if (typeof body !== 'string') return [];
+    const highlights = new Set<string>();
+    let skip = false;
+    for (const raw of body.slice(0, 65536).split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line.startsWith('#')) {
+            skip = /contributors|full changelog/i.test(line);
+            continue;
+        }
+        if (skip || !/^[-*+]\s/.test(line)) continue;
+        const text = line
+            .slice(2)
+            .replace(/\s+by\s+@\S+.*$/i, '')
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+            .replace(/https?:\/\/\S+/gi, '')
+            .replace(/[`*]/g, '')
+            .trim();
+        if (
+            !text ||
+            /[<>]/.test(text) ||
+            [...text].some((ch) => {
+                const cp = ch.codePointAt(0) ?? 0;
+                return (
+                    cp < 32 ||
+                    (cp >= 127 && cp <= 159) ||
+                    (cp >= 8234 && cp <= 8238) ||
+                    (cp >= 8294 && cp <= 8297)
+                );
+            })
+        )
+            continue;
+        highlights.add(
+            text.length <= 140 ? text : `${text.slice(0, 137).trimEnd()}...`,
+        );
+        if (highlights.size === 4) break;
+    }
+    return [...highlights];
+}
+
 async function verifyRelease(
     repository: string,
     version: string,
     commit: string,
     request: (path: string) => Promise<unknown>,
-): Promise<string | undefined> {
+): Promise<{ tag: string; highlights: string[] } | undefined> {
     const plain = version.replace(/^v/, '');
 
     for (const tag of new Set([version, `v${plain}`, plain])) {
@@ -182,7 +223,10 @@ async function verifyRelease(
         }
 
         if ((await releaseCommit(repository, tag, request)) === commit) {
-            return tag;
+            return {
+                tag,
+                highlights: publisherReleaseHighlights(release.body),
+            };
         }
     }
 
@@ -294,16 +338,17 @@ export async function resolvePublisherRelease(
                 ...installed,
                 identity: before,
                 reference: pair.installedReference,
-                releaseTag: installedTag,
+                releaseTag: installedTag.tag,
             },
             available: {
                 ...available,
                 identity: after,
                 reference: pair.availableReference,
-                releaseTag: availableTag,
+                releaseTag: availableTag.tag,
             },
             evidenceUrl: `${source}/compare/${installed.revision}...${available.revision}`,
-            releaseUrl: `${source}/releases/tag/${availableTag}`,
+            releaseUrl: `${source}/releases/tag/${availableTag.tag}`,
+            releaseHighlights: availableTag.highlights,
         };
     } catch {
         return undefined;

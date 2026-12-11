@@ -11,7 +11,10 @@ import {
     readUpdateClassification,
 } from '../../../watchers/classificationRuntime';
 import { classificationTarget } from '../../../watchers/updateClassification';
+import { withVersionEvidence } from '../../../watchers/versionEvidence';
 import {
+    digestNotificationKey,
+    enrichmentEvidenceReady,
     MeaningfulNotificationQueue,
     notificationEvidence,
     notificationSummary,
@@ -34,6 +37,7 @@ export interface NtfyConfiguration extends TriggerConfiguration {
     click?: string;
     markdown?: boolean;
     meaningfulonly?: boolean;
+    enrichupdates?: boolean;
     auth?: NtfyAuthConfiguration;
 }
 
@@ -64,9 +68,39 @@ class Ntfy extends Trigger {
     private evidenceSubscribed = false;
     private flushing = false;
     private flushRequested = false;
+    private deadlineWake?: ReturnType<typeof setTimeout>;
+
+    private scheduleDeadline(): void {
+        clearTimeout(this.deadlineWake);
+        this.deadlineWake = undefined;
+        if (!this.enrichUpdates() || this.classificationStopped) return;
+        const deadline = this.meaningfulQueue.nextWake();
+        if (deadline === undefined) return;
+        this.deadlineWake = setTimeout(
+            () => {
+                void this.flushMeaningfulNotifications();
+            },
+            Math.max(1000, deadline - Date.now()),
+        );
+        this.deadlineWake.unref();
+    }
 
     private meaningfulOnly(): boolean {
         return this.configuration.meaningfulonly === true;
+    }
+
+    private enrichUpdates(): boolean {
+        return this.configuration.enrichupdates === true;
+    }
+
+    private usesClassificationQueue(): boolean {
+        return this.meaningfulOnly() || this.enrichUpdates();
+    }
+
+    private queuesContainer(container: Container): boolean {
+        return this.enrichUpdates()
+            ? digestNotificationKey(container) !== undefined
+            : requiresClassification(container);
     }
 
     private readonly evidenceChanged = () => {
@@ -77,7 +111,7 @@ class Ntfy extends Trigger {
         this.classificationStopped = false;
 
         if (
-            this.meaningfulOnly() &&
+            this.usesClassificationQueue() &&
             this.configuration.auto &&
             this.getSubscribedEvents().includes('available')
         ) {
@@ -87,11 +121,11 @@ class Ntfy extends Trigger {
         await super.init();
 
         if (
-            this.meaningfulOnly() &&
+            this.usesClassificationQueue() &&
             this.configuration.auto &&
             this.getSubscribedEvents().includes('available')
         ) {
-            if (!classificationEnabled()) {
+            if (this.meaningfulOnly() && !classificationEnabled()) {
                 this.log.warn(
                     'meaningfulonly requires update classification; digest notifications will be withheld until evidence is enabled',
                 );
@@ -102,7 +136,45 @@ class Ntfy extends Trigger {
 
                 this.evidenceSubscribed = true;
             }
+            this.scheduleDeadline();
         }
+    }
+
+    private describePublisherBuild(container: Container): string | undefined {
+        const versions = withVersionEvidence(container).versionEvidence;
+        if (
+            versions?.installed?.kind !== 'build' ||
+            versions.available?.kind !== 'build'
+        ) {
+            return undefined;
+        }
+
+        const before = versions.installed.metadata;
+        const after = versions.available.metadata;
+        if (
+            before.source !== after.source ||
+            !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(after.source) ||
+            !/^[0-9a-f]{40}$/.test(before.revision) ||
+            !/^[0-9a-f]{40}$/.test(after.revision) ||
+            before.revision === after.revision
+        ) {
+            return undefined;
+        }
+
+        const comparison = `Publisher source comparison: ${after.source}/compare/${before.revision}...${after.revision}`;
+        if (
+            !before.component ||
+            before.component !== after.component ||
+            !before.componentVersion ||
+            !after.componentVersion
+        ) {
+            return comparison;
+        }
+        const versionsSummary =
+            before.componentVersion === after.componentVersion
+                ? `${after.component} unchanged at ${after.componentVersion}`
+                : `${after.component} ${before.componentVersion} → ${after.componentVersion}`;
+        return `${versionsSummary}\n${comparison}`;
     }
 
     private restoreMeaningfulNotifications(): void {
@@ -125,6 +197,8 @@ class Ntfy extends Trigger {
                         );
                     }
                 },
+                this.enrichUpdates(),
+                classificationEnabled,
             );
 
             try {
@@ -137,6 +211,13 @@ class Ntfy extends Trigger {
 
             this.meaningfulQueue = queue;
         } catch {
+            this.meaningfulQueue = new MeaningfulNotificationQueue(
+                readUpdateClassification,
+                Date.now,
+                undefined,
+                this.enrichUpdates(),
+                classificationEnabled,
+            );
             this.log.warn(
                 'Meaningful notification persistence unavailable; using in-memory state',
             );
@@ -145,6 +226,8 @@ class Ntfy extends Trigger {
 
     async deregisterComponent(): Promise<void> {
         this.classificationStopped = true;
+        clearTimeout(this.deadlineWake);
+        this.deadlineWake = undefined;
 
         if (this.evidenceSubscribed) {
             event.unregisterVersionEvidenceChanged(this.evidenceChanged);
@@ -164,7 +247,7 @@ class Ntfy extends Trigger {
             container.updateAvailable === true &&
             container.error === undefined &&
             !container.isSnoozed &&
-            requiresClassification(container) &&
+            this.queuesContainer(container) &&
             this.getSubscribedEvents(container).includes('available') &&
             this.isTriggerContainerMatch(container)
         );
@@ -175,7 +258,7 @@ class Ntfy extends Trigger {
      * calls and update lifecycle notifications bypass this.
      */
     async handleContainerReport(report: ContainerReport): Promise<void> {
-        if (!this.meaningfulOnly()) {
+        if (!this.usesClassificationQueue()) {
             return super.handleContainerReport(report);
         }
 
@@ -189,7 +272,7 @@ class Ntfy extends Trigger {
             this.meaningfulEligible,
         );
 
-        if (!requiresClassification(report.container)) {
+        if (!this.queuesContainer(report.container)) {
             await super.handleContainerReport(report);
         }
 
@@ -197,7 +280,7 @@ class Ntfy extends Trigger {
     }
 
     async handleContainerReports(reports: ContainerReport[]): Promise<void> {
-        if (!this.meaningfulOnly()) {
+        if (!this.usesClassificationQueue()) {
             return super.handleContainerReports(reports);
         }
 
@@ -214,7 +297,7 @@ class Ntfy extends Trigger {
                 this.meaningfulEligible,
             );
 
-            if (!requiresClassification(report.container)) {
+            if (!this.queuesContainer(report.container)) {
                 ordinary.push(report);
             }
         }
@@ -236,18 +319,55 @@ class Ntfy extends Trigger {
 
         const current = storeContainer.getContainer(claim.container.id);
 
-        if (
-            !current ||
-            !this.meaningfulEligible(current) ||
-            classificationTarget(current)?.key !==
-                classificationTarget(claim.container)?.key
-        ) {
+        if (!current || !this.meaningfulEligible(current)) {
             return undefined;
         }
 
         const evidence = readUpdateClassification(current);
 
+        if (this.enrichUpdates()) {
+            if (
+                digestNotificationKey(current) !==
+                digestNotificationKey(claim.container)
+            ) {
+                return undefined;
+            }
+            if (!claim.allowFallback && !enrichmentEvidenceReady(evidence))
+                return undefined;
+            const summary =
+                evidence && notificationEvidence(evidence)
+                    ? notificationSummary(evidence)
+                    : evidence?.classification === 'identical_platform_image' &&
+                        evidence.meaningful === false
+                      ? 'Verified identical platform image'
+                      : 'Image digest changed. Functional and security details are not yet verified.';
+            const copy = structuredClone(current);
+            const release =
+                evidence && notificationEvidence(evidence)
+                    ? evidence.release
+                    : undefined;
+            const releaseDetails = release
+                ? [
+                      `Application: ${release.installedVersion} → ${release.availableVersion}`,
+                      ...release.highlights
+                          .slice(0, 4)
+                          .map((item) => `- ${item}`),
+                      `Release notes: ${release.url}`,
+                  ].join('\n')
+                : undefined;
+            const publisherBuild = this.describePublisherBuild(current);
+            this.meaningfulSummaries.set(
+                copy,
+                [summary, releaseDetails, publisherBuild]
+                    .filter(Boolean)
+                    .join('\n'),
+            );
+            return copy;
+        }
+
         if (
+            classificationTarget(current)?.key !==
+                classificationTarget(claim.container)?.key ||
             !evidence ||
             !notificationEvidence(evidence) ||
             !isDeepStrictEqual(
@@ -259,7 +379,6 @@ class Ntfy extends Trigger {
         }
 
         const copy = structuredClone(current);
-
         this.meaningfulSummaries.set(copy, notificationSummary(evidence));
 
         return copy;
@@ -331,9 +450,9 @@ class Ntfy extends Trigger {
      */
     async flushMeaningfulNotifications(): Promise<void> {
         if (
-            !this.meaningfulOnly() ||
+            !this.usesClassificationQueue() ||
             this.classificationStopped ||
-            !classificationEnabled()
+            (this.meaningfulOnly() && !classificationEnabled())
         ) {
             return;
         }
@@ -362,6 +481,7 @@ class Ntfy extends Trigger {
             this.log.warn('Unable to process deferred ntfy notifications');
         } finally {
             this.flushing = false;
+            this.scheduleDeadline();
         }
     }
 
@@ -412,6 +532,13 @@ class Ntfy extends Trigger {
             click: this.joi.string().allow(''),
             markdown: this.joi.boolean().default(false),
             meaningfulonly: this.joi.boolean().optional(),
+            enrichupdates: this.joi
+                .boolean()
+                .optional()
+                .when('meaningfulonly', {
+                    is: true,
+                    then: this.joi.invalid(true),
+                }),
             auth: this.joi.object({
                 user: this.joi.string(),
                 password: this.joi.string(),

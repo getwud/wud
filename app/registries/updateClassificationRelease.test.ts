@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { VerifiedImageEvidence } from './versionEvidenceRegistry';
 import {
     publisherReleaseVersion,
+    publisherReleaseHighlights,
     resolvePublisherRelease,
 } from './updateClassificationRelease';
 
@@ -86,6 +87,9 @@ function publisher(
                 draft: false,
                 prerelease: options.prerelease ?? false,
                 tag_name: tag,
+                body: old
+                    ? '- Older release'
+                    : '- Improved search\n- Fixed authentication',
             };
         }
 
@@ -150,6 +154,10 @@ describe('Immutable publisher release evidence', () => {
         expect(proof?.available.reference).toBe(sha('2'));
         expect(proof?.releaseUrl).toBe(`${source}/releases/tag/1.2.4`);
 
+        expect(proof?.releaseHighlights).toEqual([
+            'Improved search',
+            'Fixed authentication',
+        ]);
         expect(lookup).toHaveBeenCalledTimes(4);
     });
 
@@ -306,5 +314,22 @@ describe('Immutable publisher release evidence', () => {
                 throw new Error('Rate limited');
             }),
         ).toBeUndefined();
+    });
+});
+
+describe('Publisher release highlights', () => {
+    test('bounds and cleans publisher text', () => {
+        expect(
+            publisherReleaseHighlights(
+                '## Features\n- First\n- First\n- Second\n- Third\n- Fourth\n- Fifth\n## New Contributors\n- Contributor',
+            ),
+        ).toEqual(['First', 'Second', 'Third', 'Fourth']);
+        expect(
+            publisherReleaseHighlights('## New Contributors\n- Contributor'),
+        ).toEqual([]);
+        expect(publisherReleaseHighlights(null)).toEqual([]);
+        expect(
+            publisherReleaseHighlights('- ' + 'a'.repeat(1000))[0],
+        ).toHaveLength(140);
     });
 });

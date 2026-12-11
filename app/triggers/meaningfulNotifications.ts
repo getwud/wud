@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Container } from '../model/container';
+import { isDigest } from '../registries/versionEvidence';
 import type { EnrichedClassification } from '../registries/updateClassificationEnrichment';
 import { classificationTarget } from '../watchers/updateClassification';
 import type { ClassificationTarget } from '../watchers/updateClassification';
@@ -7,6 +8,8 @@ import type { ClassificationTarget } from '../watchers/updateClassification';
 const MAX_ENTRIES = 128;
 const MAX_CLAIMS = 16;
 const RETRY_INTERVAL = 60000;
+const MAX_ACCEPTED_CANDIDATES = 8;
+const ENRICHMENT_WAIT = 300000;
 
 type EvidenceReader = (
     container: Container,
@@ -29,6 +32,8 @@ export interface NotificationStateEntry {
     retryAfter: number;
     scope?: string;
     reported?: string[][];
+    acceptedCandidates?: string[];
+    firstSeen?: number;
 }
 
 interface Entry extends NotificationStateEntry {
@@ -37,12 +42,55 @@ interface Entry extends NotificationStateEntry {
 
 export interface NotificationClaim {
     container: Container;
-    evidence: EnrichedClassification;
+    evidence: EnrichedClassification | undefined;
+    allowFallback?: boolean;
     finish: (success: boolean) => void;
 }
 
 function candidateKey(key: string): string {
     return createHash('sha256').update(key).digest('hex');
+}
+
+export function digestNotificationKey(
+    container: Container,
+): string | undefined {
+    const { image, result, updateKind } = container;
+
+    if (
+        !requiresClassification(container) ||
+        !image ||
+        !isDigest(image.id) ||
+        !isDigest(result?.digest) ||
+        updateKind?.remoteValue !== result.digest ||
+        result.tag !== image.tag.value
+    ) {
+        return undefined;
+    }
+
+    return candidateKey(
+        JSON.stringify([
+            'digest-notification-v1',
+            image.registry.name,
+            image.registry.url,
+            image.name,
+            image.id,
+            image.os,
+            image.architecture,
+            image.variant ?? '',
+            image.tag.value,
+            updateKind.localValue,
+            result.digest,
+        ]),
+    );
+}
+
+function rememberCandidate(entry: Entry, key: string): void {
+    entry.acceptedCandidates = [
+        key,
+        ...(entry.acceptedCandidates ?? []).filter(
+            (accepted) => accepted !== key,
+        ),
+    ].slice(0, MAX_ACCEPTED_CANDIDATES);
 }
 
 // Bounded, hashed evidence history: no raw image or package metadata on disk.
@@ -211,6 +259,16 @@ export function notificationEvidence(
     );
 }
 
+export function enrichmentEvidenceReady(
+    evidence: EnrichedClassification | undefined,
+): boolean {
+    return (
+        notificationEvidence(evidence) ||
+        (evidence?.classification === 'identical_platform_image' &&
+            evidence.meaningful === false)
+    );
+}
+
 export function notificationSummary(evidence: EnrichedClassification): string {
     const labels: Record<string, string> = {
         application_update: 'Application update',
@@ -262,6 +320,8 @@ export class MeaningfulNotificationQueue {
         private readonly readEvidence: EvidenceReader,
         private readonly clock = Date.now,
         private readonly persist?: (entries: NotificationStateEntry[]) => void,
+        private readonly enrichUpdates = false,
+        private readonly evidenceExpected = () => true,
     ) {}
 
     snapshot(): NotificationStateEntry[] {
@@ -271,9 +331,15 @@ export class MeaningfulNotificationQueue {
             pending: entry.pending,
             sent: entry.sent,
             retryAfter: entry.retryAfter,
+            ...(entry.firstSeen !== undefined
+                ? { firstSeen: entry.firstSeen }
+                : {}),
             ...(entry.scope ? { scope: entry.scope } : {}),
             ...(entry.reported
                 ? { reported: structuredClone(entry.reported) }
+                : {}),
+            ...(entry.acceptedCandidates
+                ? { acceptedCandidates: [...entry.acceptedCandidates] }
                 : {}),
         }));
     }
@@ -299,9 +365,21 @@ export class MeaningfulNotificationQueue {
                 (item.scope !== undefined && !validHash(item.scope)) ||
                 (item.reported !== undefined &&
                     (!validHash(item.scope) || !validHistory(item.reported))) ||
-                (!item.pending && !item.sent && item.reported === undefined) ||
+                (item.acceptedCandidates !== undefined &&
+                    (!Array.isArray(item.acceptedCandidates) ||
+                        item.acceptedCandidates.length === 0 ||
+                        item.acceptedCandidates.length >
+                            MAX_ACCEPTED_CANDIDATES ||
+                        !item.acceptedCandidates.every(validHash))) ||
+                (!item.pending &&
+                    !item.sent &&
+                    item.reported === undefined &&
+                    item.acceptedCandidates === undefined) ||
                 !Number.isSafeInteger(item.retryAfter) ||
                 item.retryAfter < 0 ||
+                (item.firstSeen !== undefined &&
+                    (!Number.isSafeInteger(item.firstSeen) ||
+                        item.firstSeen < 0)) ||
                 restored.has(item.id)
             ) {
                 throw new Error('Invalid notification state entry');
@@ -315,6 +393,17 @@ export class MeaningfulNotificationQueue {
                 ...(item.scope ? { scope: item.scope } : {}),
                 ...(item.reported
                     ? { reported: structuredClone(item.reported) }
+                    : {}),
+                ...(item.acceptedCandidates
+                    ? { acceptedCandidates: [...item.acceptedCandidates] }
+                    : {}),
+                ...(this.enrichUpdates
+                    ? {
+                          firstSeen: Math.min(
+                              item.firstSeen ?? this.clock(),
+                              this.clock(),
+                          ),
+                      }
                     : {}),
                 inFlight: false,
                 retryAfter: Math.min(
@@ -362,14 +451,17 @@ export class MeaningfulNotificationQueue {
         }
 
         const target = classificationTarget(container);
+        const key = this.enrichUpdates
+            ? digestNotificationKey(container)
+            : target && candidateKey(target.key);
 
         if (
             !requiresClassification(container) ||
-            !target ||
+            !key ||
             !eligible(container)
         ) {
             const previous = this.entries.get(container.id);
-            if (once && previous?.reported) {
+            if (once && (previous?.reported || previous?.acceptedCandidates)) {
                 previous.pending = false;
             } else {
                 this.entries.delete(container.id);
@@ -377,12 +469,24 @@ export class MeaningfulNotificationQueue {
             return;
         }
 
-        const key = candidateKey(target.key);
-
-        const scope = once ? installedScope(target) : undefined;
+        const scope =
+            !this.enrichUpdates && once && target
+                ? installedScope(target)
+                : undefined;
         let entry = this.entries.get(container.id);
+        if (
+            this.enrichUpdates &&
+            entry &&
+            target &&
+            entry.key === candidateKey(target.key)
+        ) {
+            entry.key = key;
+            if (once && entry.sent) rememberCandidate(entry, key);
+        }
         const reported =
             scope && entry?.scope === scope ? entry.reported : undefined;
+        const acceptedCandidates =
+            this.enrichUpdates && once ? entry?.acceptedCandidates : undefined;
 
         if (entry && entry.key !== key) {
             this.entries.delete(container.id);
@@ -400,27 +504,44 @@ export class MeaningfulNotificationQueue {
 
             if (!once) {
                 entry.pending = true;
-            } else if (report.changed && !entry.sent) {
+            } else if ((this.enrichUpdates || report.changed) && !entry.sent) {
                 entry.pending = true;
             }
 
             return;
         }
 
-        if (once && !report.changed && !reported) return;
+        if (!this.enrichUpdates && once && !report.changed && !reported) return;
+
+        const sent = acceptedCandidates?.includes(key) ?? false;
 
         this.entries.set(container.id, {
             id: container.id,
             key,
             ...(scope ? { scope } : {}),
             ...(reported ? { reported } : {}),
-            pending: !once || report.changed,
-            sent: false,
+            ...(acceptedCandidates ? { acceptedCandidates } : {}),
+            pending: !sent && (this.enrichUpdates || !once || report.changed),
+            sent,
+            ...(this.enrichUpdates ? { firstSeen: this.clock() } : {}),
             inFlight: false,
             retryAfter: 0,
         });
 
         this.trim();
+    }
+
+    nextWake(): number | undefined {
+        if (!this.enrichUpdates) return undefined;
+        const deadlines = [...this.entries.values()]
+            .filter((entry) => entry.pending && !entry.inFlight)
+            .map((entry) =>
+                Math.max(
+                    entry.retryAfter,
+                    (entry.firstSeen ?? this.clock()) + ENRICHMENT_WAIT,
+                ),
+            );
+        return deadlines.length ? Math.min(...deadlines) : undefined;
     }
 
     private trim(): void {
@@ -457,14 +578,18 @@ export class MeaningfulNotificationQueue {
             const current = getContainer(entry.id);
 
             const target = current ? classificationTarget(current) : undefined;
+            const key =
+                current &&
+                (this.enrichUpdates
+                    ? digestNotificationKey(current)
+                    : target && candidateKey(target.key));
 
-            if (
-                !current ||
-                !target ||
-                !eligible(current) ||
-                candidateKey(target.key) !== entry.key
-            ) {
-                if (current && entry.reported) {
+            if (!current || !key || !eligible(current) || key !== entry.key) {
+                if (
+                    (current && entry.reported) ||
+                    entry.acceptedCandidates ||
+                    (this.enrichUpdates && entry.sent)
+                ) {
                     if (entry.pending) {
                         entry.pending = false;
                         removed = true;
@@ -481,12 +606,28 @@ export class MeaningfulNotificationQueue {
             }
 
             const evidence = this.readEvidence(current);
+            const allowFallback =
+                !target ||
+                !this.evidenceExpected() ||
+                now >= (entry.firstSeen ?? now) + ENRICHMENT_WAIT;
+            if (
+                this.enrichUpdates &&
+                !allowFallback &&
+                !enrichmentEvidenceReady(evidence)
+            )
+                continue;
 
-            if (!evidence || !notificationEvidence(evidence)) {
+            if (
+                !this.enrichUpdates &&
+                (!evidence || !notificationEvidence(evidence))
+            ) {
                 continue;
             }
 
             const facts =
+                !this.enrichUpdates &&
+                target &&
+                evidence &&
                 entry.scope === installedScope(target)
                     ? verifiedFacts(evidence)
                     : undefined;
@@ -506,6 +647,7 @@ export class MeaningfulNotificationQueue {
             claims.push({
                 container: structuredClone(current),
                 evidence: structuredClone(evidence),
+                ...(this.enrichUpdates ? { allowFallback } : {}),
 
                 finish: (success) => {
                     if (finished) return;
@@ -526,6 +668,17 @@ export class MeaningfulNotificationQueue {
                             rememberFacts(replacement, facts);
                             this.save();
                         }
+                        if (success && this.enrichUpdates && replacement) {
+                            rememberCandidate(replacement, entry.key);
+                            if (
+                                replacement.key === entry.key &&
+                                !replacement.inFlight
+                            ) {
+                                replacement.sent = true;
+                                replacement.pending = false;
+                            }
+                            this.save();
+                        }
                         return;
                     }
 
@@ -537,6 +690,8 @@ export class MeaningfulNotificationQueue {
                         entry.retryAfter = 0;
                         if (facts && scope === entry.scope)
                             rememberFacts(entry, facts);
+                        if (this.enrichUpdates)
+                            rememberCandidate(entry, entry.key);
                     } else {
                         entry.pending = true;
                         entry.retryAfter = this.clock() + RETRY_INTERVAL;

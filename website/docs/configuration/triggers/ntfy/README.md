@@ -105,6 +105,14 @@ import TabItem from '@theme/TabItem';
     Wait for verified meaningful evidence before automatic digest notifications
   </ConfigOption>
 
+  <ConfigOption
+    name="WUD_TRIGGER_NTFY_{trigger_name}_ENRICHUPDATES"
+    required={false}
+    type="boolean"
+    defaultValue="false">
+    Notify about each new digest candidate with verified update details when available
+  </ConfigOption>
+
 </ConfigList>
 
 :::info
@@ -220,3 +228,10 @@ Automatic digest notifications wait for verified application, dependency, or sec
 With `ONCE=true`, already reported package and security changes are filtered across rebuilt image candidates for the same installed image. New verified changes remain eligible. When comparable evidence is unavailable, including application or base changes, filtering retains the existing image-based behavior. `ONCE=false` retains repeat notifications.
 
 Ordinary tag notifications retain existing behavior. Pending delivery and duplicate prevention state use the configured WUD storage directory. Persistent writable storage is required for restart recovery. Failed delivery remains eligible for retry. An interruption between remote delivery and the local state write may produce a duplicate.
+
+
+### Per-update evidence enrichment
+
+Set `WUD_TRIGGER_NTFY_LOCAL_ENRICHUPDATES=true` and enable `WUD_UPDATECLASSIFICATION_ENABLED=true`. Do not combine this mode with `MEANINGFULONLY=true`.
+
+Supported digest candidates wait for verified evidence for up to five minutes. Verified application versions, publisher release highlights and links are included when available. Missing evidence falls back to an explicitly unverified digest notification. With `ONCE=true`, recent exact delivery receipts persist across restarts. Ordinary tag updates retain their existing behavior. Persistent writable storage is required for restart recovery.

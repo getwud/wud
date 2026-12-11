@@ -9,6 +9,7 @@ import {
     readUpdateClassification,
 } from '../../../watchers/classificationRuntime';
 import type { EnrichedClassification } from '../../../registries/updateClassificationEnrichment';
+import { withVersionEvidence } from '../../../watchers/versionEvidence';
 
 jest.mock('axios');
 
@@ -25,6 +26,9 @@ jest.mock('../../../store/container', () => ({
 jest.mock('../../../watchers/classificationRuntime', () => ({
     classificationEnabled: jest.fn(),
     readUpdateClassification: jest.fn(),
+}));
+jest.mock('../../../watchers/versionEvidence', () => ({
+    withVersionEvidence: jest.fn(),
 }));
 
 const sha = (value: string) => `sha256:${value.repeat(64)}`;
@@ -105,6 +109,7 @@ function fixture(candidate = sha('2'), id = 'example'): Container {
 function setup(
     options: {
         meaningfulonly?: boolean;
+        enrichupdates?: boolean;
         mode?: string;
         once?: boolean;
     } = {},
@@ -170,6 +175,9 @@ beforeEach(() => {
 
     enabled.mockReturnValue(true);
     read.mockReturnValue(undefined);
+    jest.mocked(withVersionEvidence).mockImplementation(
+        (container) => container,
+    );
     http.mockResolvedValue({ data: {} });
 });
 
@@ -195,6 +203,208 @@ describe('Optional ntfy classification configuration', () => {
                 topic: 'test',
             }).meaningfulonly,
         ).toBeUndefined();
+    });
+
+    test('enables enrichment independently of the meaningful-only filter', () => {
+        const { ntfy } = setup();
+
+        expect(
+            ntfy.validateConfiguration({ enrichupdates: 'true' }),
+        ).toMatchObject({
+            enrichupdates: true,
+        });
+        expect(
+            ntfy.validateConfiguration({
+                enrichupdates: false,
+                meaningfulonly: true,
+            }),
+        ).toMatchObject({
+            enrichupdates: false,
+            meaningfulonly: true,
+        });
+        expect(() =>
+            ntfy.validateConfiguration({
+                enrichupdates: 'true',
+                meaningfulonly: 'true',
+            }),
+        ).toThrow();
+    });
+});
+
+describe('Per-update ntfy evidence enrichment', () => {
+    const options = { enrichupdates: true, meaningfulonly: false };
+
+    test('waits for socket-proxy evidence and sends only once', async () => {
+        const state = setup(options);
+        await state.ntfy.init();
+        const socketProxy = fixture(sha('2'), 'socket-proxy');
+        socketProxy.image.name = 'tecnativa/docker-socket-proxy';
+        read.mockReturnValue(unknown);
+        await state.observe(socketProxy, false);
+        expect(http).not.toHaveBeenCalled();
+        expect(event.registerVersionEvidenceChanged).toHaveBeenCalled();
+        read.mockReturnValue(known);
+        await state.ntfy.flushMeaningfulNotifications();
+        expect(http).toHaveBeenCalledTimes(1);
+        await state.observe(socketProxy);
+        expect(http).toHaveBeenCalledTimes(1);
+        await state.ntfy.deregisterComponent();
+    });
+
+    test('keeps exact receipts after restart, snoozing, and a replacement with the same facts', async () => {
+        let snapshot: unknown = [];
+        jest.mocked(openMeaningfulNotificationState).mockReturnValue({
+            load: () => snapshot,
+            save: (entries) => {
+                snapshot = structuredClone(entries);
+            },
+        });
+        const first = setup(options);
+        read.mockReturnValue(known);
+        await first.ntfy.init();
+        const original = fixture();
+        await first.observe(original);
+        await first.observe({ ...original, isSnoozed: true });
+        await first.observe(original, false);
+        expect(http).toHaveBeenCalledTimes(1);
+
+        const second = setup(options);
+        await second.ntfy.init();
+        await second.observe({
+            ...original,
+            image: { ...original.image, version: 'new display metadata' },
+        });
+        await second.observe(fixture(sha('3')), false);
+        await second.observe(original);
+
+        expect(http).toHaveBeenCalledTimes(2);
+        expect(http).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    message:
+                        'Available: example\nDependency update · 1 package change',
+                }),
+            }),
+        );
+    });
+
+    test('uses a batch fallback when classification is disabled or the registry is unsupported', async () => {
+        const state = setup({ ...options, mode: 'batch' });
+        enabled.mockReturnValue(false);
+        await state.ntfy.init();
+        const item = fixture();
+        item.image.registry.url = 'https://registry.example.test/v2';
+
+        await state.batch([item]);
+
+        expect(http).toHaveBeenCalledTimes(1);
+        expect(http).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    message: expect.stringContaining(
+                        'Image digest changed. Functional and security details are not yet verified.',
+                    ),
+                }),
+            }),
+        );
+    });
+
+    test('falls back to in-memory delivery when state storage is unavailable', async () => {
+        jest.mocked(openMeaningfulNotificationState).mockImplementation(() => {
+            throw new Error('Could not open notification state');
+        });
+        const state = setup(options);
+        await state.ntfy.init();
+
+        read.mockReturnValue(known);
+        await state.observe(fixture(), false);
+        await state.observe(fixture());
+
+        expect(http).toHaveBeenCalledTimes(1);
+    });
+
+    test('adds exact publisher revisions and a verified unchanged component when cached', async () => {
+        const state = setup(options);
+        await state.ntfy.init();
+        const socketProxy = fixture(sha('2'), 'socket-proxy');
+        socketProxy.image.name = 'tecnativa/docker-socket-proxy';
+        const source = 'https://github.com/Tecnativa/docker-socket-proxy';
+        const before = '1d2966298e83ca5253e1b95b54e9cf6d081855af';
+        const after = '8dbf6078517214ecf8473f95edd3a9d1db7e5e38';
+        const proof = (revision: string, reference: string) => ({
+            kind: 'build' as const,
+            reference,
+            verifiedAt: 1796926767,
+            identity: {
+                registry: socketProxy.image.registry.url,
+                repository: socketProxy.image.name,
+                manifest: reference,
+                config: socketProxy.image.id,
+                os: 'linux',
+                architecture: 'amd64',
+            },
+            metadata: {
+                provider: 'immutable_image_config' as const,
+                source,
+                revision,
+                manifest: reference,
+                config: socketProxy.image.id,
+                created: '2026-12-10T14:19:21.641Z',
+                component: 'HAProxy',
+                componentVersion: '3.4.9',
+            },
+        });
+        jest.mocked(withVersionEvidence).mockReturnValue({
+            ...socketProxy,
+            versionEvidence: {
+                channel: 'latest',
+                installed: proof(before, sha('1')),
+                available: proof(after, sha('2')),
+            },
+        });
+
+        read.mockReturnValue(known);
+        await state.observe(socketProxy);
+
+        expect(http).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    message: expect.stringContaining(
+                        `HAProxy unchanged at 3.4.9\nPublisher source comparison: ${source}/compare/${before}...${after}`,
+                    ),
+                }),
+            }),
+        );
+    });
+});
+
+describe('Verified release notification details', () => {
+    test('includes publisher versions, highlights and link', async () => {
+        const state = setup({ enrichupdates: true, meaningfulonly: false });
+        await state.ntfy.init();
+        read.mockReturnValue({
+            ...known,
+            classification: 'application_update',
+            applicationChanged: true,
+            changes: [],
+            release: {
+                installedVersion: 'v2.9.1',
+                availableVersion: 'v2.10.0',
+                highlights: ['Improved search'],
+                url: 'https://github.com/gethomepage/homepage/releases/tag/v2.10.0',
+            },
+        });
+        await state.observe();
+        expect(http).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    message: expect.stringContaining(
+                        'Application: v2.9.1 → v2.10.0\n- Improved search\nRelease notes: https://github.com/gethomepage/homepage/releases/tag/v2.10.0',
+                    ),
+                }),
+            }),
+        );
+        await state.ntfy.deregisterComponent();
     });
 });
 

@@ -74,7 +74,7 @@ const unknown: EnrichedClassification = {
     changes: [],
 };
 
-function setup() {
+function setup(enrichUpdates = false) {
     let now = 0;
 
     let evidence: EnrichedClassification | undefined;
@@ -90,7 +90,12 @@ function setup() {
         !container.isSnoozed &&
         !container.error;
 
-    const queue = new MeaningfulNotificationQueue(read, () => now);
+    const queue = new MeaningfulNotificationQueue(
+        read,
+        () => now,
+        undefined,
+        enrichUpdates,
+    );
 
     const observe = (container = fixture(), changed = true, once = true) => {
         current.set(container.id, container);
@@ -640,5 +645,47 @@ describe('Verified changes across rebuilt candidates', () => {
         state.observe(fixture(sha('3')));
         original.finish(true);
         expect(state.claim()).toEqual([]);
+    });
+});
+
+describe('Bounded notification enrichment', () => {
+    test('waits for evidence and preserves the original deadline across restart', () => {
+        const state = setup(true);
+        state.observe();
+        expect(state.claim()).toEqual([]);
+        expect(state.queue.nextWake()).toBe(300000);
+        state.advance(299999);
+        state.queue.restore(JSON.parse(JSON.stringify(state.queue.snapshot())));
+        expect(state.claim()).toEqual([]);
+        state.advance(1);
+        const claims = state.claim();
+        expect(claims).toHaveLength(1);
+        expect(claims[0].allowFallback).toBe(true);
+        claims[0].finish(true);
+        expect(state.queue.nextWake()).toBeUndefined();
+        state.setEvidence(known);
+        state.observe();
+        expect(state.claim()).toEqual([]);
+    });
+    test('delivers verified evidence before the deadline', () => {
+        const state = setup(true);
+        state.observe();
+        state.advance(9000);
+        state.setEvidence(known);
+        const claims = state.claim();
+        expect(claims).toHaveLength(1);
+        expect(claims[0].allowFallback).toBe(false);
+        claims[0].finish(true);
+        expect(state.claim()).toEqual([]);
+    });
+    test('replacement candidates receive independent deadlines', () => {
+        const state = setup(true);
+        state.observe();
+        state.advance(299999);
+        state.observe(fixture(sha('3')));
+        state.advance(1);
+        expect(state.claim()).toEqual([]);
+        state.advance(299999);
+        expect(state.claim()).toHaveLength(1);
     });
 });
