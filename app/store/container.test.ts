@@ -88,6 +88,20 @@ describe('Container Store (SQLite)', () => {
         expect(history[1].tag).toBe('1.1.0');
     });
 
+    test('updateContainer should clear persisted tag filters', () => {
+        container.insertContainer({
+            ...sampleContainer,
+            includeTags: '^18$',
+            excludeTags: '-upgrade$',
+        });
+
+        container.updateContainer(sampleContainer);
+
+        const fetched = container.getContainer(sampleContainer.id);
+        expect(fetched?.includeTags).toBeUndefined();
+        expect(fetched?.excludeTags).toBeUndefined();
+    });
+
     test('updateContainer should pass the previous container version to the event', () => {
         container.insertContainer(sampleContainer);
 
