@@ -121,6 +121,9 @@
               <span class="text-caption">{{ newVersionTooltip }}</span>
             </v-tooltip>
           </span>
+          <ContainerClassificationSummary
+            :container="container"
+          />
         </div>
         
         <v-spacer />
@@ -176,6 +179,7 @@
             <v-window-item v-if="container.result">
               <container-update
                 :result="container.result"
+                  :version-container="container"
                 :semver="container.image.tag.semver"
                 :update-kind="container.updateKind"
                 :update-available="container.updateAvailable"
@@ -190,7 +194,7 @@
               <container-triggers :container="container" />
             </v-window-item>
             <v-window-item>
-              <container-image :image="container.image" />
+              <container-image :image="container.image" :version-container="container" />
             </v-window-item>
             <v-window-item>
               <container-detail :container="container" />
@@ -351,6 +355,7 @@ import ContainerUpdate from "@/components/ContainerUpdate.vue";
 import ContainerUpdateDialog from "@/components/ContainerUpdateDialog.vue";
 import IconRenderer from "@/components/IconRenderer.vue";
 import { defineComponent } from "vue";
+import ContainerClassificationSummary from "@/components/ContainerClassificationSummary.vue";
 
 export default defineComponent({
   setup() {
@@ -358,6 +363,7 @@ export default defineComponent({
     return { smAndUp, mdAndUp };
   },
   components: {
+    ContainerClassificationSummary,
     ContainerDetail,
     ContainerError,
     ContainerImage,

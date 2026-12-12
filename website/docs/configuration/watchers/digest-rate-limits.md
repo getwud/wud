@@ -128,3 +128,132 @@ environment:
 ```
 
 See [Container Labels](labels.md) for the complete list of per-container configuration labels.
+
+---
+
+## 5. Verified Version Evidence
+
+Some publishers use moving image tags such as `latest` or `2`
+and provide image metadata that does not identify an application
+release. WUD can optionally resolve additional version evidence
+for supported publishers.
+
+Enable the feature on the WUD service:
+
+```yaml
+environment:
+  - WUD_VERSIONEVIDENCE_ENABLED=true
+```
+
+The feature is disabled by default. It does not enable digest
+watching automatically or change update detection, cooldowns,
+snoozing, notifications, or automatic update triggers.
+
+### Supported publishers
+
+| Image repository | Configured tag | Evidence |
+| :--- | :--- | :--- |
+| `ghcr.io/dispatcharr/dispatcharr` | `latest` | Numbered release |
+| `docker.io/sportarr/sportarr` | `latest` | Four-part release version |
+| `docker.io/louislam/uptime-kuma` | `2` | Numbered version within major release 2 |
+| `docker.io/qmcgaw/gluetun` | `latest` | Source revision and supported development lineage |
+| `docker.io/tecnativa/docker-socket-proxy` | `latest` | HAProxy component version |
+
+These policies are deliberately restricted to known image
+repositories and configured tags. Other repositories retain
+their existing version display.
+
+### How evidence is verified
+
+WUD uses immutable image references and validates the
+cryptographic digests of registry manifests and image
+configuration data. For a multi-platform image, it resolves
+the manifest matching the monitored platform.
+
+A numbered release is displayed only when a unique candidate
+release alias identifies the same platform manifest and
+configuration. The search is limited to six eligible aliases
+from a maximum of 30 recent publisher release records.
+
+Installed evidence is also bound to the monitored image ID.
+When the image ID identifies a parent image index, WUD
+independently verifies that it resolves to the same platform
+image.
+
+Build evidence identifies the source revision and creation
+date recorded in the verified image configuration. Development
+versions additionally require a publisher-declared branch
+version and matching source revision ancestry.
+
+Component evidence describes a component included in the image,
+not necessarily the version of the application itself.
+
+These checks establish consistency between the image and
+publisher metadata. They do not establish publisher signatures,
+binary-level application versions, reproducible builds, or
+the absence of security vulnerabilities.
+
+### Resource usage and refresh
+
+The optional resolver uses the configured registry client and
+shares its request concurrency limits. It does not wait in
+the normal registry request queue when all permits are busy.
+
+Additional controls include:
+
+- A maximum of one active evidence resolution job.
+- At least one minute between job starts.
+- A bounded pending queue of 128 targets.
+- A bounded in-memory cache of 128 role entries.
+- A 60-second resolution deadline, with shorter HTTP timeouts.
+- A maximum of 36 GitHub publisher requests per rolling hour.
+- A one-hour publisher backoff after HTTP 403 or 429 responses.
+- A 15-minute retry interval for missing evidence.
+- A seven-day cache lifetime for successful evidence, reduced
+  to six hours for development-enabled images.
+
+Installed and available image evidence are cached independently.
+Changing the available image digest does not invalidate a
+matching installed proof.
+
+Pending jobs are serviced during normal watcher activity.
+These limits are not a guarantee of immediate resolution or
+a replacement for registry rate limits. Additional manifest
+and configuration requests consume registry resources.
+
+The cache is not persisted. Restarting WUD requires evidence
+to be resolved again.
+
+### Display and API
+
+Verified values appear alongside the configured image tag.
+The original publisher version metadata is retained in the
+image and update detail panels.
+
+The optional `versionEvidence` property on container API
+responses includes the configured channel and the installed
+or available proof when present.
+
+The browser receives a display-only
+`wud:version-evidence-changed` event when an evidence job
+completes and refreshes the container list.
+
+When evidence cannot be verified, WUD retains its normal
+metadata display. Missing evidence does not imply that an
+image is unsafe, unchanged, or out of date.
+
+---
+
+## 6. Meaningful Update Classification
+
+Enable `WUD_UPDATECLASSIFICATION_ENABLED=true` on the WUD service. Disabled by default.
+
+Classification distinguishes identical platform images, application updates, dependency updates, combined updates, security updates, and unverified changes. Pending evidence is displayed separately.
+
+Supported evidence includes immutable image identities, LinuxServer package inventories, publisher releases, SPDX attestations, and inherited base image layers. Selected Alpine package changes are assessed against OSV and the official Alpine security database.
+
+Security evidence may be incomplete and does not establish that an image is free of vulnerabilities. Publisher signatures are not verified.
+
+The container list and update drawer display available evidence. Existing tags, update detection, and automatic update actions remain unchanged.
+
+Evidence resolution uses bounded caches, request budgets, deadlines, and a shared scheduler. Unsupported updates retain their original metadata. Image filesystem layers are not downloaded.

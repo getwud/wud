@@ -1,4 +1,8 @@
 import axios, { AxiosRequestConfig, Method, AxiosResponse } from 'axios';
+import {
+    resolveVerifiedImageEvidence,
+    VerifiedImageEvidence,
+} from './versionEvidenceRegistry';
 import log from '../log';
 import Component, { ComponentConfiguration } from '../registry/Component';
 import { getSummaryTags } from '../prometheus/registry';
@@ -1043,11 +1047,41 @@ export class Registry extends Component {
         return imageConfig;
     }
 
+    /**
+     * Resolve optional display evidence using the existing registry client.
+     */
+    async getVerifiedImageEvidence(
+        image: ContainerImage,
+        reference: string,
+        deadline?: AbortSignal,
+    ): Promise<VerifiedImageEvidence> {
+        const timeout = AbortSignal.timeout(30000);
+        const signal = deadline
+            ? AbortSignal.any([timeout, deadline])
+            : timeout;
+
+        return resolveVerifiedImageEvidence(
+            image,
+            reference,
+            async (path, accept, maxBytes) => {
+                signal.throwIfAborted();
+
+                return this.callRegistry<Buffer>({
+                    image,
+                    url: `${image.registry.url}/${image.name}/${path}`,
+                    headers: { Accept: accept },
+                    raw: { maxBytes, signal },
+                });
+            },
+        );
+    }
+
     async callRegistry<T = any>(options: {
         image: ContainerImage;
         url: string;
         method?: Method;
         headers?: any;
+        raw?: { maxBytes: number; signal: AbortSignal };
         resolveWithFullResponse: true;
     }): Promise<AxiosResponse<T>>;
 
@@ -1056,6 +1090,7 @@ export class Registry extends Component {
         url: string;
         method?: Method;
         headers?: any;
+        raw?: { maxBytes: number; signal: AbortSignal };
         resolveWithFullResponse?: false;
     }): Promise<T>;
 
@@ -1066,12 +1101,14 @@ export class Registry extends Component {
         headers = {
             Accept: 'application/json',
         },
+        raw,
         resolveWithFullResponse = false,
     }: {
         image: ContainerImage;
         url: string;
         method?: Method;
         headers?: any;
+        raw?: { maxBytes: number; signal: AbortSignal };
         resolveWithFullResponse?: boolean;
     }): Promise<T | AxiosResponse<T>> {
         // Request options
@@ -1083,7 +1120,14 @@ export class Registry extends Component {
                     'User-Agent': getUserAgent(),
                     ...(headers || {}),
                 },
-                responseType: 'json',
+                responseType: raw ? 'arraybuffer' : 'json',
+                ...(raw
+                    ? {
+                          maxContentLength: raw.maxBytes,
+                          timeout: 12000,
+                          signal: raw.signal,
+                      }
+                    : {}),
             },
             this.configuration?.proxy,
         );
@@ -1094,19 +1138,22 @@ export class Registry extends Component {
                 const response = await this.withRequestPermit(async () => {
                     const start = new Date().getTime();
                     try {
+                        raw?.signal.throwIfAborted();
                         axiosOptionsWithAuth =
                             axiosOptionsWithAuth ||
                             (await this.authenticate(image, axiosOptions));
+                        raw?.signal.throwIfAborted();
                         return (await axios(
                             axiosOptionsWithAuth,
                         )) as AxiosResponse<T>;
                     } finally {
                         this.observePrometheusSummaryTags(start);
                     }
-                });
+                }, Boolean(raw));
                 return resolveWithFullResponse ? response : response.data;
             } catch (error: any) {
                 if (
+                    raw ||
                     error?.response?.status !== 429 ||
                     retry >= MAX_RATE_LIMIT_RETRIES
                 ) {
@@ -1133,11 +1180,17 @@ export class Registry extends Component {
         }
     }
 
-    private async withRequestPermit<T>(request: () => Promise<T>): Promise<T> {
+    private async withRequestPermit<T>(
+        request: () => Promise<T>,
+        optional = false,
+    ): Promise<T> {
         if (
             this.activeRequests >=
             (this.configuration.concurrency ?? DEFAULT_CONCURRENCY)
         ) {
+            if (optional) {
+                throw new Error('Registry busy; optional evidence deferred');
+            }
             await new Promise<void>((resolve) =>
                 this.pendingRequests.push(resolve),
             );

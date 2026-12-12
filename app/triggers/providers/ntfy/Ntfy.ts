@@ -1,6 +1,26 @@
+import { openMeaningfulNotificationState } from '../../meaningfulNotificationState';
 import axios, { AxiosRequestConfig } from 'axios';
+import { isDeepStrictEqual } from 'node:util';
 import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
+import type { ContainerReport } from '../Trigger';
+import * as event from '../../../event';
+import * as storeContainer from '../../../store/container';
+import {
+    classificationEnabled,
+    readUpdateClassification,
+} from '../../../watchers/classificationRuntime';
+import { classificationTarget } from '../../../watchers/updateClassification';
+import { withVersionEvidence } from '../../../watchers/versionEvidence';
+import {
+    digestNotificationKey,
+    enrichmentEvidenceReady,
+    MeaningfulNotificationQueue,
+    notificationEvidence,
+    notificationSummary,
+    requiresClassification,
+} from '../../meaningfulNotifications';
+import type { NotificationClaim } from '../../meaningfulNotifications';
 
 export interface NtfyAuthConfiguration {
     user?: string;
@@ -16,6 +36,8 @@ export interface NtfyConfiguration extends TriggerConfiguration {
     icon?: string;
     click?: string;
     markdown?: boolean;
+    meaningfulonly?: boolean;
+    enrichupdates?: boolean;
     auth?: NtfyAuthConfiguration;
 }
 
@@ -35,6 +57,445 @@ export interface NtfyMessageBody {
  */
 class Ntfy extends Trigger {
     public configuration: NtfyConfiguration = {};
+
+    private meaningfulQueue = new MeaningfulNotificationQueue(
+        readUpdateClassification,
+    );
+
+    private readonly meaningfulSummaries = new WeakMap<Container, string>();
+
+    private classificationStopped = false;
+    private evidenceSubscribed = false;
+    private flushing = false;
+    private flushRequested = false;
+    private deadlineWake?: ReturnType<typeof setTimeout>;
+
+    private scheduleDeadline(): void {
+        clearTimeout(this.deadlineWake);
+        this.deadlineWake = undefined;
+        if (!this.enrichUpdates() || this.classificationStopped) return;
+        const deadline = this.meaningfulQueue.nextWake();
+        if (deadline === undefined) return;
+        this.deadlineWake = setTimeout(
+            () => {
+                void this.flushMeaningfulNotifications();
+            },
+            Math.max(1000, deadline - Date.now()),
+        );
+        this.deadlineWake.unref();
+    }
+
+    private meaningfulOnly(): boolean {
+        return this.configuration.meaningfulonly === true;
+    }
+
+    private enrichUpdates(): boolean {
+        return this.configuration.enrichupdates === true;
+    }
+
+    private usesClassificationQueue(): boolean {
+        return this.meaningfulOnly() || this.enrichUpdates();
+    }
+
+    private queuesContainer(container: Container): boolean {
+        return this.enrichUpdates()
+            ? digestNotificationKey(container) !== undefined
+            : requiresClassification(container);
+    }
+
+    private readonly evidenceChanged = () => {
+        void this.flushMeaningfulNotifications();
+    };
+
+    async init(): Promise<void> {
+        this.classificationStopped = false;
+
+        if (
+            this.usesClassificationQueue() &&
+            this.configuration.auto &&
+            this.getSubscribedEvents().includes('available')
+        ) {
+            this.restoreMeaningfulNotifications();
+        }
+
+        await super.init();
+
+        if (
+            this.usesClassificationQueue() &&
+            this.configuration.auto &&
+            this.getSubscribedEvents().includes('available')
+        ) {
+            if (this.meaningfulOnly() && !classificationEnabled()) {
+                this.log.warn(
+                    'meaningfulonly requires update classification; digest notifications will be withheld until evidence is enabled',
+                );
+            }
+
+            if (!this.evidenceSubscribed) {
+                event.registerVersionEvidenceChanged(this.evidenceChanged);
+
+                this.evidenceSubscribed = true;
+            }
+            this.scheduleDeadline();
+        }
+    }
+
+    private describePublisherBuild(container: Container): string | undefined {
+        const versions = withVersionEvidence(container).versionEvidence;
+        if (
+            versions?.installed?.kind !== 'build' ||
+            versions.available?.kind !== 'build'
+        ) {
+            return undefined;
+        }
+
+        const before = versions.installed.metadata;
+        const after = versions.available.metadata;
+        if (
+            before.source !== after.source ||
+            !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(after.source) ||
+            !/^[0-9a-f]{40}$/.test(before.revision) ||
+            !/^[0-9a-f]{40}$/.test(after.revision) ||
+            before.revision === after.revision
+        ) {
+            return undefined;
+        }
+
+        const comparison = `Publisher source comparison: ${after.source}/compare/${before.revision}...${after.revision}`;
+        if (
+            !before.component ||
+            before.component !== after.component ||
+            !before.componentVersion ||
+            !after.componentVersion
+        ) {
+            return comparison;
+        }
+        const versionsSummary =
+            before.componentVersion === after.componentVersion
+                ? `${after.component} unchanged at ${after.componentVersion}`
+                : `${after.component} ${before.componentVersion} → ${after.componentVersion}`;
+        return `${versionsSummary}\n${comparison}`;
+    }
+
+    private restoreMeaningfulNotifications(): void {
+        try {
+            const storage = openMeaningfulNotificationState({
+                id: this.getId(),
+                url: this.configuration.url ?? '',
+                topic: this.configuration.topic ?? '',
+            });
+
+            const queue = new MeaningfulNotificationQueue(
+                readUpdateClassification,
+                Date.now,
+                (entries) => {
+                    try {
+                        storage.save(entries);
+                    } catch {
+                        this.log.warn(
+                            'Unable to persist meaningful notification state',
+                        );
+                    }
+                },
+                this.enrichUpdates(),
+                classificationEnabled,
+            );
+
+            try {
+                queue.restore(storage.load());
+            } catch {
+                this.log.warn(
+                    'Unable to restore meaningful notification state',
+                );
+            }
+
+            this.meaningfulQueue = queue;
+        } catch {
+            this.meaningfulQueue = new MeaningfulNotificationQueue(
+                readUpdateClassification,
+                Date.now,
+                undefined,
+                this.enrichUpdates(),
+                classificationEnabled,
+            );
+            this.log.warn(
+                'Meaningful notification persistence unavailable; using in-memory state',
+            );
+        }
+    }
+
+    async deregisterComponent(): Promise<void> {
+        this.classificationStopped = true;
+        clearTimeout(this.deadlineWake);
+        this.deadlineWake = undefined;
+
+        if (this.evidenceSubscribed) {
+            event.unregisterVersionEvidenceChanged(this.evidenceChanged);
+
+            this.evidenceSubscribed = false;
+        }
+
+        this.meaningfulQueue = new MeaningfulNotificationQueue(
+            readUpdateClassification,
+        );
+
+        await super.deregisterComponent();
+    }
+
+    private readonly meaningfulEligible = (container: Container): boolean => {
+        return (
+            container.updateAvailable === true &&
+            container.error === undefined &&
+            !container.isSnoozed &&
+            this.queuesContainer(container) &&
+            this.getSubscribedEvents(container).includes('available') &&
+            this.isTriggerContainerMatch(container)
+        );
+    };
+
+    /**
+     * Automatic availability reports only. Direct trigger
+     * calls and update lifecycle notifications bypass this.
+     */
+    async handleContainerReport(report: ContainerReport): Promise<void> {
+        if (!this.usesClassificationQueue()) {
+            return super.handleContainerReport(report);
+        }
+
+        if (this.classificationStopped || !report?.container) {
+            return;
+        }
+
+        this.meaningfulQueue.observe(
+            report,
+            this.configuration.once === true,
+            this.meaningfulEligible,
+        );
+
+        if (!this.queuesContainer(report.container)) {
+            await super.handleContainerReport(report);
+        }
+
+        await this.flushMeaningfulNotifications();
+    }
+
+    async handleContainerReports(reports: ContainerReport[]): Promise<void> {
+        if (!this.usesClassificationQueue()) {
+            return super.handleContainerReports(reports);
+        }
+
+        if (this.classificationStopped) return;
+
+        const ordinary: ContainerReport[] = [];
+
+        for (const report of reports) {
+            if (!report?.container) continue;
+
+            this.meaningfulQueue.observe(
+                report,
+                this.configuration.once === true,
+                this.meaningfulEligible,
+            );
+
+            if (!this.queuesContainer(report.container)) {
+                ordinary.push(report);
+            }
+        }
+
+        if (ordinary.length > 0) {
+            await super.handleContainerReports(ordinary);
+        }
+
+        await this.flushMeaningfulNotifications();
+    }
+
+    /**
+     * Recheck the exact current candidate before sending.
+     * Never deliver evidence for a removed, updated,
+     * snoozed or otherwise ineligible container.
+     */
+    private prepareClaim(claim: NotificationClaim): Container | undefined {
+        if (this.classificationStopped) return undefined;
+
+        const current = storeContainer.getContainer(claim.container.id);
+
+        if (!current || !this.meaningfulEligible(current)) {
+            return undefined;
+        }
+
+        const evidence = readUpdateClassification(current);
+
+        if (this.enrichUpdates()) {
+            if (
+                digestNotificationKey(current) !==
+                digestNotificationKey(claim.container)
+            ) {
+                return undefined;
+            }
+            if (!claim.allowFallback && !enrichmentEvidenceReady(evidence))
+                return undefined;
+            const summary =
+                evidence && notificationEvidence(evidence)
+                    ? notificationSummary(evidence)
+                    : evidence?.classification === 'identical_platform_image' &&
+                        evidence.meaningful === false
+                      ? 'Verified identical platform image'
+                      : 'Image digest changed. Functional and security details are not yet verified.';
+            const copy = structuredClone(current);
+            const release =
+                evidence && notificationEvidence(evidence)
+                    ? evidence.release
+                    : undefined;
+            const releaseDetails = release
+                ? [
+                      `Application: ${release.installedVersion} → ${release.availableVersion}`,
+                      ...release.highlights
+                          .slice(0, 4)
+                          .map((item) => `- ${item}`),
+                      `Release notes: ${release.url}`,
+                  ].join('\n')
+                : undefined;
+            const publisherBuild = this.describePublisherBuild(current);
+            this.meaningfulSummaries.set(
+                copy,
+                [summary, releaseDetails, publisherBuild]
+                    .filter(Boolean)
+                    .join('\n'),
+            );
+            return copy;
+        }
+
+        if (
+            classificationTarget(current)?.key !==
+                classificationTarget(claim.container)?.key ||
+            !evidence ||
+            !notificationEvidence(evidence) ||
+            !isDeepStrictEqual(
+                JSON.parse(JSON.stringify(evidence)),
+                JSON.parse(JSON.stringify(claim.evidence)),
+            )
+        ) {
+            return undefined;
+        }
+
+        const copy = structuredClone(current);
+        this.meaningfulSummaries.set(copy, notificationSummary(evidence));
+
+        return copy;
+    }
+
+    private async deliverClaims(claims: NotificationClaim[]): Promise<void> {
+        if (this.configuration.mode?.toLowerCase() === 'batch') {
+            const prepared: Container[] = [];
+            const accepted: NotificationClaim[] = [];
+
+            try {
+                for (const claim of claims) {
+                    const container = this.prepareClaim(claim);
+
+                    if (!container) {
+                        claim.finish(false);
+                        continue;
+                    }
+
+                    prepared.push(container);
+                    accepted.push(claim);
+                }
+
+                if (prepared.length > 0) {
+                    await this.triggerBatch(prepared);
+
+                    accepted.forEach((claim) => claim.finish(true));
+                }
+            } catch {
+                claims.forEach((claim) => claim.finish(false));
+
+                this.log.warn(
+                    'Deferred ntfy batch delivery failed; retained for retry',
+                );
+            }
+
+            return;
+        }
+
+        for (const claim of claims) {
+            try {
+                const container = this.prepareClaim(claim);
+
+                if (!container) {
+                    claim.finish(false);
+                    continue;
+                }
+
+                await this.trigger(container);
+
+                claim.finish(true);
+
+                this.increasePrometheusTriggerCounter('success');
+            } catch {
+                claim.finish(false);
+
+                this.log.warn(
+                    'Deferred ntfy delivery failed; retained for retry',
+                );
+
+                this.increasePrometheusTriggerCounter('error');
+            }
+        }
+    }
+
+    /**
+     * Share existing watcher/evidence events instead of
+     * creating an independent polling timer.
+     */
+    async flushMeaningfulNotifications(): Promise<void> {
+        if (
+            !this.usesClassificationQueue() ||
+            this.classificationStopped ||
+            (this.meaningfulOnly() && !classificationEnabled())
+        ) {
+            return;
+        }
+
+        if (this.flushing) {
+            this.flushRequested = true;
+            return;
+        }
+
+        this.flushing = true;
+
+        try {
+            do {
+                this.flushRequested = false;
+
+                const claims = this.meaningfulQueue.claim(
+                    storeContainer.getContainer,
+                    this.meaningfulEligible,
+                );
+
+                if (claims.length > 0) {
+                    await this.deliverClaims(claims);
+                }
+            } while (this.flushRequested && !this.classificationStopped);
+        } catch {
+            this.log.warn('Unable to process deferred ntfy notifications');
+        } finally {
+            this.flushing = false;
+            this.scheduleDeadline();
+        }
+    }
+
+    /**
+     * Add classification context only to claimed automatic
+     * notifications. Existing templates remain the prefix.
+     */
+    renderSimpleBody(container: Container): string {
+        const body = super.renderSimpleBody(container);
+
+        const summary = this.meaningfulSummaries.get(container);
+
+        return summary ? `${body}\n${summary}` : body;
+    }
 
     /**
      * Get the Trigger configuration schema.
@@ -70,6 +531,14 @@ class Ntfy extends Trigger {
                 .default(''),
             click: this.joi.string().allow(''),
             markdown: this.joi.boolean().default(false),
+            meaningfulonly: this.joi.boolean().optional(),
+            enrichupdates: this.joi
+                .boolean()
+                .optional()
+                .when('meaningfulonly', {
+                    is: true,
+                    then: this.joi.invalid(true),
+                }),
             auth: this.joi.object({
                 user: this.joi.string(),
                 password: this.joi.string(),
@@ -125,7 +594,11 @@ class Ntfy extends Trigger {
         if (this.configuration.markdown) {
             body.markdown = true;
         }
-        await this.sendHttpRequest(body);
+        if (this.meaningfulSummaries.has(container)) {
+            await this.sendHttpRequest(body, 15000);
+        } else {
+            await this.sendHttpRequest(body);
+        }
     }
 
     /**
@@ -158,7 +631,15 @@ class Ntfy extends Trigger {
         if (this.configuration.markdown) {
             body.markdown = true;
         }
-        await this.sendHttpRequest(body);
+        if (
+            containers.some((container) =>
+                this.meaningfulSummaries.has(container),
+            )
+        ) {
+            await this.sendHttpRequest(body, 15000);
+        } else {
+            await this.sendHttpRequest(body);
+        }
     }
 
     /**
@@ -208,7 +689,10 @@ class Ntfy extends Trigger {
      * @param body
      * @returns {Promise<unknown>}
      */
-    async sendHttpRequest(body: NtfyMessageBody): Promise<unknown> {
+    async sendHttpRequest(
+        body: NtfyMessageBody,
+        timeout?: number,
+    ): Promise<unknown> {
         const options: AxiosRequestConfig = {
             method: 'POST',
             url: this.configuration.url,
@@ -216,6 +700,7 @@ class Ntfy extends Trigger {
                 'Content-Type': 'application/json',
             },
             data: body,
+            ...(timeout !== undefined ? { timeout } : {}),
         };
         if (
             this.configuration.auth &&

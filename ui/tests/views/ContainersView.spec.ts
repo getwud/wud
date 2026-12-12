@@ -934,6 +934,10 @@ describe('ContainersView', () => {
       expect(onSpy).toHaveBeenCalledWith('wud:container-removed', expect.any(Function));
       expect(onSpy).toHaveBeenCalledWith('wud:container-report', expect.any(Function));
       expect(onSpy).toHaveBeenCalledWith('wud:watch-stop', expect.any(Function));
+      expect(onSpy).toHaveBeenCalledWith(
+        'wud:version-evidence-changed',
+        expect.any(Function),
+      );
 
       testWrapper.unmount();
 
@@ -942,6 +946,10 @@ describe('ContainersView', () => {
       expect(offSpy).toHaveBeenCalledWith('wud:container-removed', expect.any(Function));
       expect(offSpy).toHaveBeenCalledWith('wud:container-report', expect.any(Function));
       expect(offSpy).toHaveBeenCalledWith('wud:watch-stop', expect.any(Function));
+      expect(offSpy).toHaveBeenCalledWith(
+        'wud:version-evidence-changed',
+        expect.any(Function),
+      );
 
       onSpy.mockRestore();
       offSpy.mockRestore();
@@ -1008,6 +1016,40 @@ describe('ContainersView', () => {
       wrapper.vm.onSseContainerReport(report);
       const found = wrapper.vm.containers.find((c: any) => c.id === '1');
       expect(found.displayName).toBe('Container 1 Reported');
+    });
+
+    it('refreshes the open drawer when new evidence is available', async () => {
+      const { getAllContainers } = require('@/services/container');
+
+      const existing = wrapper.vm.containers[0];
+
+      const original = {
+        ...existing,
+        image: {
+          ...existing.image,
+          tag: {
+            value: '2',
+            semver: false,
+          },
+        },
+      };
+
+      const refreshed = {
+        ...original,
+        versionEvidence: {
+          channel: original.image.tag.value,
+          installed: { version: '2.5.13' },
+        },
+      };
+
+      wrapper.vm.selectedContainer = original;
+
+      getAllContainers.mockResolvedValueOnce([refreshed]);
+
+      await wrapper.vm.refreshContainers();
+
+      expect(wrapper.vm.containers[0]).toEqual(refreshed);
+      expect(wrapper.vm.selectedContainer).toEqual(refreshed);
     });
 
     it('reconciles containers on onSseWatchStop', async () => {
@@ -1211,6 +1253,68 @@ describe('ContainersView', () => {
       expect(html).toContain('https://example.com/changelog');
       expect(html).toContain('Source code');
       expect(html).toContain('https://example.com/source');
+      testWrapper.unmount();
+    });
+
+    it('renders classification in the update column and rejects stale evidence', async () => {
+      const testWrapper = mountWithSlotStubs();
+      const installed = `sha256:${'1'.repeat(64)}`;
+      const candidate = `sha256:${'2'.repeat(64)}`;
+      const container = {
+        id: 'classified-app',
+        displayName: 'Classified App',
+        watcher: 'local',
+        image: {
+          id: `sha256:${'a'.repeat(64)}`,
+          registry: { name: 'hub' },
+          tag: { value: 'latest' },
+          digest: { value: installed },
+        },
+        updateAvailable: true,
+        updateKind: {
+          kind: 'digest',
+          localValue: installed,
+          remoteValue: candidate,
+        },
+        result: {
+          tag: 'latest',
+          digest: candidate,
+        },
+        updateClassification: {
+          status: 'assessed',
+          installedReference: installed,
+          availableReference: candidate,
+          classification: 'dependency_update',
+          meaningful: true,
+          reason: 'Verified package changes',
+          changes: [
+            { package: 'openssl', type: 'apk', before: '1', after: '2' },
+          ],
+        },
+      };
+
+      testWrapper.vm.onRefreshAllContainers([container]);
+      await testWrapper.vm.$nextTick();
+
+      const selector = '[data-testid="update-classification-summary"]';
+      expect(testWrapper.get(selector).text()).toContain('Dependency update');
+      expect(testWrapper.get(selector).text()).toContain('1 package change');
+
+      testWrapper.vm.onRefreshAllContainers([
+        {
+          ...container,
+          result: {
+            ...container.result,
+            digest: `sha256:${'3'.repeat(64)}`,
+          },
+        },
+      ]);
+
+      await testWrapper.vm.$nextTick();
+
+      expect(testWrapper.find(selector).exists()).toBe(false);
+      expect(testWrapper.vm.containers[0].updateAvailable).toBe(true);
+
       testWrapper.unmount();
     });
 

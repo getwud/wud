@@ -1,6 +1,7 @@
 import Component from '../registry/Component';
 import { Container } from '../model/container';
 import * as event from '../event';
+import { scheduleEvidence } from './classificationRuntime';
 
 export interface ReconcileOptions {
     /** Previous container ID that was superseded or replaced */
@@ -101,7 +102,9 @@ abstract class Watcher extends Component {
             .then(() => this.checkContainer(container));
         this.containerChecks.set(container.id, check);
         try {
-            return await check;
+            const report = await check;
+            scheduleEvidence(report?.container);
+            return report;
         } finally {
             if (this.containerChecks.get(container.id) === check)
                 this.containerChecks.delete(container.id);

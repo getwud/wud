@@ -16,6 +16,11 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting
 - 🚀 [UI] Show compact container cards on phones with wrapping version tags, expandable details, and a tap-to-filter update count.
 - 🚀 [WATCHER] Configure Docker tag filters centrally per container name with `CONTAINERTAGS`.
+- 🚀 [CORE/UI] Add opt-in verified version evidence for supported image publishers, including numbered release aliases, source revisions, development builds, and component versions. Preserve configured tags, publisher metadata, and existing update detection (`WUD_VERSIONEVIDENCE_ENABLED=true`).
+- 🚀 [CORE] Add optional meaningful update classification (`WUD_UPDATECLASSIFICATION_ENABLED=true`).
+- 🚀 [TRIGGER] Add meaningful-only ntfy notifications with persistent delivery state and duplicate change prevention across image rebuilds.
+- 🚀 [TRIGGER] Add optional per-update ntfy enrichment with bounded evidence waiting, verified publisher release highlights, and persistent candidate receipts.
+- 🚀 [UI] Display verified package, security, and base image evidence.
 - 🐛 [REGISTRY] Include the current running tag in GHCR/LSCR/TrueForge semver cursor tag results, scope the cursor tag cache per tag, and expose `semvercursor` configuration on LSCR and TrueForge registries (fixes #1614)
 - 🐛 [TRIGGER] Handle Docker Engine HTTP 304 `container already stopped` errors during Docker and Docker Compose rollback so already-stopped replacement containers do not abort rollback (fixes #1630)
 - 🐛 [TRIGGER] Live-verify container label provenance before Docker, Docker Compose, and Nomad trigger actions, strip sensitive labels from newly pulled images during container recreation, and enforce a fail-closed self-container guard on `exec` hooks
