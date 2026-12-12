@@ -1,8 +1,11 @@
 import axios from 'axios';
+import type Dockerode from 'dockerode';
 import Trigger from '../Trigger';
 import { ComponentConfiguration } from '../../../registry/Component';
+import { getState } from '../../../registry';
 import { Container, fullName } from '../../../model/container';
 import { getUpstreamRefusalReason } from '../upstream';
+import { verifyContainerLabelsLive } from '../../../watchers/providers/docker/labelSanitizer';
 
 const SAFE_ALLOC_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,127}$/;
 
@@ -120,7 +123,29 @@ class Nomad extends Trigger {
             throw new Error(upstreamRefusalReason);
         }
 
-        const allocId = container.labels?.[this.configuration.alloclabel];
+        // Defense-in-depth for Docker-watched containers (especially custom alloclabel/tasklabel)
+        let effectiveContainer = container;
+        const dockerWatcher = getState()?.watcher?.[
+            `docker.${container.watcher}`
+        ] as { dockerApi?: Dockerode } | undefined;
+        if (dockerWatcher?.dockerApi) {
+            const extraProtectedKeys = [
+                this.configuration.alloclabel,
+                this.configuration.tasklabel,
+            ].filter((key): key is string => Boolean(key));
+            const verified = await verifyContainerLabelsLive(
+                dockerWatcher.dockerApi,
+                container,
+                {
+                    extraProtectedKeys,
+                    log: logContainer,
+                },
+            );
+            effectiveContainer = verified.container;
+        }
+
+        const allocId =
+            effectiveContainer.labels?.[this.configuration.alloclabel];
         if (!allocId) {
             logContainer.warn(
                 `Container has no ${this.configuration.alloclabel} label; not a Nomad-managed container, skipping`,
@@ -138,7 +163,7 @@ class Nomad extends Trigger {
         if (this.configuration.alltasks) {
             body.AllTasks = true;
         } else {
-            const taskName = this.getTaskName(container, allocId);
+            const taskName = this.getTaskName(effectiveContainer, allocId);
             if (taskName) {
                 body.TaskName = taskName;
             } else {

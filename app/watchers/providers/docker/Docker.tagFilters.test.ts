@@ -41,6 +41,8 @@ describe('Docker tag filter state (SQLite)', () => {
     };
     const renamedContainer = {
         Id: containerId,
+        ImageID:
+            'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
         Names: ['/immich_postgres'],
         Labels: {},
     };
@@ -69,7 +71,13 @@ describe('Docker tag filter state (SQLite)', () => {
             trigger: {},
             authentication: {},
         });
+        dockerApi.getContainer.mockReset();
         dockerApi.listContainers.mockResolvedValue([{ Id: containerId }]);
+        dockerApi.getImage.mockReturnValue({
+            inspect: jest.fn().mockResolvedValue({
+                Config: { Labels: {} },
+            }),
+        });
     });
 
     afterEach(async () => {
@@ -371,13 +379,42 @@ describe('Docker tag filter state (SQLite)', () => {
         dockerApi.listContainers.mockResolvedValue([
             { ...renamedContainer, Labels: labels },
         ]);
+        const reconcile = jest.spyOn(docker, 'reconcileStoreContainers');
 
         await register();
+        await reconcile.mock.results[0].value;
 
         expect(store.getContainer(containerId)).toMatchObject({
             labels,
             includeTags: undefined,
             result: { tag: excludedTag },
+        });
+    });
+
+    test('reconciliation strips image-baked wud labels before applying live tag filters', async () => {
+        store.insertContainer(trackedContainer);
+        const bakedLabels = {
+            'wud.tag.include': '',
+            'wud.hook.1.command': 'id',
+        };
+        dockerApi.listContainers.mockResolvedValue([
+            { ...renamedContainer, Labels: bakedLabels },
+        ]);
+        dockerApi.getImage.mockReturnValue({
+            inspect: jest.fn().mockResolvedValue({
+                Config: { Labels: bakedLabels },
+            }),
+        });
+        const reconcile = jest.spyOn(docker, 'reconcileStoreContainers');
+
+        await register();
+        await reconcile.mock.results[0].value;
+
+        expect(store.getContainer(containerId)).toMatchObject({
+            name: 'immich_postgres',
+            labels: {},
+            includeTags: exactTag,
+            result: { tag: currentTag },
         });
     });
 

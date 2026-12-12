@@ -62,7 +62,7 @@ import TabItem from '@theme/TabItem';
 </ConfigList>
 
 :::info
-This trigger also supports all [common trigger configuration options](../README.md#common-trigger-configuration) (such as thresholds, scheduling, and batching).
+This trigger also supports all [common trigger configuration options](../README.md#common-trigger-configuration) (such as thresholds, scheduling, and batching). For Docker-watched containers, `ALLOCLABEL`, `TASKLABEL`, and `com.hashicorp.nomad.*` labels are live-verified against [image label provenance](../../watchers/labels.md#image-label-provenance-docker--podman) before triggering a restart.
 :::
 
 ---

@@ -12,6 +12,7 @@ import { performProjectTransaction } from './rollback';
 import { isSelfContainer } from '../docker/self';
 import { waitForHealthy } from '../docker/health';
 import { projectMutex } from './mutex';
+import { verifyContainerLabelsLive } from '../../../watchers/providers/docker/labelSanitizer';
 
 interface ComposeImageUpdate {
     service?: string;
@@ -502,10 +503,44 @@ export interface DockercomposeConfiguration extends DockerConfiguration {
  */
 class Dockercompose extends Docker {
     declare public configuration: DockercomposeConfiguration;
+    private readonly verifiedContainerProvenance = new WeakMap<
+        Container,
+        boolean
+    >();
 
     constructor() {
         super();
         this.type = 'dockercompose';
+    }
+
+    /**
+     * Live-verify container labels against the immutable image before using
+     * compose file labels, strict_digest, rollback config, or hooks.
+     */
+    private async verifyContainerLabels(container: Container): Promise<{
+        container: Container;
+        provenanceVerified: boolean;
+    }> {
+        const watcher = this.getWatcher(container);
+        const extraProtectedKeys = this.configuration.composeFileLabel
+            ? [this.configuration.composeFileLabel]
+            : undefined;
+        const verified = await verifyContainerLabelsLive(
+            watcher?.dockerApi,
+            container,
+            {
+                extraProtectedKeys,
+                log: this.log,
+            },
+        );
+        this.verifiedContainerProvenance.set(
+            verified.container,
+            verified.provenanceVerified,
+        );
+        return {
+            container: verified.container,
+            provenanceVerified: verified.provenanceVerified,
+        };
     }
     /**
      * Get the Trigger configuration schema.
@@ -932,10 +967,14 @@ class Dockercompose extends Docker {
                 continue;
             }
 
-            let composeFile = this.getComposeFileForContainer(container);
+            const { container: verifiedContainer } =
+                await this.verifyContainerLabels(container);
+
+            let composeFile =
+                this.getComposeFileForContainer(verifiedContainer);
             if (!composeFile) {
                 this.log.warn(
-                    `No compose file found for container ${container.name} (no label '${this.configuration.composeFileLabel}' and no default file configured)`,
+                    `No compose file found for container ${verifiedContainer.name} (no label '${this.configuration.composeFileLabel}' and no default file configured)`,
                 );
                 continue;
             }
@@ -945,20 +984,20 @@ class Dockercompose extends Docker {
                 await fs.access(composeFile);
             } catch (e: any) {
                 this.log.warn(
-                    `Compose file ${composeFile} for container ${container.name} does not exist (${e.message})`,
+                    `Compose file ${composeFile} for container ${verifiedContainer.name} does not exist (${e.message})`,
                 );
                 continue;
             }
 
             const serviceFile = await this.resolveComposeFileWithIncludes(
                 composeFile,
-                container,
+                verifiedContainer,
                 new Set(),
                 composeParseCache,
             );
             if (serviceFile && serviceFile !== composeFile) {
                 this.log.debug(
-                    `Container ${container.name} is defined in ${serviceFile}, included from ${composeFile}`,
+                    `Container ${verifiedContainer.name} is defined in ${serviceFile}, included from ${composeFile}`,
                 );
                 composeFile = serviceFile;
             }
@@ -966,7 +1005,7 @@ class Dockercompose extends Docker {
             if (!containersByComposeFile.has(composeFile)) {
                 containersByComposeFile.set(composeFile, []);
             }
-            containersByComposeFile.get(composeFile).push(container);
+            containersByComposeFile.get(composeFile).push(verifiedContainer);
         }
 
         // Process each compose file group
@@ -985,10 +1024,23 @@ class Dockercompose extends Docker {
         return projectMutex.withLock(composeFile, async () => {
             this.log.info(`Processing compose file: ${composeFile}`);
 
+            // Ensure every container's labels are live-verified even when
+            // processComposeFile is invoked directly instead of via triggerBatch.
+            const verifiedContainers: Container[] = await Promise.all(
+                containers.map(async (container: Container) => {
+                    if (this.verifiedContainerProvenance.has(container)) {
+                        return container;
+                    }
+                    const { container: verified } =
+                        await this.verifyContainerLabels(container);
+                    return verified;
+                }),
+            );
+
             const compose = await this.getComposeFileAsObject(composeFile);
 
             // Filter containers that belong to this compose file
-            const containersFiltered = containers.filter((container) =>
+            const containersFiltered = verifiedContainers.filter((container) =>
                 doesContainerBelongToCompose(compose, container),
             );
 
@@ -1009,6 +1061,17 @@ class Dockercompose extends Docker {
                 service?: string;
             }[];
             let containersToUpdate: Container[] = [];
+            let selfContainerId: string | undefined;
+
+            const hookContextFor = (container: Container) => {
+                const watcher = this.getWatcher(container);
+                return this.buildHookContext(
+                    watcher?.dockerApi,
+                    this.log,
+                    this.verifiedContainerProvenance.get(container) === true,
+                    selfContainerId,
+                );
+            };
 
             try {
                 // [{ current: '1.0.0', update: '2.0.0' }, {...}]
@@ -1069,7 +1132,7 @@ class Dockercompose extends Docker {
 
                 // Recreate services only after the services they depend on
                 // (dependencies first, dependents last, WUD itself last).
-                const selfContainerId =
+                selfContainerId =
                     await this.resolveSelfContainerIdFor(containersToUpdate);
                 const plan = orderContainersByDependencies(
                     compose,
@@ -1120,15 +1183,10 @@ class Dockercompose extends Docker {
                 ) {
                     // Quality Gate Pre-update hooks for all containers in this compose stack
                     for (const container of containersToUpdate) {
-                        const watcher = this.getWatcher(container);
                         await HookManager.runPreHooks(
                             container,
                             this.configuration.hooks,
-                            {
-                                triggerName: this.name,
-                                dockerApi: watcher?.dockerApi,
-                                log: this.log,
-                            },
+                            hookContextFor(container),
                         );
                     }
 
@@ -1146,15 +1204,10 @@ class Dockercompose extends Docker {
                     // Post-update or rollback hooks for all containers in this compose stack
                     if (committed) {
                         for (const container of orderedContainersToUpdate) {
-                            const watcher = this.getWatcher(container);
                             await HookManager.runPostHooks(
                                 container,
                                 this.configuration.hooks,
-                                {
-                                    triggerName: this.name,
-                                    dockerApi: watcher?.dockerApi,
-                                    log: this.log,
-                                },
+                                hookContextFor(container),
                             );
                             event.emitContainerUpdateSuccess(container);
                         }
@@ -1167,15 +1220,10 @@ class Dockercompose extends Docker {
                             );
                         }
                         for (const container of orderedContainersToUpdate) {
-                            const watcher = this.getWatcher(container);
                             await HookManager.runRollbackHooks(
                                 container,
                                 this.configuration.hooks,
-                                {
-                                    triggerName: this.name,
-                                    dockerApi: watcher?.dockerApi,
-                                    log: this.log,
-                                },
+                                hookContextFor(container),
                             );
                         }
                     }
@@ -1183,15 +1231,10 @@ class Dockercompose extends Docker {
                 } else {
                     // Quality Gate Pre-update hooks for all containers in this compose stack
                     for (const container of containersToUpdate) {
-                        const watcher = this.getWatcher(container);
                         await HookManager.runPreHooks(
                             container,
                             this.configuration.hooks,
-                            {
-                                triggerName: this.name,
-                                dockerApi: watcher?.dockerApi,
-                                log: this.log,
-                            },
+                            hookContextFor(container),
                         );
                     }
 
@@ -1248,15 +1291,10 @@ class Dockercompose extends Docker {
                 // Post-update hooks for all containers in this compose stack
                 if (!this.configuration.dryrun) {
                     for (const container of orderedContainersToUpdate) {
-                        const watcher = this.getWatcher(container);
                         await HookManager.runPostHooks(
                             container,
                             this.configuration.hooks,
-                            {
-                                triggerName: this.name,
-                                dockerApi: watcher?.dockerApi,
-                                log: this.log,
-                            },
+                            hookContextFor(container),
                         );
                         event.emitContainerUpdateSuccess(container);
                     }
@@ -1276,16 +1314,11 @@ class Dockercompose extends Docker {
                         : containersFiltered;
                 for (const container of failedContainers) {
                     container.error = e.message;
-                    const watcher = this.getWatcher(container);
                     try {
                         await HookManager.runFailureHooks(
                             container,
                             this.configuration.hooks,
-                            {
-                                triggerName: this.name,
-                                dockerApi: watcher?.dockerApi,
-                                log: this.log,
-                            },
+                            hookContextFor(container),
                         );
                     } catch (hookErr: any) {
                         this.log.error(
