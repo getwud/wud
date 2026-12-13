@@ -8,6 +8,7 @@ import {
 import type { ImageIdentity } from './versionEvidence';
 import type { VerifiedImageEvidence } from './versionEvidenceRegistry';
 import type { VerifiedImagePair } from './updateClassificationProviders';
+import type { PublisherComparison } from './updateClassificationComparison';
 import type {
     PackageChange,
     SbomInventory,
@@ -111,6 +112,7 @@ export type EnrichedClassification = Omit<
     primaryReason?: string;
     baseEvidence?: BaseEvidence;
     securityEvidence?: SecurityEvidence;
+    publisherComparison?: PublisherComparison;
 };
 
 function record(value: unknown): Obj | undefined {
@@ -1109,12 +1111,17 @@ export function enrichClassification(
     primary: UpdateClassification,
     base?: BaseEvidence,
     security?: SecurityEvidence,
+    comparison?: PublisherComparison,
 ): EnrichedClassification {
     const result: EnrichedClassification = {
         ...primary,
     };
 
     if (primary.meaningful === false) return result;
+
+    if (comparison && matchesPair(pair, comparison)) {
+        result.publisherComparison = comparison;
+    }
 
     if (base && matchesPair(pair, base)) {
         result.baseEvidence = base;

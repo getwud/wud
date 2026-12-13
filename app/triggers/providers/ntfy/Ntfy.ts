@@ -146,6 +146,32 @@ class Ntfy extends Trigger {
         }
     }
 
+    private describePublisherComparison(
+        evidence: NonNullable<ReturnType<typeof readUpdateClassification>>,
+    ): string | undefined {
+        const comparison = evidence.publisherComparison;
+
+        if (!comparison) return undefined;
+
+        const component = comparison.component;
+        const lines = [`Publisher source comparison (${comparison.commitCount} commits):`];
+
+        if (component) {
+            lines.push(
+                component.before === component.after
+                    ? `${component.name} unchanged at ${component.after}`
+                    : `${component.name}: ${component.before} → ${component.after}`,
+            );
+        }
+
+        lines.push(
+            ...comparison.highlights.map((item) => `- ${item}`),
+            `Source: ${comparison.url}`,
+        );
+
+        return lines.join('\n');
+    }
+
     private describePublisherBuild(container: Container): string | undefined {
         const versions = withVersionEvidence(container).versionEvidence;
         if (
@@ -366,7 +392,9 @@ class Ntfy extends Trigger {
                       `Release notes: ${release.url}`,
                   ].join('\n')
                 : undefined;
-            const publisherBuild = this.describePublisherBuild(current);
+            const publisherBuild =
+                (evidence && this.describePublisherComparison(evidence)) ??
+                this.describePublisherBuild(current);
             this.meaningfulSummaries.set(
                 copy,
                 [summary, releaseDetails, publisherBuild, fallbackReason]
@@ -394,7 +422,12 @@ class Ntfy extends Trigger {
         }
 
         const copy = structuredClone(current);
-        this.meaningfulSummaries.set(copy, notificationSummary(evidence));
+        this.meaningfulSummaries.set(
+            copy,
+            [notificationSummary(evidence), this.describePublisherComparison(evidence)]
+                .filter(Boolean)
+                .join('\n'),
+        );
         this.classificationDetails.set(copy, evidence);
 
         return copy;

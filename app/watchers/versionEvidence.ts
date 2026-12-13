@@ -95,6 +95,23 @@ export function classificationReleasePolicy(image: ContainerImage) {
     };
 }
 
+/** Share configured build policies without trusting arbitrary image labels. */
+export function classificationBuildPolicy(
+    image: ContainerImage,
+): BuildPolicy | undefined {
+    const policy = POLICIES[`${image.registry.url}/${image.name}`];
+
+    if (
+        !policy?.build ||
+        policy.channel !== image.tag.value ||
+        image.upstream
+    ) {
+        return undefined;
+    }
+
+    return policy.build;
+}
+
 const MAX_ENTRIES = 128;
 const MIN_JOB_INTERVAL = 60_000;
 const RETRY_INTERVAL = 15 * 60_000;

@@ -5,7 +5,13 @@ import { isDigest } from '../registries/versionEvidence';
 import { resolveVerifiedImageEvidence } from '../registries/versionEvidenceRegistry';
 import type { VerifiedImageEvidence } from '../registries/versionEvidenceRegistry';
 import { resolveVersions } from '../registries/versionEvidenceProviders';
-import { classificationReleasePolicy, fetchPublisher } from './versionEvidence';
+import {
+    classificationBuildPolicy,
+    classificationReleasePolicy,
+    fetchPublisher,
+} from './versionEvidence';
+import { resolvePublisherComparison } from '../registries/updateClassificationComparison';
+import type { PublisherComparisonCache } from '../registries/updateClassificationComparison';
 import { resolveClassificationTarget } from './updateClassification';
 import type {
     ClassificationTarget,
@@ -94,6 +100,7 @@ export class EvidenceRequestBudget {
 const registryBudget = new EvidenceRequestBudget(120);
 const inventoryBudget = new EvidenceRequestBudget(24);
 const securityBudget = new EvidenceRequestBudget(160);
+const comparisonCaches = new WeakMap<GithubReader, PublisherComparisonCache>();
 
 function statusCode(error: unknown): number | undefined {
     return axios.isAxiosError(error) ? error.response?.status : undefined;
@@ -270,7 +277,7 @@ export function createClassificationTransport(
         signal.throwIfAborted();
 
         if (
-            !/^repos\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/(?:releases\/tags\/v?[0-9]+\.[0-9]+\.[0-9]+|git\/ref\/tags\/v?[0-9]+\.[0-9]+\.[0-9]+|git\/tags\/[0-9a-f]{40})$/.test(
+            !/^repos\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/(?:releases\/tags\/v?[0-9]+\.[0-9]+\.[0-9]+|git\/ref\/tags\/v?[0-9]+\.[0-9]+\.[0-9]+|git\/tags\/[0-9a-f]{40}|compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40})$/.test(
                 path,
             )
         ) {
@@ -319,6 +326,27 @@ export function createClassificationTransport(
         },
 
         publisher,
+
+        publisherComparison: async (pair, image, signal) => {
+            const policy = classificationBuildPolicy(image);
+
+            if (!policy) return undefined;
+
+            let cache = comparisonCaches.get(dependencies.github);
+
+            if (!cache) {
+                cache = new Map();
+                comparisonCaches.set(dependencies.github, cache);
+            }
+
+            return resolvePublisherComparison(
+                pair,
+                policy,
+                publisher,
+                signal,
+                cache,
+            );
+        },
 
         base: async (image, registry, repository, reference, signal) => {
             const expected =

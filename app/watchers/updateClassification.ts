@@ -9,6 +9,8 @@ import {
     resolveLinuxServerPackageChanges,
 } from '../registries/updateClassificationProviders';
 import { resolvePublisherRelease } from '../registries/updateClassificationRelease';
+import type { VerifiedImagePair } from '../registries/updateClassificationProviders';
+import type { PublisherComparison } from '../registries/updateClassificationComparison';
 import { resolveSpdxPackageChanges } from '../registries/updateClassificationSpdx';
 import {
     enrichClassification,
@@ -67,6 +69,12 @@ export interface ClassificationTransport {
     ) => Promise<Buffer>;
 
     publisher: (path: string, signal: AbortSignal) => Promise<unknown>;
+
+    publisherComparison?: (
+        pair: VerifiedImagePair,
+        image: ContainerImage,
+        signal: AbortSignal,
+    ) => Promise<PublisherComparison | undefined>;
 
     base: (
         image: ContainerImage,
@@ -311,7 +319,14 @@ export async function resolveClassificationTarget(
           )
         : undefined;
 
-    const result = enrichClassification(pair, primary, base, security);
+    const comparison =
+        transport.publisherComparison && !signal.aborted
+            ? await optional(() =>
+                  transport.publisherComparison!(pair, target.image, signal),
+              )
+            : undefined;
+
+    const result = enrichClassification(pair, primary, base, security, comparison);
 
     if (result.meaningful === null && !packages && !spdx && inventoryFailure) {
         result.reason = `${result.reason}; ${inventoryFailure}`;
