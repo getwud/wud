@@ -16,6 +16,7 @@ export const CONTAINER_METRIC_LABEL_NAMES = [
     'changelog_url',
     'cooling_down_until',
     'delay',
+    'delay_from',
     'display_icon',
     'display_name',
     'documentation_url',

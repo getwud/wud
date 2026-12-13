@@ -16,6 +16,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting
 - 🚀 [UI] Show compact container cards on phones with wrapping version tags, expandable details, and a tap-to-filter update count.
 - 🚀 [WATCHER] Configure Docker tag filters centrally per container name with `CONTAINERTAGS`.
+- 🚀 [WATCHER] Add `WUD_WATCHER_{watcher_name}_DELAYFROM` and the `wud.watch.delay.from` label to start the update cool-down when WUD first detects the update instead of at the image creation date (Docker and Swarm watchers; `watch.delay.from` label on Swarm services)
 - 🐛 [REGISTRY] Include the current running tag in GHCR/LSCR/TrueForge semver cursor tag results, scope the cursor tag cache per tag, and expose `semvercursor` configuration on LSCR and TrueForge registries (fixes #1614)
 - 🐛 [TRIGGER] Handle Docker Engine HTTP 304 `container already stopped` errors during Docker and Docker Compose rollback so already-stopped replacement containers do not abort rollback (fixes #1630)
 - 🐛 [TRIGGER] Live-verify container label provenance before Docker, Docker Compose, and Nomad trigger actions, strip sensitive labels from newly pulled images during container recreation, and enforce a fail-closed self-container guard on `exec` hooks

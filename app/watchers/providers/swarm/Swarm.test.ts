@@ -480,6 +480,97 @@ describe('Swarm Watcher - Service Discovery & Mapping', () => {
         expect(containers[0].image.architecture).toBe('arm64');
     });
 
+    test('should map the watch.delay.from label to delayFrom (case-insensitive)', async () => {
+        mockDocker.listServices.mockResolvedValue([
+            {
+                ID: 'service_1',
+                Spec: {
+                    Name: 'web',
+                    Labels: {
+                        'getwud.app/watch.delay': '7d',
+                        'getwud.app/watch.delay.from': 'Detected',
+                    },
+                    TaskTemplate: {
+                        ContainerSpec: { Image: 'nginx:1.27.0' },
+                    },
+                },
+            },
+        ]);
+
+        const containers = await watcher.getContainers();
+        expect(containers[0].delay).toBe('7d');
+        expect(containers[0].delayFrom).toBe('detected');
+    });
+
+    test('should ignore an unknown watch.delay.from value with a warning', async () => {
+        const warn = jest.spyOn(watcher.log, 'warn');
+        mockDocker.listServices.mockResolvedValue([
+            {
+                ID: 'service_1',
+                Spec: {
+                    Name: 'web',
+                    Labels: { 'wud.watch.delay.from': 'yesterday' },
+                    TaskTemplate: {
+                        ContainerSpec: { Image: 'nginx:1.27.0' },
+                    },
+                },
+            },
+        ]);
+
+        const containers = await watcher.getContainers();
+        expect(containers).toHaveLength(1);
+        expect(containers[0].delayFrom).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining('"yesterday"'),
+        );
+    });
+
+    test('should update and clear delayFrom on a stored service when the label changes', async () => {
+        const service = (labels: Record<string, string>) => [
+            {
+                Spec: {
+                    Name: 'web',
+                    Labels: labels,
+                    TaskTemplate: {
+                        ContainerSpec: { Image: 'nginx:1.0.0' },
+                    },
+                },
+            },
+        ];
+        const existing: any = {
+            id: 'test_web',
+            name: 'web',
+            watcher: 'test',
+            image: {
+                id: 'nginx:1.0.0',
+                name: 'nginx',
+                tag: { value: '1.0.0', semver: true },
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                digest: { watch: false },
+            },
+            result: { tag: '1.0.0' },
+            labels: {},
+            displayName: 'web',
+            displayIcon: 'mdi:docker',
+        };
+        (storeContainer.getContainer as jest.Mock).mockReturnValue(existing);
+
+        mockDocker.listServices.mockResolvedValue(
+            service({ 'wud.watch.delay.from': 'detected' }),
+        );
+        let containers = await watcher.getContainers();
+        expect(containers[0].delayFrom).toBe('detected');
+        expect(storeContainer.updateContainer).toHaveBeenCalledWith(
+            expect.objectContaining({ delayFrom: 'detected' }),
+        );
+
+        (storeContainer.updateContainer as jest.Mock).mockClear();
+        mockDocker.listServices.mockResolvedValue(service({}));
+        containers = await watcher.getContainers();
+        expect(containers[0].delayFrom).toBeUndefined();
+        expect(storeContainer.updateContainer).toHaveBeenCalled();
+    });
+
     test('should respect watch.digest=true for semver tags in getContainers', async () => {
         mockDocker.listServices.mockResolvedValue([
             {

@@ -46,6 +46,7 @@ export const containers = sqliteTable('containers', {
     snoozedVersion: text('snoozed_version'),
     snoozedUntil: integer('snoozed_until'),
     delay: text('delay'),
+    delayFrom: text('delay_from'),
     createdAt: text('created_at').default(sql`(CURRENT_TIMESTAMP)`),
     updatedAt: text('updated_at').default(sql`(CURRENT_TIMESTAMP)`),
 });
@@ -94,6 +95,7 @@ export const containerResultsHistory = sqliteTable(
         tag: text('tag'),
         digest: text('digest'),
         created: text('created'),
+        detectedAt: text('detected_at'),
         version: text('version'),
         link: text('link'),
         candidates: text('candidates', { mode: 'json' }).$type<{

@@ -1040,6 +1040,12 @@ components:
                 delay:
                     type: string
                     description: Cool-down duration before update is considered available (e.g. 3d, 24h)
+                delayFrom:
+                    type: string
+                    enum: [created, detected]
+                    description: |
+                        Where the cool-down starts (`WUD_WATCHER_{name}_DELAYFROM` / `wud.watch.delay.from`).
+                        `created` (default when unset) uses `result.created`; `detected` uses `result.detectedAt`.
                 isCoolingDown:
                     type: boolean
                     description: Whether the update is currently held in cool-down period
@@ -1180,6 +1186,13 @@ components:
                                 carries one. Images whose label is a floating value such as `latest` or
                                 `nightly` report that value verbatim, so compare `created` against the
                                 local `image.created` in that case.
+                        detectedAt:
+                            type: string
+                            format: date-time
+                            description: |
+                                When WUD first saw this result (same tag and digest), as UTC ISO-8601.
+                                Kept across checks that only add or clear a registry error.
+                                Not set in one-shot mode, which has no state store.
                         link:
                             type: string
                             description: Link to the image on the registry, when a link template is available.

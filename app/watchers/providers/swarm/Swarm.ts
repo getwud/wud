@@ -34,6 +34,7 @@ import {
     KEY_STACK,
     KEY_WATCH_DELAY,
     KEY_TAG_DELAY,
+    KEY_WATCH_DELAY_FROM,
     getLabelValue,
 } from './label';
 import * as storeContainer from '../../../store/container';
@@ -413,6 +414,9 @@ export class Swarm extends Watcher {
             const delay =
                 getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
                 getLabelValue(mergedLabels, KEY_TAG_DELAY);
+            const delayFrom = this.resolveDelayFrom(
+                getLabelValue(mergedLabels, KEY_WATCH_DELAY_FROM),
+            );
 
             const parsedTag = parseSemver(
                 transformTag(transformTags, tagName, serviceName),
@@ -542,6 +546,10 @@ export class Swarm extends Watcher {
                         containerInStore.delay = delay;
                         isUpdated = true;
                     }
+                    if (containerInStore.delayFrom !== delayFrom) {
+                        containerInStore.delayFrom = delayFrom;
+                        isUpdated = true;
+                    }
                     const resolvedStack = stack || undefined;
                     if (containerInStore.stack !== resolvedStack) {
                         containerInStore.stack = resolvedStack;
@@ -637,6 +645,7 @@ export class Swarm extends Watcher {
                 triggerInclude,
                 triggerExclude,
                 delay,
+                delayFrom,
                 image: {
                     id: fullImageSpec,
                     name: parsedImage.path,
@@ -930,12 +939,14 @@ export class Swarm extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            // Evaluate the stored container: the store carries state the
+            // watcher does not compute, such as the first detection time.
             const isUpdateAvailable = Boolean(
-                containerWithResult.updateAvailable,
+                containerReport.container.updateAvailable,
             );
             const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
                 containerInDb,
-                containerWithResult,
+                containerReport.container,
             );
             const resultChanged = Boolean(
                 containerInDb.resultChanged &&
