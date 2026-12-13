@@ -11,8 +11,10 @@ const log = logger.child({ component: 'store-user' });
 export type UserRole = 'admin' | 'rw' | 'ro';
 export type UserProvider = 'local' | 'oidc';
 
+export type ThemePreference = 'light' | 'dark' | 'system';
+
 export interface UserPreferences {
-    theme?: 'light' | 'dark';
+    theme?: ThemePreference;
     [key: string]: any;
 }
 

@@ -86,6 +86,19 @@ describe('User Store', () => {
         expect((alice as any).passwordHash).toBeUndefined();
     });
 
+    test('should persist the system theme preference', async () => {
+        const user = await getUserByUsername('bob');
+        expect(user).toBeDefined();
+
+        const updated = await updateUser(user!.id, {
+            preferences: { theme: 'system' },
+        });
+        expect(updated.preferences).toEqual({ theme: 'system' });
+
+        const reloaded = await getUserByUsername('bob');
+        expect(reloaded!.preferences).toEqual({ theme: 'system' });
+    });
+
     test('should update a user', async () => {
         const user = await getUserByUsername('bob');
         expect(user).toBeDefined();

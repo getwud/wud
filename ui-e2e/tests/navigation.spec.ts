@@ -37,7 +37,7 @@ test.describe('Navigation', () => {
     const userItem = page.locator('.user-item');
     if (await userItem.isVisible()) {
       await userItem.click();
-      await expect(page.getByText('Dark mode')).toBeVisible();
+      await expect(page.getByText('Theme', { exact: true })).toBeVisible();
     }
   });
 });

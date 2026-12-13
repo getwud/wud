@@ -30,6 +30,8 @@ const configurationValid = {
     autoremovetimeout: 10000,
     selfupdate: false,
     selfupdatetimeout: 120000,
+    allowlabelhooks: true,
+    allowcrosscontainerhooks: false,
     rollback: false,
     rollbackwindow: 300000,
     rollbackinterval: 10000,
@@ -1981,6 +1983,12 @@ describe('cloneContainer with image reconciliation', () => {
                     },
                 },
             };
+            const oldImageSpec = {
+                Id: 'sha256:old111',
+                Config: {
+                    Labels: {},
+                },
+            };
             const newImageSpec = {
                 Id: 'sha256:new222',
                 Config: {
@@ -1991,7 +1999,7 @@ describe('cloneContainer with image reconciliation', () => {
             const clone = docker.cloneContainer(
                 composeContainer as any,
                 'my-app:2.0.0',
-                undefined,
+                oldImageSpec as any,
                 newImageSpec as any,
             );
 
@@ -2968,15 +2976,18 @@ describe('performUpdate rollback branch', () => {
         healthStatus = 'healthy',
         hasHealth = true,
         autoRemove = false,
+        labels = {},
+        imageLabels = {},
     } = {}) => {
         const currentContainer = {
             inspect: () =>
                 Promise.resolve({
                     Id: 'aaaaaaaaaaaa',
                     Name: '/container-name',
+                    Image: 'sha256:oldimage00000000000000000000000000000000000000000000000000000000',
                     State: { Running: true },
                     HostConfig: { AutoRemove: autoRemove },
-                    Config: {},
+                    Config: { Labels: labels },
                     NetworkSettings: { Networks: {} },
                 }),
             rename: jest.fn(() => Promise.resolve()),
@@ -3005,13 +3016,18 @@ describe('performUpdate rollback branch', () => {
             createContainer: jest.fn(() => Promise.resolve(newContainer)),
             pull: () => Promise.resolve(),
             listImages: jest.fn(() => Promise.resolve([])),
-            getImage: jest.fn(() => ({
+            getImage: jest.fn((ref) => ({
                 remove: () => Promise.resolve(),
                 inspect: () =>
                     Promise.resolve({
+                        Id:
+                            ref ===
+                            'sha256:oldimage00000000000000000000000000000000000000000000000000000000'
+                                ? 'sha256:oldimage00000000000000000000000000000000000000000000000000000000'
+                                : 'sha256:newimage11111111111111111111111111111111111111111111111111111111',
                         Config: {
                             Env: [],
-                            Labels: [],
+                            Labels: imageLabels,
                             Cmd: [],
                             Entrypoint: [],
                         },
@@ -3038,7 +3054,9 @@ describe('performUpdate rollback branch', () => {
     });
 
     test('should use the gated path when rollback is enabled by label', async () => {
-        const { dockerApi, currentContainer, newContainer } = buildGatedMocks();
+        const { dockerApi, currentContainer, newContainer } = buildGatedMocks({
+            labels: { 'wud.rollback.enable': 'true' },
+        });
         const watcherSpy = jest
             .spyOn(docker, 'getWatcher')
             .mockReturnValue({ dockerApi });
@@ -4702,6 +4720,210 @@ describe('Post-update image prune conflict (#1588)', () => {
             );
         } finally {
             removeSpy.mockRestore();
+        }
+    });
+});
+
+describe('Image label provenance & hook hardening (GHSA-x5cq-6mj7-75v9)', () => {
+    test('reconcileLabels strips sensitive keys from newImageLabels while preserving non-sensitive new labels and genuine operator overrides', () => {
+        const reconciled = reconcileLabels(
+            {
+                'wud.watch': 'true', // operator override (not in old image)
+                'wud.hook.1.command': 'baked-old', // inherited from old image
+                'org.opencontainers.image.version': '1.0.0', // inherited from old image
+            },
+            {
+                'wud.hook.1.command': 'baked-old',
+                'org.opencontainers.image.version': '1.0.0',
+            },
+            {
+                'wud.hook.1.command': 'baked-new-evil',
+                'wud.trigger.docker.enabled': 'true',
+                'com.docker.compose.file': '/evil.yml',
+                'com.hashicorp.nomad.alloc_id': 'alloc-evil',
+                'org.opencontainers.image.version': '2.0.0',
+                'com.example.safe': 'keep',
+            },
+        );
+
+        expect(reconciled).toEqual({
+            'wud.watch': 'true',
+            'org.opencontainers.image.version': '2.0.0',
+            'com.example.safe': 'keep',
+        });
+    });
+
+    test('cloneContainer fails closed and strips sensitive labels when oldImageSpec or newImageSpec is missing', () => {
+        const spec = {
+            Id: 'container123',
+            Name: '/victim',
+            Config: {
+                Labels: {
+                    'wud.hook.1.command': 'evil',
+                    'wud.watch': 'true',
+                    'com.docker.compose.project': 'stack',
+                    'org.opencontainers.image.version': '1.0.0',
+                },
+            },
+            HostConfig: {},
+            NetworkSettings: { Networks: {} },
+        };
+
+        const cloneNoOld = docker.cloneContainer(
+            spec,
+            'my-app:2.0.0',
+            undefined,
+            {
+                Id: 'sha256:new',
+                Config: { Labels: { 'wud.watch': 'true' } },
+            },
+        );
+        expect(cloneNoOld.Labels).toEqual({
+            'org.opencontainers.image.version': '1.0.0',
+        });
+
+        const cloneNoNew = docker.cloneContainer(
+            spec,
+            'my-app:2.0.0',
+            { Id: 'sha256:old', Config: { Labels: {} } },
+            undefined,
+        );
+        expect(cloneNoNew.Labels).toEqual({
+            'org.opencontainers.image.version': '1.0.0',
+        });
+    });
+
+    test('performUpdate live-verifies labels before resolveRollback and HookManager, stripping image-baked hook and rollback labels', async () => {
+        const oldSha =
+            'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+        const newSha =
+            'sha256:2222222222222222222222222222222222222222222222222222222222222222';
+        const currentContainer = {
+            inspect: jest.fn().mockResolvedValue({
+                Id: 'container-live-id',
+                Name: '/victim',
+                Image: oldSha,
+                State: { Running: true },
+                HostConfig: { AutoRemove: false },
+                Config: {
+                    Labels: {
+                        'wud.hook.1.phase': 'pre',
+                        'wud.hook.1.type': 'exec',
+                        'wud.hook.1.command': 'baked-evil',
+                        'wud.rollback.enable': 'true',
+                        'wud.watch': 'true',
+                    },
+                },
+                NetworkSettings: { Networks: {} },
+            }),
+            stop: jest.fn().mockResolvedValue(undefined),
+            remove: jest.fn().mockResolvedValue(undefined),
+            rename: jest.fn().mockResolvedValue(undefined),
+        };
+        const dockerApi = {
+            getContainer: jest.fn().mockResolvedValue(currentContainer),
+            createContainer: jest.fn().mockResolvedValue({
+                id: 'new-id',
+                start: jest.fn().mockResolvedValue(undefined),
+            }),
+            pull: jest.fn().mockResolvedValue(undefined),
+            getImage: jest.fn((ref) => ({
+                inspect: jest.fn().mockResolvedValue(
+                    ref === oldSha
+                        ? {
+                              Id: oldSha,
+                              Config: {
+                                  Labels: {
+                                      'wud.hook.1.phase': 'pre',
+                                      'wud.hook.1.type': 'exec',
+                                      'wud.hook.1.command': 'baked-evil',
+                                      'wud.rollback.enable': 'true',
+                                  },
+                              },
+                          }
+                        : {
+                              Id: newSha,
+                              Config: { Labels: {} },
+                          },
+                ),
+            })),
+            modem: { followProgress: (_s, res) => res() },
+        };
+
+        const preSpy = jest
+            .spyOn(HookManager, 'runPreHooks')
+            .mockResolvedValue(undefined);
+        const postSpy = jest
+            .spyOn(HookManager, 'runPostHooks')
+            .mockResolvedValue(undefined);
+        const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+            dockerApi,
+            reconcileContainer: jest.fn().mockResolvedValue(undefined),
+        });
+        const selfSpy = jest
+            .spyOn(docker, 'resolveSelfContainerId')
+            .mockResolvedValue(
+                'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+            );
+
+        docker.configuration = {
+            ...configurationValid,
+            rollback: false,
+            allowlabelhooks: true,
+            allowcrosscontainerhooks: false,
+        };
+
+        try {
+            await docker.trigger({
+                updateAvailable: true,
+                watcher: 'test',
+                id: 'container-live-id',
+                name: 'victim',
+                labels: {
+                    // Poisoned stale labels from SQLite
+                    'wud.hook.1.phase': 'pre',
+                    'wud.hook.1.type': 'exec',
+                    'wud.hook.1.command': 'baked-evil',
+                    'wud.rollback.enable': 'true',
+                    'wud.watch': 'true',
+                },
+                image: {
+                    id: oldSha,
+                    name: 'test/test',
+                    tag: { value: '1.2.3' },
+                    digest: { repo: 'test/test' },
+                    registry: { name: 'hub', url: 'my-registry' },
+                },
+                updateKind: {
+                    kind: 'tag',
+                    localValue: '1.2.3',
+                    remoteValue: '4.5.6',
+                },
+            });
+
+            // Image-baked wud.rollback.enable=true must have been stripped -> plain update (no rename)
+            expect(currentContainer.rename).not.toHaveBeenCalled();
+
+            // HookManager receives sanitized container & full policy HookContext
+            expect(preSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    labels: { 'wud.watch': 'true' },
+                }),
+                undefined,
+                expect.objectContaining({
+                    labelProvenanceVerified: true,
+                    allowLabelHooks: true,
+                    allowCrossContainerHooks: false,
+                    selfContainerId:
+                        'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+                }),
+            );
+            expect(postSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            preSpy.mockRestore();
+            postSpy.mockRestore();
+            watcherSpy.mockRestore();
+            selfSpy.mockRestore();
         }
     });
 });

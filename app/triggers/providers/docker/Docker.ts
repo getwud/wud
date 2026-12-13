@@ -8,7 +8,17 @@ import { getUpstreamRefusalReason } from '../upstream';
 import { Docker as DockerWatcher } from '../../../watchers/providers/docker/Docker';
 import Registry from '../../../registries/Registry';
 import { Logger } from 'pino';
-import { HookManager, hookSchema, Hook } from '../../hooks/HookManager';
+import {
+    HookManager,
+    hookSchema,
+    Hook,
+    HookContext,
+} from '../../hooks/HookManager';
+import {
+    extractImageLabels,
+    filterSensitiveLabels,
+    verifyContainerLabelsLive,
+} from '../../../watchers/providers/docker/labelSanitizer';
 import {
     SELF_UPDATE_HELPER_NAME,
     SELF_UPDATE_PAYLOAD_ENV,
@@ -162,7 +172,9 @@ export function reconcileEnv(
 /**
  * Reconcile container Labels against old and new image Labels.
  * User overrides (labels added or changed in container compared to old image)
- * are overlaid on top of new image default labels.
+ * are overlaid on top of non-sensitive new image default labels.
+ * Sensitive WUD/orchestrator labels from the new image are stripped so recreating
+ * a container never promotes image-baked control labels into container overrides.
  */
 export function reconcileLabels(
     containerLabels?: Record<string, string>,
@@ -171,7 +183,7 @@ export function reconcileLabels(
 ): Record<string, string> {
     const currentLabels = containerLabels || {};
     const oldLabels = oldImageLabels || {};
-    const newLabels = newImageLabels || {};
+    const safeNewLabels = filterSensitiveLabels(newImageLabels);
 
     const userOverrides: Record<string, string> = {};
     for (const [key, value] of Object.entries(currentLabels)) {
@@ -184,7 +196,7 @@ export function reconcileLabels(
     }
 
     return {
-        ...newLabels,
+        ...safeNewLabels,
         ...userOverrides,
     };
 }
@@ -503,6 +515,8 @@ export interface DockerConfiguration extends TriggerConfiguration {
     selfupdate?: boolean;
     selfupdatetimeout?: number;
     hooks?: Hook[];
+    allowlabelhooks?: boolean;
+    allowcrosscontainerhooks?: boolean;
     rollback?: boolean;
     rollbackwindow?: number;
     rollbackinterval?: number;
@@ -552,6 +566,8 @@ class Docker extends Trigger {
             selfupdate: this.joi.boolean().default(false),
             selfupdatetimeout: this.joi.number().default(120_000),
             hooks: this.joi.array().items(hookSchema).optional(),
+            allowlabelhooks: this.joi.boolean().default(true),
+            allowcrosscontainerhooks: this.joi.boolean().default(false),
             rollback: this.joi.boolean().default(false),
             rollbackwindow: this.joi.number().integer().min(1).default(300_000),
             rollbackinterval: this.joi
@@ -561,6 +577,28 @@ class Docker extends Trigger {
                 .default(10_000),
             rollbackgrace: this.joi.number().integer().min(1).default(10_000),
         });
+    }
+
+    /**
+     * Build a hardened HookContext carrying provenance verification status,
+     * self-container ID, and trigger hook policy flags.
+     */
+    protected buildHookContext(
+        dockerApi: Dockerode | undefined,
+        log: Logger,
+        labelProvenanceVerified: boolean,
+        selfContainerId?: string,
+    ): HookContext {
+        return {
+            triggerName: this.name,
+            dockerApi,
+            log,
+            selfContainerId,
+            labelProvenanceVerified,
+            allowLabelHooks: this.configuration.allowlabelhooks !== false,
+            allowCrossContainerHooks:
+                this.configuration.allowcrosscontainerhooks === true,
+        };
     }
 
     /**
@@ -1332,8 +1370,8 @@ class Docker extends Trigger {
             );
             containerClone.Labels = reconcileLabels(
                 currentContainer.Config?.Labels,
-                oldImageSpec.Config?.Labels,
-                newImageSpec.Config?.Labels,
+                extractImageLabels(oldImageSpec),
+                extractImageLabels(newImageSpec),
             );
             const reconciledCmd = reconcileCmd(
                 currentContainer.Config?.Cmd,
@@ -1365,6 +1403,12 @@ class Docker extends Trigger {
             } else {
                 delete containerClone.Healthcheck;
             }
+        } else if (currentContainer.Config?.Labels) {
+            // Fail closed when old or new image specs cannot be inspected:
+            // never copy unverified sensitive labels onto the recreated container.
+            containerClone.Labels = filterSensitiveLabels(
+                currentContainer.Config.Labels,
+            );
         }
 
         if (
@@ -1787,7 +1831,22 @@ class Docker extends Trigger {
             logContainer,
         );
 
-        const gated = opts.gate?.enabled === true;
+        // Defense-in-depth: live-verify container labels against the immutable image
+        // before resolving rollback policy or running any hooks.
+        const verifiedLabels = await verifyContainerLabelsLive(
+            dockerApi,
+            container,
+            {
+                existingContainerInspect: currentContainerSpec,
+                existingImageInspect: oldImageSpec,
+                log: logContainer,
+            },
+        );
+        const verifiedContainer = verifiedLabels.container;
+
+        const effectiveGate =
+            opts.gate ?? this.resolveRollback(verifiedContainer);
+        const gated = effectiveGate.enabled === true;
         const autoRemove = currentContainerSpec.HostConfig?.AutoRemove === true;
         // AutoRemove containers cannot be kept as a rollback source.
         const useArchive = (opts.archive === true || gated) && !autoRemove;
@@ -1877,19 +1936,21 @@ class Docker extends Trigger {
         // Quality Gate Pre-update hooks
         const runHooks = opts.runHooks ?? true;
         const emitEvents = opts.emitEvents ?? true;
+        const hookContext = this.buildHookContext(
+            dockerApi,
+            logContainer,
+            verifiedLabels.provenanceVerified,
+            selfContainerId,
+        );
         try {
             if (emitEvents) {
-                event.emitContainerUpdatePre(container);
+                event.emitContainerUpdatePre(verifiedContainer);
             }
             if (runHooks) {
                 await HookManager.runPreHooks(
-                    container,
+                    verifiedContainer,
                     this.configuration.hooks,
-                    {
-                        triggerName: this.name,
-                        dockerApi,
-                        log: logContainer,
-                    },
+                    hookContext,
                 );
             }
 
@@ -1898,11 +1959,11 @@ class Docker extends Trigger {
                 const outcome = await this.replaceWithHealthGate(
                     dockerApi,
                     registry,
-                    container,
+                    verifiedContainer,
                     currentContainer,
                     currentContainerSpec,
                     containerToCreateInspect,
-                    opts.gate ?? this.resolveRollback(container),
+                    effectiveGate,
                     currentContainerState.Running,
                     { ...opts, deferPrune },
                     logContainer,
@@ -1911,13 +1972,9 @@ class Docker extends Trigger {
                 if (outcome.rolledBack) {
                     if (runHooks) {
                         await HookManager.runRollbackHooks(
-                            container,
+                            verifiedContainer,
                             this.configuration.hooks,
-                            {
-                                triggerName: this.name,
-                                dockerApi,
-                                log: logContainer,
-                            },
+                            hookContext,
                         );
                     }
                     const restoredContainerId =
@@ -1934,17 +1991,13 @@ class Docker extends Trigger {
                 } else {
                     if (runHooks) {
                         await HookManager.runPostHooks(
-                            container,
+                            verifiedContainer,
                             this.configuration.hooks,
-                            {
-                                triggerName: this.name,
-                                dockerApi,
-                                log: logContainer,
-                            },
+                            hookContext,
                         );
                     }
                     if (emitEvents) {
-                        event.emitContainerUpdateSuccess(container);
+                        event.emitContainerUpdateSuccess(verifiedContainer);
                     }
 
                     const newContainerId = outcome.containerId;
@@ -2030,17 +2083,13 @@ class Docker extends Trigger {
             // Post-update hooks
             if (runHooks) {
                 await HookManager.runPostHooks(
-                    container,
+                    verifiedContainer,
                     this.configuration.hooks,
-                    {
-                        triggerName: this.name,
-                        dockerApi,
-                        log: logContainer,
-                    },
+                    hookContext,
                 );
             }
             if (emitEvents) {
-                event.emitContainerUpdateSuccess(container);
+                event.emitContainerUpdateSuccess(verifiedContainer);
             }
 
             // Remove previous image
@@ -2048,7 +2097,7 @@ class Docker extends Trigger {
                 await this.removePreviousImage(
                     dockerApi,
                     registry,
-                    container,
+                    verifiedContainer,
                     logContainer,
                 );
             }
@@ -2057,13 +2106,9 @@ class Docker extends Trigger {
             if (runHooks) {
                 try {
                     await HookManager.runFailureHooks(
-                        container,
+                        verifiedContainer,
                         this.configuration.hooks,
-                        {
-                            triggerName: this.name,
-                            dockerApi,
-                            log: logContainer,
-                        },
+                        hookContext,
                     );
                 } catch (hookErr: any) {
                     logContainer.error(
@@ -2072,8 +2117,9 @@ class Docker extends Trigger {
                 }
             }
             container.error = e.message;
+            verifiedContainer.error = e.message;
             if (emitEvents) {
-                event.emitContainerUpdateFailure(container);
+                event.emitContainerUpdateFailure(verifiedContainer);
             }
             throw e;
         }
@@ -2394,7 +2440,6 @@ class Docker extends Trigger {
     ): Promise<void> {
         this.assertNotUpstreamTracked(container);
         await this.performUpdate(container, {
-            gate: this.resolveRollback(container),
             runHooks: options?.runHooks,
             emitEvents: options?.emitEvents,
         });
