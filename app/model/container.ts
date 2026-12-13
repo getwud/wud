@@ -375,7 +375,7 @@ const schema = joi.object({
             })
             .optional(),
         hook: joi.object({
-            phase: joi.string().valid('pre', 'post'),
+            phase: joi.string().valid('pre', 'post', 'failure', 'rollback'),
             parentTrigger: joi.string(),
         }),
     }),

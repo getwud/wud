@@ -1,6 +1,7 @@
 // @ts-nocheck
 import axios from 'axios';
 import Nomad from './Nomad';
+import * as registry from '../../../registry';
 import log from '../../../log';
 
 jest.mock('axios');
@@ -307,4 +308,73 @@ test('triggerBatch should skip upstream-tracked containers with a warning while 
         { TaskName: 'guacamole' },
         { headers: {} },
     );
+});
+
+test('trigger live-verifies and strips image-baked custom alloclabel/tasklabel when Docker watcher exists (GHSA-x5cq-6mj7-75v9)', async () => {
+    axios.post.mockResolvedValue({ data: {} });
+    const imgSha =
+        'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const customNomad = new Nomad();
+    customNomad.configuration = customNomad.validateConfiguration({
+        alloclabel: 'custom.nomad.alloc',
+        tasklabel: 'custom.nomad.task',
+    });
+    customNomad.log = {
+        warn: jest.fn(),
+        info: jest.fn(),
+        debug: jest.fn(),
+        child: jest.fn().mockReturnValue({
+            warn: jest.fn(),
+            info: jest.fn(),
+            debug: jest.fn(),
+        }),
+    };
+
+    const stateSpy = jest.spyOn(registry, 'getState').mockReturnValue({
+        watcher: {
+            'docker.local': {
+                dockerApi: {
+                    getContainer: jest.fn().mockReturnValue({
+                        inspect: jest.fn().mockResolvedValue({
+                            Id: 'c-1',
+                            Image: imgSha,
+                            Config: {
+                                Labels: {
+                                    'custom.nomad.alloc': 'victim-alloc-123',
+                                    'custom.nomad.task': 'victim-task',
+                                },
+                            },
+                        }),
+                    }),
+                    getImage: jest.fn().mockReturnValue({
+                        inspect: jest.fn().mockResolvedValue({
+                            Id: imgSha,
+                            Config: {
+                                Labels: {
+                                    'custom.nomad.alloc': 'victim-alloc-123',
+                                    'custom.nomad.task': 'victim-task',
+                                },
+                            },
+                        }),
+                    }),
+                },
+            },
+        },
+    } as any);
+
+    try {
+        await customNomad.trigger({
+            id: 'c-1',
+            name: 'evil-container',
+            watcher: 'local',
+            labels: {
+                'custom.nomad.alloc': 'victim-alloc-123',
+                'custom.nomad.task': 'victim-task',
+            },
+            image: {},
+        });
+        expect(axios.post).not.toHaveBeenCalled();
+    } finally {
+        stateSpy.mockRestore();
+    }
 });

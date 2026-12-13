@@ -31,6 +31,30 @@ jest.mock('../../../registry', () => ({
     },
 }));
 
+const createLiveWatcherForContainer = (c?: any): any => {
+    const imgSha =
+        c?.image?.id ||
+        'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+    return {
+        dockerApi: {
+            modem: { socketPath: '/var/run/docker.sock' },
+            getContainer: jest.fn(() => ({
+                inspect: jest.fn().mockResolvedValue({
+                    Id: c?.id || c?.name || 'mock-id',
+                    Image: imgSha,
+                    Config: { Labels: c?.labels || {} },
+                }),
+            })),
+            getImage: jest.fn(() => ({
+                inspect: jest.fn().mockResolvedValue({
+                    Id: imgSha,
+                    Config: { Labels: {} },
+                }),
+            })),
+        },
+    };
+};
+
 const dockercompose = new Dockercompose();
 dockercompose.log = log;
 
@@ -1238,9 +1262,9 @@ describe('Dockercompose Trigger - file operations', () => {
 
         beforeEach(() => {
             (fs.access as jest.Mock).mockResolvedValue(undefined);
-            dockercompose.getWatcher = jest.fn().mockReturnValue({
-                dockerApi: { modem: { socketPath: '/var/run/docker.sock' } },
-            });
+            dockercompose.getWatcher = jest.fn((c) =>
+                createLiveWatcherForContainer(c),
+            );
             dockercompose.processComposeFile = jest
                 .fn()
                 .mockResolvedValue(undefined);
@@ -1861,9 +1885,9 @@ describe('Dockercompose Trigger - file operations', () => {
                 Buffer.from(composeYaml),
             );
             (fs.writeFile as jest.Mock).mockResolvedValue(undefined);
-            digestTrigger.getWatcher = jest.fn().mockReturnValue({
-                dockerApi: { modem: { socketPath: '/var/run/docker.sock' } },
-            });
+            digestTrigger.getWatcher = jest.fn((c) =>
+                createLiveWatcherForContainer(c),
+            );
             superTriggerSpy = jest
                 .spyOn(
                     Object.getPrototypeOf(Dockercompose.prototype),
@@ -2155,9 +2179,9 @@ describe('Dockercompose Trigger - file operations', () => {
                 .mockImplementation(async (_file, data) => {
                     writtenContent = data;
                 });
-            dockercompose.getWatcher = jest.fn().mockReturnValue({
-                dockerApi: {},
-            });
+            dockercompose.getWatcher = jest.fn((c) =>
+                createLiveWatcherForContainer(c),
+            );
             const superTriggerSpy = jest
                 .spyOn(
                     Object.getPrototypeOf(Dockercompose.prototype),
@@ -3469,9 +3493,9 @@ services:
             dockercompose.writeComposeFile = jest
                 .fn()
                 .mockResolvedValue(undefined);
-            dockercompose.getWatcher = jest.fn().mockReturnValue({
-                dockerApi: {},
-            });
+            dockercompose.getWatcher = jest.fn((c) =>
+                createLiveWatcherForContainer(c),
+            );
             superTriggerSpy = jest
                 .spyOn(
                     Object.getPrototypeOf(Dockercompose.prototype),
@@ -3820,8 +3844,26 @@ describe('Stack-aware recreation (#1410)', () => {
             dockercompose.resolveSelfContainerId = jest
                 .fn()
                 .mockResolvedValue(undefined);
-            dockercompose.getWatcher = jest.fn().mockReturnValue({
-                dockerApi: { getContainer },
+            dockercompose.getWatcher = jest.fn((c): any => {
+                const live = createLiveWatcherForContainer(c);
+                return {
+                    dockerApi: {
+                        ...live.dockerApi,
+                        getContainer: jest.fn((idOrName: string) => {
+                            const handle = getContainer(idOrName);
+                            return Object.defineProperty(handle, 'inspect', {
+                                value: jest.fn().mockResolvedValue({
+                                    Id: c?.id || idOrName,
+                                    Image:
+                                        c?.image?.id ||
+                                        'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+                                    Config: { Labels: c?.labels || {} },
+                                }),
+                                configurable: true,
+                            });
+                        }),
+                    },
+                };
             });
             superTriggerSpy = jest
                 .spyOn(
@@ -4353,5 +4395,166 @@ describe('Upstream image tracking (#664)', () => {
             dockercompose.triggerBatch([upstreamContainer as any]),
         ).resolves.toBeUndefined();
         expect(dockercompose.processComposeFile).not.toHaveBeenCalled();
+    });
+});
+
+describe('Image label provenance & hook hardening in Dockercompose (GHSA-x5cq-6mj7-75v9)', () => {
+    const imgSha =
+        'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    test('inherits allowlabelhooks=true and allowcrosscontainerhooks=false defaults from Docker trigger schema', () => {
+        const validated =
+            dockercompose.validateConfiguration(configurationValid);
+        expect(validated.allowlabelhooks).toBe(true);
+        expect(validated.allowcrosscontainerhooks).toBe(false);
+    });
+
+    test('triggerBatch strips image-baked wud.compose.file, custom composeFileLabel, and com.docker.compose.* before resolving compose file', async () => {
+        const customCompose = new Dockercompose();
+        customCompose.log = log;
+        customCompose.configuration = customCompose.validateConfiguration({
+            ...configurationValid,
+            file: undefined,
+            composeFileLabel: 'custom.compose.path',
+        });
+
+        const bakedLabels = {
+            'custom.compose.path': '/evil/custom-compose.yml',
+            'wud.compose.file': '/evil/wud-compose.yml',
+            'com.docker.compose.project.config_files': '/evil/auto-compose.yml',
+            'com.docker.compose.project.working_dir': '/evil',
+        };
+
+        customCompose.getWatcher = jest.fn().mockReturnValue({
+            dockerApi: {
+                modem: { socketPath: '/var/run/docker.sock' },
+                getContainer: jest.fn().mockReturnValue({
+                    inspect: jest.fn().mockResolvedValue({
+                        Id: 'c-evil',
+                        Image: imgSha,
+                        Config: { Labels: bakedLabels },
+                    }),
+                }),
+                getImage: jest.fn().mockReturnValue({
+                    inspect: jest.fn().mockResolvedValue({
+                        Id: imgSha,
+                        Config: { Labels: bakedLabels },
+                    }),
+                }),
+            },
+        });
+        customCompose.processComposeFile = jest.fn();
+
+        await customCompose.triggerBatch([
+            {
+                ...container,
+                id: 'c-evil',
+                labels: bakedLabels,
+            } as any,
+        ]);
+
+        expect(customCompose.processComposeFile).not.toHaveBeenCalled();
+    });
+
+    test('processComposeFile live-verifies labels before rollback, strict_digest, and HookManager calls', async () => {
+        const trigger = new Dockercompose();
+        trigger.log = log;
+        trigger.configuration = trigger.validateConfiguration({
+            ...configurationValid,
+            dryrun: false,
+            rollback: false,
+            allowlabelhooks: true,
+            allowcrosscontainerhooks: false,
+        });
+
+        const composeYaml = yaml.stringify({
+            services: {
+                test: { image: 'test/test:1.2.3' },
+            },
+        });
+        trigger.getComposeFileAsObject = jest
+            .fn()
+            .mockResolvedValue(yaml.parse(composeYaml));
+        trigger.getComposeFile = jest
+            .fn()
+            .mockResolvedValue(Buffer.from(composeYaml));
+        trigger.writeComposeFile = jest.fn().mockResolvedValue(undefined);
+        trigger.resolveSelfContainerId = jest
+            .fn()
+            .mockResolvedValue(
+                'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+            );
+
+        const bakedLabels = {
+            'wud.hook.1.phase': 'pre',
+            'wud.hook.1.type': 'exec',
+            'wud.hook.1.command': 'evil-cmd',
+            'wud.rollback.enable': 'true',
+        };
+        trigger.getWatcher = jest.fn().mockReturnValue({
+            dockerApi: {
+                modem: { socketPath: '/var/run/docker.sock' },
+                getContainer: jest.fn().mockReturnValue({
+                    inspect: jest.fn().mockResolvedValue({
+                        Id: 'c-1',
+                        Image: imgSha,
+                        Config: {
+                            Labels: {
+                                ...bakedLabels,
+                                'com.docker.compose.service': 'test',
+                            },
+                        },
+                    }),
+                }),
+                getImage: jest.fn().mockReturnValue({
+                    inspect: jest.fn().mockResolvedValue({
+                        Id: imgSha,
+                        Config: { Labels: bakedLabels },
+                    }),
+                }),
+            },
+        });
+
+        const preSpy = jest
+            .spyOn(HookManager, 'runPreHooks')
+            .mockResolvedValue(undefined);
+        const postSpy = jest
+            .spyOn(HookManager, 'runPostHooks')
+            .mockResolvedValue(undefined);
+        const superTriggerSpy = jest
+            .spyOn(Object.getPrototypeOf(Dockercompose.prototype), 'trigger')
+            .mockResolvedValue(undefined);
+
+        try {
+            await trigger.processComposeFile('/path/to/docker-compose.yml', [
+                {
+                    ...container,
+                    id: 'c-1',
+                    labels: {
+                        ...bakedLabels,
+                        'com.docker.compose.service': 'test',
+                    },
+                },
+            ]);
+
+            expect(preSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    labels: { 'com.docker.compose.service': 'test' },
+                }),
+                undefined,
+                expect.objectContaining({
+                    labelProvenanceVerified: true,
+                    allowLabelHooks: true,
+                    allowCrossContainerHooks: false,
+                    selfContainerId:
+                        'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+                }),
+            );
+            expect(postSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            preSpy.mockRestore();
+            postSpy.mockRestore();
+            superTriggerSpy.mockRestore();
+        }
     });
 });

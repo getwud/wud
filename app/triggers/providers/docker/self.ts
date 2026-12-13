@@ -23,11 +23,88 @@ export const SELF_CONTAINER_ID_ENV = 'WUD_CONTAINER_ID';
  */
 export const SELF_UPDATE_HELPER_NAME = 'wud-self-update';
 
-/** Matches a full container id inside a `/containers/<id>/` mountinfo path. */
-const MOUNTINFO_CONTAINER_ID_REGEX = /\/containers\/([0-9a-f]{64})\//;
+/** Matches a full container id inside a Docker or Podman mountinfo path. */
+const MOUNTINFO_CONTAINER_ID_PATTERNS = [
+    /\/containers\/([0-9a-f]{64})\//i,
+    /\/overlay-containers\/([0-9a-f]{64})\//i,
+    /\/libpod-([0-9a-f]{64})(?:\.scope)?(?:\/|$)/i,
+];
+
+/** Matches a full container id inside `/proc/self/cgroup` (cgroup v1, v2, Docker, containerd, CRI-O, Podman). */
+const CGROUP_CONTAINER_ID_PATTERNS = [
+    /docker[-/]([0-9a-f]{64})(?:\.scope)?(?:\/|$|\s)/i,
+    /libpod-([0-9a-f]{64})(?:\.scope)?(?:\/|$|\s)/i,
+    /cri-containerd-([0-9a-f]{64})(?:\.scope)?(?:\/|$|\s)/i,
+    /crio-([0-9a-f]{64})(?:\.scope)?(?:\/|$|\s)/i,
+    /containerd[-/]([0-9a-f]{64})(?:\.scope)?(?:\/|$|\s)/i,
+    /\/kubepods[^\n]*\/([0-9a-f]{64})(?:\.scope)?(?:\/|$|\s)/i,
+];
+
+/** Matches container runtime markers inside `/proc/self/cgroup` or `/proc/self/mountinfo`. */
+const CGROUP_CONTAINER_MARKER_REGEX =
+    /(docker|containerd|kubepods|libpod|podman|crio|lxc)/i;
+const MOUNTINFO_CONTAINER_MARKER_REGEX =
+    /(\/containers\/[0-9a-f]{64}\/|\/overlay-containers\/[0-9a-f]{64}\/|\/docker\/containers\/|\/libpod-)/i;
 
 /** Matches a short or full container id. */
-const CONTAINER_ID_REGEX = /^[0-9a-f]{12,64}$/;
+const CONTAINER_ID_REGEX = /^[0-9a-f]{12,64}$/i;
+
+function matchFirstPattern(
+    content: string,
+    patterns: RegExp[],
+): string | undefined {
+    for (const pattern of patterns) {
+        const match = content.match(pattern);
+        if (match && match[1]) {
+            return match[1];
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Best-effort detection of whether the current WUD process is running inside
+ * a container (Docker, Podman, containerd, Kubernetes, LXC).
+ */
+export function isRunningInContainer(
+    pathExists: (filePath: string) => boolean = (filePath) =>
+        fs.existsSync(filePath),
+    readCgroup: () => string = () =>
+        fs.readFileSync('/proc/self/cgroup', 'utf-8'),
+    readMountInfo: () => string = () =>
+        fs.readFileSync('/proc/self/mountinfo', 'utf-8'),
+): boolean {
+    try {
+        if (pathExists('/.dockerenv') || pathExists('/run/.containerenv')) {
+            return true;
+        }
+    } catch {
+        // Ignore filesystem access errors
+    }
+
+    try {
+        const cgroup = readCgroup();
+        if (
+            CGROUP_CONTAINER_MARKER_REGEX.test(cgroup) ||
+            Boolean(matchFirstPattern(cgroup, CGROUP_CONTAINER_ID_PATTERNS))
+        ) {
+            return true;
+        }
+    } catch {
+        // /proc/self/cgroup not available
+    }
+
+    try {
+        const mountInfo = readMountInfo();
+        if (MOUNTINFO_CONTAINER_MARKER_REGEX.test(mountInfo)) {
+            return true;
+        }
+    } catch {
+        // /proc/self/mountinfo not available
+    }
+
+    return false;
+}
 
 /** Everything the helper needs to swap the WUD container. */
 export interface SelfUpdatePayload {
@@ -65,6 +142,8 @@ export async function getSelfContainerId(
     env: NodeJS.ProcessEnv = process.env,
     readMountInfo: () => string = () =>
         fs.readFileSync('/proc/self/mountinfo', 'utf-8'),
+    readCgroup: () => string = () =>
+        fs.readFileSync('/proc/self/cgroup', 'utf-8'),
 ): Promise<string | undefined> {
     const declared = env[SELF_CONTAINER_ID_ENV];
     if (declared) {
@@ -79,15 +158,34 @@ export async function getSelfContainerId(
 
     try {
         const mountInfo = readMountInfo();
-        const match = mountInfo.match(MOUNTINFO_CONTAINER_ID_REGEX);
-        if (match) {
+        const mountMatch = matchFirstPattern(
+            mountInfo,
+            MOUNTINFO_CONTAINER_ID_PATTERNS,
+        );
+        if (mountMatch) {
             log.debug(
-                `Self container id resolved from mountinfo (${match[1]})`,
+                `Self container id resolved from mountinfo (${mountMatch})`,
             );
-            return match[1];
+            return mountMatch;
         }
     } catch {
         // Not running in a container, or /proc is not available.
+    }
+
+    try {
+        const cgroup = readCgroup();
+        const cgroupMatch = matchFirstPattern(
+            cgroup,
+            CGROUP_CONTAINER_ID_PATTERNS,
+        );
+        if (cgroupMatch) {
+            log.debug(
+                `Self container id resolved from cgroup (${cgroupMatch})`,
+            );
+            return cgroupMatch;
+        }
+    } catch {
+        // /proc/self/cgroup is not available.
     }
 
     const hostname = env.HOSTNAME;
@@ -113,10 +211,10 @@ export async function getSelfContainerId(
  * Whether the given container is the one WUD itself runs in.
  */
 export function isSelfContainer(
-    containerId: string,
+    containerId: string | undefined,
     selfContainerId: string | undefined,
 ): boolean {
-    if (!selfContainerId) {
+    if (!containerId || !selfContainerId) {
         return false;
     }
     return (

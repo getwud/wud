@@ -1,5 +1,7 @@
 import { mount } from '@vue/test-utils';
 import NavigationDrawer from '@/components/NavigationDrawer.vue';
+import { updatePreferences } from '@/services/profile';
+import { themePreference } from '@/services/theme';
 
 jest.mock('vue-router', () => ({
   useRoute: jest.fn(() => ({ name: 'home' })),
@@ -8,6 +10,10 @@ jest.mock('vue-router', () => ({
 
 jest.mock('@/services/auth', () => ({
   logout: jest.fn(() => Promise.resolve({})),
+}));
+
+jest.mock('@/services/profile', () => ({
+  updatePreferences: jest.fn(() => Promise.resolve({})),
 }));
 
 jest.mock('@/services/app', () => ({
@@ -22,6 +28,9 @@ describe('NavigationDrawer', () => {
   let wrapper: any;
 
   beforeEach(() => {
+    jest.clearAllMocks();
+    localStorage.clear();
+    themePreference.value = 'light';
     try {
       wrapper = mount(NavigationDrawer, {
         props: {
@@ -61,11 +70,25 @@ describe('NavigationDrawer', () => {
     expect(true).toBe(true);
   });
 
-  it('toggles dark mode', () => {
-    if (wrapper && wrapper.vm.toggleDarkMode) {
-      wrapper.vm.toggleDarkMode(true);
-      expect(wrapper.vm.darkMode).toBe(true);
-    }
-    expect(true).toBe(true);
+  it('sets the light / dark / system theme preference', () => {
+    expect(wrapper).toBeTruthy();
+
+    wrapper.vm.setThemePreference('system');
+    expect(wrapper.vm.themePreference).toBe('system');
+    expect(localStorage.getItem('theme')).toBe('system');
+    expect(updatePreferences).toHaveBeenCalledWith({ theme: 'system' });
+
+    wrapper.vm.setThemePreference('dark');
+    expect(wrapper.vm.themePreference).toBe('dark');
+    expect(localStorage.getItem('darkMode')).toBe('true');
+    expect(updatePreferences).toHaveBeenCalledWith({ theme: 'dark' });
+  });
+
+  it('ignores an unknown theme preference', () => {
+    expect(wrapper).toBeTruthy();
+
+    wrapper.vm.setThemePreference('purple');
+    expect(wrapper.vm.themePreference).toBe('light');
+    expect(updatePreferences).not.toHaveBeenCalled();
   });
 });
