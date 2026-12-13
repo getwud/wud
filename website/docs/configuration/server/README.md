@@ -88,6 +88,15 @@ You can adjust the HTTP server configuration with the following environment vari
     supported="File path">
     Path to TLS server private key file (required when TLS is enabled)
   </ConfigOption>
+
+  <ConfigOption
+    name="WUD_SERVER_UI_ITEMSPERPAGE"
+    required={false}
+    type="integer | string"
+    defaultValue="10"
+    supported="`10`, `25`, `50`, `100`, `-1`, or `all`">
+    Default number of items per page across UI data tables (`-1` or `all` shows all rows; overridden per user when changed in the UI)
+  </ConfigOption>
 </ConfigList>
 
 ### Examples
@@ -112,6 +121,33 @@ services:
 ```bash
 docker run \
   -e WUD_SERVER_ENABLED=false \
+  ...
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
+
+#### Set default UI items per page to 50
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    ...
+    environment:
+      - WUD_SERVER_UI_ITEMSPERPAGE=50
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+docker run \
+  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
   ...
   getwud/wud
 ```
@@ -146,6 +182,33 @@ docker run \
 </TabItem>
 </Tabs>
 
+#### Set default UI items per page to 50
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    ...
+    environment:
+      - WUD_SERVER_UI_ITEMSPERPAGE=50
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+docker run \
+  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
+  ...
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
+
 #### Run behind a reverse proxy subpath
 
 When WUD is served under a subpath (e.g., `https://example.com/wud/`) by a prefix-stripping reverse proxy, set `WUD_SERVER_BASEPATH` to that subpath so the UI and API calls resolve correctly.
@@ -168,6 +231,33 @@ services:
 ```bash
 docker run \
   -e "WUD_SERVER_BASEPATH=/wud/" \
+  ...
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
+
+#### Set default UI items per page to 50
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    ...
+    environment:
+      - WUD_SERVER_UI_ITEMSPERPAGE=50
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+docker run \
+  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
   ...
   getwud/wud
 ```
@@ -207,6 +297,33 @@ docker run \
   -e "WUD_SERVER_TLS_ENABLED=true" \
   -e "WUD_SERVER_TLS_KEY=/wud_certs/server.key" \
   -e "WUD_SERVER_TLS_CERT=/wud_certs/server.crt" \
+  ...
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
+
+#### Set default UI items per page to 50
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    ...
+    environment:
+      - WUD_SERVER_UI_ITEMSPERPAGE=50
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+docker run \
+  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
   ...
   getwud/wud
 ```

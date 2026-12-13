@@ -2,6 +2,16 @@ import { ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import ContainersView from '@/views/ContainersView.vue';
 import { eventService } from '@/services/event';
+import {
+  resetItemsPerPageState,
+  setCurrentUser,
+  setServerConfig,
+} from '@/composables/useItemsPerPage';
+import { updatePreferences } from '@/services/profile';
+
+jest.mock('@/services/profile', () => ({
+  updatePreferences: jest.fn(() => Promise.resolve(null)),
+}));
 
 // Mock the container service
 jest.mock('@/services/container', () => ({
@@ -38,6 +48,8 @@ describe('ContainersView', () => {
   const mainRect = ref({ left: 56 });
 
   beforeEach(() => {
+    jest.clearAllMocks();
+    resetItemsPerPageState();
     const { getAllContainers } = require('@/services/container');
     getAllContainers.mockResolvedValue(mockContainers);
 
@@ -733,8 +745,7 @@ describe('ContainersView', () => {
   });
 
   describe('items-per-page persistence', () => {
-    it('defaults itemsPerPage to 10 when not present in localStorage', () => {
-      localStorage.removeItem('itemsPerPage');
+    it('defaults itemsPerPage to 10 when neither user nor server config is set', () => {
       const testWrapper = mount(ContainersView, {
         global: {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
@@ -748,8 +759,8 @@ describe('ContainersView', () => {
       testWrapper.unmount();
     });
 
-    it('initializes itemsPerPage from localStorage if present', () => {
-      localStorage.setItem('itemsPerPage', '25');
+    it('uses server configuration when user preference is not set (including -1 / All)', () => {
+      setServerConfig({ ui: { itemsperpage: -1 } });
       const testWrapper = mount(ContainersView, {
         global: {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
@@ -759,17 +770,43 @@ describe('ContainersView', () => {
           },
         },
       });
-      expect(testWrapper.vm.itemsPerPage).toBe(25);
+      expect(testWrapper.vm.itemsPerPage).toBe(-1);
       testWrapper.unmount();
-      localStorage.removeItem('itemsPerPage');
     });
 
-    it('persists itemsPerPage to localStorage when changed', async () => {
-      localStorage.removeItem('itemsPerPage');
+    it('prioritizes user preference over server configuration', () => {
+      setServerConfig({ ui: { itemsperpage: 25 } });
+      setCurrentUser({
+        id: 'u1',
+        username: 'alice',
+        role: 'rw',
+        provider: 'local',
+        preferences: { itemsPerPage: 100 },
+      });
+      const testWrapper = mount(ContainersView, {
+        global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
+          stubs: {
+            'container-filter': true,
+            'container-item': true,
+          },
+        },
+      });
+      expect(testWrapper.vm.itemsPerPage).toBe(100);
+      testWrapper.unmount();
+    });
+
+    it('persists itemsPerPage via updatePreferences when changed', async () => {
+      (updatePreferences as jest.Mock).mockResolvedValue({
+        id: 'u1',
+        username: 'alice',
+        role: 'rw',
+        provider: 'local',
+        preferences: { itemsPerPage: 50 },
+      });
       wrapper.vm.itemsPerPage = 50;
       await wrapper.vm.$nextTick();
-      expect(localStorage.getItem('itemsPerPage')).toBe('50');
-      localStorage.removeItem('itemsPerPage');
+      expect(updatePreferences).toHaveBeenCalledWith({ itemsPerPage: 50 });
     });
   });
 

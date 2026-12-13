@@ -126,6 +126,7 @@
 <script lang="ts">
 import ConfigurationDrawerContent from "@/components/ConfigurationDrawerContent.vue";
 import { getAllWatchers, getWatcherIcon } from "@/services/watcher";
+import { useItemsPerPage } from "@/composables/useItemsPerPage";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -134,38 +135,19 @@ export default defineComponent({
     ConfigurationDrawerContent,
   },
 
-  data() {
-    let itemsPerPage = 10;
-    try {
-      const saved = localStorage.getItem("itemsPerPage") || localStorage.itemsPerPage;
-      if (saved) {
-        const parsed = parseInt(saved, 10);
-        if (!isNaN(parsed)) {
-          itemsPerPage = parsed;
-        }
-      }
-    } catch {
-      // ignore
-    }
+  setup() {
+    const { itemsPerPage } = useItemsPerPage();
+    return { itemsPerPage };
+  },
 
+  data() {
     return {
       watchers: [] as any[],
       search: "",
       drawerOpen: false,
       selectedWatcher: null as any,
       isLoading: false,
-      itemsPerPage,
     };
-  },
-
-  watch: {
-    itemsPerPage(val: number) {
-      try {
-        localStorage.setItem("itemsPerPage", String(val));
-      } catch {
-        // ignore
-      }
-    },
   },
 
   computed: {

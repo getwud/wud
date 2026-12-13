@@ -445,6 +445,7 @@ import {
   ApiTokenItem,
 } from '@/services/profile';
 import { UserItem } from '@/services/user';
+import { setCurrentUser } from '@/composables/useItemsPerPage';
 import { copyToClipboard } from '@/services/clipboard';
 import {
   applyThemePreference,
@@ -574,7 +575,10 @@ export default defineComponent({
       applyThemePreference(theme, val);
       storeThemePreference(val);
       try {
-        await updatePreferences({ theme: val });
+        const updatedUser = await updatePreferences({ theme: val });
+        if (updatedUser) {
+          setCurrentUser(updatedUser);
+        }
         notify('Theme preference saved', 'success');
       } catch (e: any) {
         notify(e.message || 'Failed to save theme preference', 'error');

@@ -4,6 +4,7 @@ import App from '@/App.vue';
 import { getUser } from '@/services/auth';
 import { eventService } from '@/services/event';
 import { themePreference } from '@/services/theme';
+import { resetItemsPerPageState } from '@/composables/useItemsPerPage';
 
 const mockRoute = reactive({
   name: 'home',
@@ -49,6 +50,7 @@ describe('App.vue', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetItemsPerPageState();
     localStorage.clear();
     themePreference.value = 'light';
     mockRoute.name = 'home';

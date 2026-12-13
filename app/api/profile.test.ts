@@ -59,6 +59,13 @@ describe('Profile API Router', () => {
     });
 
     test('PUT /profile/preferences should update preferences', async () => {
+        (userStore.getUserById as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'dark' },
+        });
         (userStore.updateUser as jest.Mock).mockResolvedValue({
             id: 'user1',
             username: 'alice',
@@ -79,6 +86,13 @@ describe('Profile API Router', () => {
     });
 
     test('PUT /profile/preferences should store the system theme preference', async () => {
+        (userStore.getUserById as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'light' },
+        });
         (userStore.updateUser as jest.Mock).mockResolvedValue({
             id: 'user1',
             username: 'alice',
@@ -97,6 +111,122 @@ describe('Profile API Router', () => {
             preferences: { theme: 'system' },
         });
     });
+
+    test('PUT /profile/preferences should shallow-merge itemsPerPage with existing theme', async () => {
+        (userStore.getUserById as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'dark' },
+        });
+        (userStore.updateUser as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'dark', itemsPerPage: 25 },
+        });
+
+        const res = await request(app)
+            .put('/profile/preferences')
+            .send({ itemsPerPage: 25 });
+
+        expect(res.status).toBe(200);
+        expect(res.body.preferences).toEqual({
+            theme: 'dark',
+            itemsPerPage: 25,
+        });
+        expect(userStore.updateUser).toHaveBeenCalledWith('user1', {
+            preferences: { theme: 'dark', itemsPerPage: 25 },
+        });
+    });
+
+    test('PUT /profile/preferences should shallow-merge theme with existing itemsPerPage', async () => {
+        (userStore.getUserById as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'dark', itemsPerPage: 25 },
+        });
+        (userStore.updateUser as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'light', itemsPerPage: 25 },
+        });
+
+        const res = await request(app)
+            .put('/profile/preferences')
+            .send({ theme: 'light' });
+
+        expect(res.status).toBe(200);
+        expect(res.body.preferences).toEqual({
+            theme: 'light',
+            itemsPerPage: 25,
+        });
+        expect(userStore.updateUser).toHaveBeenCalledWith('user1', {
+            preferences: { theme: 'light', itemsPerPage: 25 },
+        });
+    });
+
+    test('PUT /profile/preferences should support legacy { preferences: { ... } } wrapper', async () => {
+        (userStore.getUserById as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'dark' },
+        });
+        (userStore.updateUser as jest.Mock).mockResolvedValue({
+            id: 'user1',
+            username: 'alice',
+            role: 'rw',
+            provider: 'local',
+            preferences: { theme: 'dark', itemsPerPage: 50 },
+        });
+
+        const res = await request(app)
+            .put('/profile/preferences')
+            .send({ preferences: { itemsPerPage: 50 } });
+
+        expect(res.status).toBe(200);
+        expect(userStore.updateUser).toHaveBeenCalledWith('user1', {
+            preferences: { theme: 'dark', itemsPerPage: 50 },
+        });
+    });
+
+    test('PUT /profile/preferences should return 404 when user is not found', async () => {
+        (userStore.getUserById as jest.Mock).mockResolvedValue(undefined);
+
+        const res = await request(app)
+            .put('/profile/preferences')
+            .send({ itemsPerPage: 25 });
+
+        expect(res.status).toBe(404);
+        expect(userStore.updateUser).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        { itemsPerPage: 15 },
+        { itemsPerPage: 'all' },
+        { theme: 'neon' },
+        {},
+        { itemsPerPage: 25, unknownKey: true },
+    ])(
+        'PUT /profile/preferences should return 400 for invalid payload %j',
+        async (payload) => {
+            const res = await request(app)
+                .put('/profile/preferences')
+                .send(payload);
+
+            expect(res.status).toBe(400);
+            expect(userStore.getUserById).not.toHaveBeenCalled();
+            expect(userStore.updateUser).not.toHaveBeenCalled();
+        },
+    );
 
     test('PUT /profile/password should update password for local user', async () => {
         (userStore.getUserById as jest.Mock).mockResolvedValue({

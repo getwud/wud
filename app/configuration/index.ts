@@ -159,6 +159,19 @@ export function getServerConfiguration() {
             .default({
                 delete: true,
             }),
+        ui: joi
+            .object({
+                itemsperpage: joi
+                    .alternatives()
+                    .try(
+                        joi.number().integer().valid(10, 25, 50, 100, -1),
+                        joi.string().trim().lowercase().valid('all'),
+                    )
+                    .default(10),
+            })
+            .default({
+                itemsperpage: 10,
+            }),
     });
 
     // Validate Configuration
@@ -167,6 +180,9 @@ export function getServerConfiguration() {
     );
     if (configurationToValidate.error) {
         throw configurationToValidate.error;
+    }
+    if (configurationToValidate.value.ui?.itemsperpage === 'all') {
+        configurationToValidate.value.ui.itemsperpage = -1;
     }
     return configurationToValidate.value;
 }
