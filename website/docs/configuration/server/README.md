@@ -128,33 +128,6 @@ docker run \
 </TabItem>
 </Tabs>
 
-#### Set default UI items per page to 50
-
-<Tabs>
-<TabItem value="docker-compose" label="Docker Compose">
-
-```yaml
-services:
-  whatsupdocker:
-    image: getwud/wud
-    ...
-    environment:
-      - WUD_SERVER_UI_ITEMSPERPAGE=50
-```
-
-</TabItem>
-<TabItem value="docker" label="Docker">
-
-```bash
-docker run \
-  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
-  ...
-  getwud/wud
-```
-
-</TabItem>
-</Tabs>
-
 #### Set HTTP port to 8080
 
 <Tabs>
@@ -175,33 +148,6 @@ services:
 ```bash
 docker run \
   -e WUD_SERVER_PORT=8080 \
-  ...
-  getwud/wud
-```
-
-</TabItem>
-</Tabs>
-
-#### Set default UI items per page to 50
-
-<Tabs>
-<TabItem value="docker-compose" label="Docker Compose">
-
-```yaml
-services:
-  whatsupdocker:
-    image: getwud/wud
-    ...
-    environment:
-      - WUD_SERVER_UI_ITEMSPERPAGE=50
-```
-
-</TabItem>
-<TabItem value="docker" label="Docker">
-
-```bash
-docker run \
-  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
   ...
   getwud/wud
 ```
@@ -231,33 +177,6 @@ services:
 ```bash
 docker run \
   -e "WUD_SERVER_BASEPATH=/wud/" \
-  ...
-  getwud/wud
-```
-
-</TabItem>
-</Tabs>
-
-#### Set default UI items per page to 50
-
-<Tabs>
-<TabItem value="docker-compose" label="Docker Compose">
-
-```yaml
-services:
-  whatsupdocker:
-    image: getwud/wud
-    ...
-    environment:
-      - WUD_SERVER_UI_ITEMSPERPAGE=50
-```
-
-</TabItem>
-<TabItem value="docker" label="Docker">
-
-```bash
-docker run \
-  -e WUD_SERVER_UI_ITEMSPERPAGE=50 \
   ...
   getwud/wud
 ```
