@@ -8,7 +8,7 @@ import { AnySchema } from 'joi';
  * Github Container Registry integration.
  */
 class Ghcr extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?ghcr.io$/;
+    protected registryPattern = /^(?:.+\.)?ghcr\.io$/;
 
     getConfigurationSchema(): AnySchema {
         return this.joi.alternatives([

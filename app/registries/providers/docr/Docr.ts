@@ -4,7 +4,7 @@ import DockerRegistryV2 from '../../DockerRegistryV2';
  * DigitalOcean Container Registry (DOCR) integration.
  */
 class Docr extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?registry\.digitalocean\.com$/;
+    protected registryPattern = /^(?:.+\.)?registry\.digitalocean\.com$/;
 
     getConfigurationSchema() {
         return this.joi.alternatives([

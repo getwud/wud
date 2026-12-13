@@ -25,7 +25,13 @@ testRegistryProvider(Docr, validConfig, {
         'registry.digitalocean.com',
         'my-registry.registry.digitalocean.com',
     ],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'digitalocean.com'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'digitalocean.com',
+        'evilregistry.digitalocean.com',
+        'registryXdigitalocean.com',
+    ],
     sampleImage: {
         input: {
             name: 'my-registry/my-app',

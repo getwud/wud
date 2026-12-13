@@ -78,7 +78,14 @@ describe('OCIR Bearer authentication', () => {
 
 testRegistryProvider(Ocir, validConfig, {
     matchingUrls: ['iad.ocir.io', 'fra.ocir.io', 'phx.ocir.io', 'ocir.io'],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'oracle.com'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'oracle.com',
+        'evilocir.io',
+        'evil-ocir.io',
+        'ocirXio',
+    ],
     sampleImage: {
         input: {
             name: 'mytenancy/my-app',

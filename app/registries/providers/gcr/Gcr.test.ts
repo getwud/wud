@@ -50,7 +50,13 @@ test('authenticate should return requestOptions when clientemail is empty', asyn
 
 testRegistryProvider(Gcr, validConfig, {
     matchingUrls: ['gcr.io', 'us.gcr.io', 'eu.gcr.io', 'asia.gcr.io'],
-    nonMatchingUrls: ['grr.io'],
+    nonMatchingUrls: [
+        'grr.io',
+        'evilgcr.io',
+        'evil-gcr.io',
+        'gcrXio',
+        '.gcr.io',
+    ],
     sampleImage: {
         input: {
             name: 'test/image',

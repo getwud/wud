@@ -5,7 +5,7 @@ import { ContainerImage } from '../../../model/container';
  * JFrog Container Registry (Artifactory) integration.
  */
 class Jfrog extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?jfrog\.io$/;
+    protected registryPattern = /^(?:.+\.)?jfrog\.io$/;
 
     getConfigurationSchema() {
         return this.joi.alternatives([

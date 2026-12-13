@@ -2,7 +2,11 @@ import { ECRClient, GetAuthorizationTokenCommand } from '@aws-sdk/client-ecr';
 import { ContainerImage } from '../../../model/container';
 import axios, { AxiosRequestConfig } from 'axios';
 import joi from 'joi';
-import { RegistryTagsList, getUserAgent } from '../../Registry';
+import {
+    RegistryTagsList,
+    getUserAgent,
+    resolveNextPageUrl,
+} from '../../Registry';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 
 const ECR_PUBLIC_GALLERY_HOSTNAME = 'public.ecr.aws';
@@ -217,26 +221,12 @@ export class Ecr extends DockerRegistryV2 {
         link: string | undefined = undefined,
     ) {
         const itemsPerPage = 1000;
-        const baseUrl = image.registry.url.includes(ECR_PUBLIC_GALLERY_HOSTNAME)
-            ? 'https://public.ecr.aws'
-            : image.registry.url.replace(/\/v2$/, '');
-
-        if (link) {
-            const linkUrl = link.match(/<(.+?)>/);
-            if (linkUrl) {
-                const targetUrl = linkUrl[1].startsWith('http')
-                    ? linkUrl[1]
-                    : `${baseUrl}${linkUrl[1]}`;
-                return this.callRegistry<RegistryTagsList>({
-                    image,
-                    url: targetUrl,
-                    resolveWithFullResponse: true,
-                });
-            }
-        }
+        const url = link
+            ? resolveNextPageUrl(image.registry.url, image.name, link)
+            : `${image.registry.url}/${image.name}/tags/list?n=${itemsPerPage}`;
         return this.callRegistry<RegistryTagsList>({
             image,
-            url: `${image.registry.url}/${image.name}/tags/list?n=${itemsPerPage}`,
+            url,
             resolveWithFullResponse: true,
         });
     }

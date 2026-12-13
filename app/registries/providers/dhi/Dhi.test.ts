@@ -136,7 +136,13 @@ describe('Docker Hardened Images (DHI) Registry tests', () => {
 
 testRegistryProvider(Dhi, validConfig, {
     matchingUrls: ['dhi.io', 'registry.dhi.io'],
-    nonMatchingUrls: ['docker.io', 'ghcr.io'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'evildhi.io',
+        'evil-dhi.io',
+        'dhiXio',
+    ],
     sampleImage: {
         input: {
             name: 'docker/nginx',

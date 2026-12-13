@@ -6,7 +6,7 @@ import { ContainerImage } from '../../../model/container';
  * Quay.io Registry integration.
  */
 class Quay extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?quay\.io$/;
+    protected registryPattern = /^(?:.+\.)?quay\.io$/;
 
     getConfigurationSchema() {
         return this.joi.alternatives([

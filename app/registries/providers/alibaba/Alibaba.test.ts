@@ -327,7 +327,14 @@ testRegistryProvider(Alibaba, validConfig, {
         'registry.ap-southeast-1.aliyuncs.com',
         'my-ns.aliyuncs.com',
     ],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'aliyun.com'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'aliyun.com',
+        'evilaliyuncs.com',
+        'evil-aliyuncs.com',
+        'aliyuncsXcom',
+    ],
     sampleImage: {
         input: {
             name: 'my-ns/my-app',

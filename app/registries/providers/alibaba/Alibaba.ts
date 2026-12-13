@@ -7,7 +7,7 @@ import { AnySchema } from 'joi';
  * Alibaba Cloud Container Registry (ACR / Aliyun) integration.
  */
 class Alibaba extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?aliyuncs\.com$/;
+    protected registryPattern = /^(?:.+\.)?aliyuncs\.com$/;
 
     getConfigurationSchema(): AnySchema {
         return this.joi.alternatives([

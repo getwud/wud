@@ -67,6 +67,10 @@ test('match should return true when registry url is from quay.io', async () => {
 
 test('match should return false when registry url is not from quay.io', async () => {
     expect(quay.match('error.io')).toBeFalsy();
+    expect(quay.match('evilquay.io')).toBeFalsy();
+    expect(quay.match('evil-quay.io')).toBeFalsy();
+    expect(quay.match('quayXio')).toBeFalsy();
+    expect(quay.match('.quay.io')).toBeFalsy();
 });
 
 test('normalizeImage should return the proper registry v2 endpoint', async () => {
