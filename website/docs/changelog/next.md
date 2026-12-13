@@ -22,5 +22,6 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Live-verify container label provenance before Docker, Docker Compose, and Nomad trigger actions, strip sensitive labels from newly pulled images during container recreation, and enforce a fail-closed self-container guard on `exec` hooks
 - 🐛 [TRIGGER] Persist image preload state across watch cycles, coalesce concurrent preload pulls, verify local image cache before re-pulling, and scope Docker Compose preloads to local matching stacks (fixes #1617)
 - 🐛 [TRIGGER] Preserve supported HTML tags and valid entities when using `MESSAGEFORMAT=HTML` in the Telegram trigger while escaping unsupported tags, invalid attributes, malformed markup, and bare `&`, `<`, and `>` characters (fixes #1616)
+- 🐛 [TRIGGER] Write the compose file in place when Docker Compose rollback mode cannot rename the updated file over it, as for a compose file bind-mounted on its own (`EBUSY`/`EXDEV`) (fixes #1648)
 - 🐛 [UI] Keep container details beside the phone navigation rail and wrap long update values.
 - 🐛 [WATCHER] Enforce Docker image label provenance by stripping sensitive WUD and orchestrator labels inherited from OCI images across all watcher paths, failing closed when image inspection fails
