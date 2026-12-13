@@ -135,13 +135,12 @@ describe('Publisher package comparison', () => {
         ]);
     });
 
-    test.each([
-        '',
-        'NAME VERSION TYPE',
-        'invalid row',
-    ])('rejects invalid package inventory: %p', (raw) => {
-        expect(() => parsePackages(raw)).toThrow();
-    });
+    test.each(['', 'NAME VERSION TYPE', 'invalid row'])(
+        'rejects invalid package inventory: %p',
+        (raw) => {
+            expect(() => parsePackages(raw)).toThrow();
+        },
+    );
 
     test('accepts publisher duplicate-count annotations without changing identity', () => {
         const before = parsePackages(

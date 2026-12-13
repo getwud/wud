@@ -326,7 +326,13 @@ export async function resolveClassificationTarget(
               )
             : undefined;
 
-    const result = enrichClassification(pair, primary, base, security, comparison);
+    const result = enrichClassification(
+        pair,
+        primary,
+        base,
+        security,
+        comparison,
+    );
 
     if (result.meaningful === null && !packages && !spdx && inventoryFailure) {
         result.reason = `${result.reason}; ${inventoryFailure}`;

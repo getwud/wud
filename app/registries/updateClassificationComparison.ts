@@ -114,11 +114,7 @@ export async function resolvePublisherComparison(
     const now = Date.now();
     let details: ComparisonDetails | undefined;
 
-    if (
-        cached &&
-        now >= cached.checked &&
-        now - cached.checked < CACHE_TTL
-    ) {
+    if (cached && now >= cached.checked && now - cached.checked < CACHE_TTL) {
         details = cached.details;
     } else {
         const repository = before.source.slice('https://github.com/'.length);

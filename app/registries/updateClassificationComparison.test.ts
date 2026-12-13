@@ -122,16 +122,19 @@ describe('Verified publisher source comparisons', () => {
         { total_commits: 3 },
         { commits: [comparison().commits[0]] },
         { behind_by: 1 },
-    ])('withholds incomplete or incompatible comparisons: %p', async (change) => {
-        expect(
-            await resolvePublisherComparison(
-                pair,
-                policy,
-                async () => ({ ...comparison(), ...change }),
-                signal,
-            ),
-        ).toBeUndefined();
-    });
+    ])(
+        'withholds incomplete or incompatible comparisons: %p',
+        async (change) => {
+            expect(
+                await resolvePublisherComparison(
+                    pair,
+                    policy,
+                    async () => ({ ...comparison(), ...change }),
+                    signal,
+                ),
+            ).toBeUndefined();
+        },
+    );
 
     test('does not query unsupported sources or tampered image configs', async () => {
         const lookup = jest.fn(async () => comparison());

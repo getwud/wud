@@ -154,7 +154,9 @@ class Ntfy extends Trigger {
         if (!comparison) return undefined;
 
         const component = comparison.component;
-        const lines = [`Publisher source comparison (${comparison.commitCount} commits):`];
+        const lines = [
+            `Publisher source comparison (${comparison.commitCount} commits):`,
+        ];
 
         if (component) {
             lines.push(
@@ -424,7 +426,10 @@ class Ntfy extends Trigger {
         const copy = structuredClone(current);
         this.meaningfulSummaries.set(
             copy,
-            [notificationSummary(evidence), this.describePublisherComparison(evidence)]
+            [
+                notificationSummary(evidence),
+                this.describePublisherComparison(evidence),
+            ]
                 .filter(Boolean)
                 .join('\n'),
         );
