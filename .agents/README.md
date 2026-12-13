@@ -31,25 +31,34 @@ This architecture is designed to be **portable and future-proof**, operating sea
 
 ## 👥 Personas Overview
 
-The **Root Agent (Orchestrator)** operates on **Orchestrator (Neon)** (`gemini-pro-orchestrator-neon`, or **Gemini 4 Neon (High)** directly) for delegation and oversight. Specialized operational roles are mapped to targeted Gemini 4 models:
+The **Root Agent (Orchestrator)** operates on **Gemini 4 Hydrogen (Medium)** (`gemini-4-hydrogen-medium`; fallback: **Gemini 4 Hydrogen (High)** if dispatch quality is insufficient) for delegation and oversight only. Specialized operational roles are mapped to targeted Gemini 4 models:
 
 | Persona | Assigned Model | Primary Focus | Key Responsibilities | Allowed Scope |
 | :--- | :--- | :--- | :--- | :--- |
-| [**Support & Triage**](personas/support_triage.md) | **Gemini 4 Hydrogen (Medium)** | Issues & Bug Qualification | Reproduce bugs, diagnose root causes, draft user answers | Read-only codebase, GitHub issues |
-| [**Architect**](personas/architect.md) | **Gemini 4 Argon (High)** | Technical Architecture | Provider design, core abstraction, technical blueprints (deep reasoning) | Architecture specs, reviews |
-| [**Fullstack Dev**](personas/dev_fullstack.md) | **Gemini 4 Neon (High)** | Implementation | Backend (`app/`), UI (`ui/`), unit tests, no coverage drop, Joi schemas, first-pass docs | Feature/fix branches, unit tests |
-| [**QA & Tester**](personas/qa_tester.md) | **Gemini 4 Neon (Medium)** | Quality & E2E Testing | Audit E2E tests, CI checks monitoring (`gh pr checks --watch`), flakiness prevention | E2E test files, test scripts, CI logs |
-| [**Doc Specialist**](personas/doc_specialist.md) | **Gemini 4 Hydrogen (Medium)** | Documentation & Quality | Review dev docs, Docusaurus site (`website/`), CSpell dictionary, Markdownlint | `website/docs/`, markdown files |
-| [**Release Manager**](personas/release_manager.md) | **Gemini 4 Hydrogen (Medium)** | Releases & Versioning | SemVer auditing, release execution (`release.sh`), GitHub Release publication (`gh release create`), announcements, **exclusive main/tag rights** | Release scripts, versions, tags, releases |
-| [**Product Manager**](personas/pm.md) | **Gemini 4 Argon (Medium)** | Product Roadmap & Scope | Triage feature requests, guard WUD core vision, scope control (deep reasoning) | Roadmap specs, triage matrix |
-| [**UX Designer**](personas/ux_designer.md) | **Gemini 4 Neon (Medium)** | Interface & Usability | Topbar/footer layout, responsive design, Vuetify components | UI styling, layouts, components |
+| [**Support & Triage**](personas/support_triage.md) | **Gemini 4 Hydrogen (Low)** | Issues & Bug Qualification | Reproduce bugs, diagnose root causes, draft user answers | Read-only codebase, GitHub issues |
+| [**Architect**](personas/architect.md) | **Gemini 4 Neon (High)** | Technical Architecture | Provider design, core abstraction, technical blueprints  | Architecture specs, reviews |
+| [**Fullstack Dev**](personas/dev_fullstack.md) | **Gemini 4 Neon (Medium)** (Neon (High) on escalation) | Implementation | Backend (`app/`), UI (`ui/`), unit tests, no coverage drop, Joi schemas, first-pass docs | Feature/fix branches, unit tests |
+| [**QA & Tester**](personas/qa_tester.md) | **Gemini 4 Hydrogen (Medium)** | Quality & E2E Testing | Audit E2E tests, CI failure triage (watching runs in background), flakiness prevention | E2E test files, test scripts, CI logs |
+| [**Doc Specialist**](personas/doc_specialist.md) | **Gemini 4 Hydrogen (Low)** | Documentation & Quality | Review dev docs, Docusaurus site (`website/`), CSpell dictionary, Markdownlint | `website/docs/`, markdown files |
+| [**Release Manager**](personas/release_manager.md) | **Gemini 4 Hydrogen (Low)** | Releases & Versioning | SemVer auditing, release execution (`release.sh`), GitHub Release publication (`gh release create`), announcements, **exclusive main/tag rights** | Release scripts, versions, tags, releases |
+| [**Product Manager**](personas/pm.md) | **Gemini 4 Neon (Medium)** | Product Roadmap & Scope | Triage feature requests, guard WUD core vision, scope control  | Roadmap specs, triage matrix |
+| [**UX Designer**](personas/ux_designer.md) | **Gemini 4 Hydrogen (Medium)** | Interface & Usability | Topbar/footer layout, responsive design, Vuetify components | UI styling, layouts, components |
 
 > [!NOTE]
 > **Gemini 4 Antigravity Model Tiers**:
-> - **Orchestrator (Neon)** (`gemini-pro-orchestrator-neon`): Dedicated orchestration preset for the root agent (fallback: `Gemini 4 Neon (Medium)` / `Gemini 4 Hydrogen (Medium)`).
-> - **Gemini 4 Argon** (`deep_reasoning`, weekly quota): Frontier deep reasoning for architecture (`High`) and product scoping (`Medium`).
-> - **Gemini 4 Neon** (`code_precision`, 4h quota): High-judgment coding and analytical workhorse for fullstack implementation (`High`), QA, and UX (`Medium`).
-> - **Gemini 4 Hydrogen** (`high_velocity`, 4h quota): Ultra-fast Gemini 4 execution tier replacing Gemini 3.8 Flash for triage, documentation, and release operations (`Medium`).
+> - **Gemini 4 Hydrogen** (`high_velocity`, 4h quota): Root agent/coordinator (`Medium`), QA and UX (`Medium`), triage, documentation, and release operations (`Low`).
+> - **Gemini 4 Neon** (`code_precision`, 4h quota): Fullstack implementation and PM (`Medium`), architecture (`High`); escalate dev to `High` only after a failed attempt.
+> - **Gemini 4 Argon / Carbon**: Only on explicit request from Manfred. XHigh is forbidden by default.
+
+---
+
+## 💰 Cost & Consumption Rules
+
+1. **XHigh is forbidden by default.** Escalate only explicitly, after a failed attempt.
+2. **Conditional steps are really skipped**: `architect` only on schema/protocol/storage impact; `ux_designer` only on UI changes; `qa_tester` only if E2E tests are touched. For trivial bugs, `dev_fullstack` also handles docs and changelog.
+3. **CI monitoring runs as a background script**; wake a cheap subagent (Hydrogen (Low)) only on failure.
+4. **Short subagent briefs**: no full-context re-reads.
+5. **No `/swarm`** unless explicitly requested.
 
 ---
 

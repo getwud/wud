@@ -21,6 +21,22 @@ import TabItem from '@theme/TabItem';
 
 <ConfigList>
   <ConfigOption
+    name="WUD_TRIGGER_DOCKER_{trigger_name}_ALLOWCROSSCONTAINERHOOKS"
+    required={false}
+    type="boolean"
+    defaultValue="false">
+    Allow label-defined `exec` hooks (`wud.hook.*`) to target containers other than the container being updated (`target != self`). Operator-configured global hooks are unaffected (see [Hook Security & Hardening](#hook-security--hardening))
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_DOCKER_{trigger_name}_ALLOWLABELHOOKS"
+    required={false}
+    type="boolean"
+    defaultValue="true">
+    Allow executing update hooks defined via container labels (`wud.hook.*`). Set to `false` to disable all label-defined hooks while keeping operator-configured global hooks active (see [Hook Security & Hardening](#hook-security--hardening))
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_TRIGGER_DOCKER_{trigger_name}_DRYRUN"
     required={false}
     type="boolean"
@@ -180,15 +196,14 @@ its own updates in the UI, and you apply them yourself with
 
 ### When WUD cannot tell which container it runs in
 
-WUD resolves its own container id from `/proc/self/mountinfo`. If your runtime
-does not expose it there, declare it explicitly:
+WUD resolves its own container ID from `WUD_CONTAINER_ID`, `/proc/self/mountinfo`, `/proc/self/cgroup` (cgroup v1/v2, Docker, containerd, CRI-O, Podman), and a verified `HOSTNAME` lookup. If your runtime does not expose it through those sources, declare it explicitly (required for both self-update and the fail-closed self-container guard on `exec` hooks):
 
 <ConfigList>
   <ConfigOption
     name="WUD_CONTAINER_ID"
     required={false}
     type="string">
-    Id of the container WUD runs in. Only needed when auto-detection fails
+    ID of the container WUD runs in. Needed when auto-detection fails (for self-update and the `exec` hook self-container guard)
   </ConfigOption>
 </ConfigList>
 
@@ -196,7 +211,14 @@ does not expose it there, declare it explicitly:
 
 ## 🪝 Pre & Post Update Hooks
 
-Hooks allow you to run automated tasks **before** (`pre`) and **after** (`post`) a container is updated.
+Hooks allow you to run automated tasks across the container update lifecycle using four phases:
+
+| Phase | When It Runs | Behavior on Failure |
+| :--- | :--- | :--- |
+| `pre` | Before stopping or recreating the container (**Quality Gate**). | Aborts the update immediately; the existing container is never stopped or removed. |
+| `post` | After the replacement container starts (and passes the health gate when rollback is enabled). | Logs an error and marks the update as failed. |
+| `failure` | When an update fails with an error (for example a failed `pre` hook, image pull error, or recreation error). | Logs an error without masking the original update error. |
+| `rollback` | After an automatic rollback restores the previous container following a failed health gate. | Logs an error after the rollback completes. |
 
 ### Quality Gate (Safety First)
 
@@ -210,8 +232,8 @@ Pre-update hooks act as a **Quality Gate**:
 | Type | Target | Description |
 | :--- | :--- | :--- |
 | `exec` (Type A) | `target: "self"` (default) | Runs a shell command inside the container being updated. |
-| `exec` (Type B) | `target: "<container_name>"` | Runs a shell command inside another local container (e.g. running a DB dump before updating a web app). |
-| `trigger` (Type C) | `trigger: "<trigger_name>"` | Declares a chained invocation of another WUD trigger (e.g. sending a Slack notification). |
+| `exec` (Type B) | `target: "<container_name>"` | Runs a shell command inside another local container (e.g. running a DB dump before updating a web app). Label-defined cross-container `exec` hooks require `ALLOWCROSSCONTAINERHOOKS=true`. |
+| `trigger` (Type C) | `trigger: "<trigger_name>"` | Declares a chained invocation of another WUD trigger (e.g. sending a Slack notification). Label-defined `trigger` hooks are restricted to enabled non-mutating notification triggers. |
 
 ### Environment Variables Injected into `exec` Hooks
 
@@ -229,7 +251,7 @@ When executing commands inside containers, WUD injects contextual environment va
 | `WUD_IMAGE_NEW` | Full new image reference (name:tag or name@digest) | `linuxserver/nextcloud:27.1.0` |
 | `WUD_WATCHER_NAME` | Watcher that detected the update | `local` |
 | `WUD_TRIGGER_NAME` | Trigger executing the hook | `local` |
-| `WUD_HOOK_PHASE` | Current hook phase | `pre` or `post` |
+| `WUD_HOOK_PHASE` | Current hook phase | `pre`, `post`, `failure`, or `rollback` |
 
 ### Configuration via Container Labels
 
@@ -237,18 +259,29 @@ You can configure hooks directly on your containers using Docker labels. Use num
 
 | Label | Description | Default |
 | :--- | :--- | :--- |
-| `wud.hook.<index>.phase` | Phase to execute: `pre` or `post` | **Required** |
+| `wud.hook.<index>.phase` | Phase to execute: `pre`, `post`, `failure`, or `rollback` | **Required** |
 | `wud.hook.<index>.type` | Hook type: `exec` or `trigger` | **Required** |
 | `wud.hook.<index>.command` | Shell command to execute (for `exec` type) | **Required** for `exec` |
 | `wud.hook.<index>.target` | Container target (`self` or container name) | `self` |
 | `wud.hook.<index>.trigger` | Name of chained trigger (for `trigger` type) | **Required** for `trigger` |
 | `wud.hook.<index>.timeout` | Execution timeout in milliseconds | `60000` (60s) |
 
+### Hook Security & Hardening
+
+Because update hooks can run commands inside containers or invoke other triggers, WUD applies multiple defense-in-depth protections:
+
+1. **Live Label Provenance Verification**: Before resolving rollback settings or running any hooks, WUD live-inspects the container and its immutable image ID (`sha256:...`) and strips sensitive labels inherited from the OCI image (see [Image Label Provenance](../../watchers/labels.md#image-label-provenance-docker--podman)). If provenance cannot be verified, WUD fails closed and refuses to run label-defined hooks.
+2. **Label Hook Opt-Out (`ALLOWLABELHOOKS`)**: Set `WUD_TRIGGER_DOCKER_{trigger_name}_ALLOWLABELHOOKS=false` to ignore all `wud.hook.*` container labels while continuing to run operator-configured global hooks.
+3. **Cross-Container Exec Opt-In (`ALLOWCROSSCONTAINERHOOKS`)**: By default (`ALLOWCROSSCONTAINERHOOKS=false`), label-defined `exec` hooks may only target the container being updated (`self`, its own name, or its own ID). Cross-container label `exec` hooks (`target != self`) are refused unless you explicitly set `WUD_TRIGGER_DOCKER_{trigger_name}_ALLOWCROSSCONTAINERHOOKS=true`. Operator-configured global hooks are unaffected.
+4. **Fail-Closed Self-Container Guard**: `exec` hooks are never allowed to execute commands inside WUD's own container. If WUD cannot resolve its own container ID, cross-container `exec` hooks are refused unconditionally, and same-container (`self`) `exec` hooks are refused whenever WUD detects it is running inside a container. Set `WUD_CONTAINER_ID` explicitly if auto-detection fails on your runtime.
+5. **Chained Trigger Allowlist (`type=trigger`)**: Label-defined `type=trigger` hooks may only invoke non-mutating notification triggers that support simulation (categorically blocking `command`, `docker`, `dockercompose`, and `nomad`) and that are enabled for that container. Operator-configured global hooks may chain any registered trigger, protected by cycle detection and a maximum recursion depth of `3`.
+6. **Recreation Label Isolation**: When recreating a container from a newly pulled image, WUD strips sensitive WUD and orchestrator labels from the new image so image-baked labels are never inherited or promoted into container-level overrides.
+
 #### Concrete Examples
 
 ##### Pre-update MySQL database backup (Type B)
 
-A web service updates its backend after taking a database backup in a separate MySQL container:
+A web service updates its backend after taking a database backup in a separate MySQL container. Because this uses a label-defined cross-container `exec` hook, enable `WUD_TRIGGER_DOCKER_{trigger_name}_ALLOWCROSSCONTAINERHOOKS=true` on the trigger:
 
 ```yaml
 labels:

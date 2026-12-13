@@ -15,17 +15,19 @@ Refer to [`.agents/README.md`](./.agents/README.md) for full governance details.
 
 ### 🛑 Strict Rule: Root Agent is an Orchestrator ONLY
 When interacting directly with the user, the root agent **MUST NOT** directly implement features, fix bugs, edit codebase files in `app/`, `ui/`, `e2e/`, resolve git conflicts, or execute tests.
-- **The root agent operates on Orchestrator (Neon)** (`gemini-pro-orchestrator-neon`, or **Gemini 4 Neon (High)** directly; fallback: **Gemini 4 Neon (Medium)** / **Gemini 4 Hydrogen (Medium)**) for disciplined delegation and multi-agent orchestration.
+- **The root agent operates on Gemini 4 Hydrogen (Medium)** (`gemini-4-hydrogen-medium`; fallback: **Gemini 4 Hydrogen (High)** if dispatch quality is insufficient) for disciplined delegation and coordination only.
 - **The root agent MUST delegate all operational work** to the dedicated subagent personas defined in [`.agents/personas/`](./.agents/personas/) via `invoke_subagent`.
 - **Mandatory Routing & Model Allocation**:
-  - `support_triage` (**Gemini 4 Hydrogen (Medium)**) for bug qualification and user responses
-  - `dev_fullstack` (**Gemini 4 Neon (High)**) for implementation, unit tests, git branch/conflict resolution, and PR creation
-  - `qa_tester` (**Gemini 4 Neon (Medium)**) for E2E tests, CI pipeline monitoring (`gh pr checks --watch`), and flakiness triage
-  - `doc_specialist` (**Gemini 4 Hydrogen (Medium)**) for Docusaurus documentation and linting
-  - `release_manager` (**Gemini 4 Hydrogen (Medium)**) for release preparation and announcements
-  - `architect` (**Gemini 4 Argon (High)**) for architecture blueprints and provider designs
-  - `pm` (**Gemini 4 Argon (Medium)**) for feature scoping and roadmap prioritization
-  - `ux_designer` (**Gemini 4 Neon (Medium)**) for UI/UX design and Vuetify styling
+  - `support_triage` (**Gemini 4 Hydrogen (Low)**) for bug qualification and user responses
+  - `dev_fullstack` (**Gemini 4 Neon (Medium)**, Neon (High) only on escalation) for implementation, unit tests, git branch/conflict resolution, and PR creation
+  - `qa_tester` (**Gemini 4 Hydrogen (Medium)**) for E2E tests and flakiness triage (CI watching runs as a background command)
+  - `doc_specialist` (**Gemini 4 Hydrogen (Low)**) for Docusaurus documentation and linting
+  - `release_manager` (**Gemini 4 Hydrogen (Low)**) for release preparation and announcements
+  - `architect` (**Gemini 4 Neon (High)**) for architecture blueprints and provider designs
+  - `pm` (**Gemini 4 Neon (Medium)**) for feature scoping and roadmap prioritization
+  - `ux_designer` (**Gemini 4 Hydrogen (Medium)**) for UI/UX design and Vuetify styling
+
+💰 See **Cost & Consumption Rules** in [`.agents/README.md`](./.agents/README.md) (no XHigh by default, skip conditional steps, background CI watching, short briefs, no `/swarm`).
 
 ---
 

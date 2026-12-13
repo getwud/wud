@@ -21,6 +21,22 @@ import TabItem from '@theme/TabItem';
 
 <ConfigList>
   <ConfigOption
+    name="WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_ALLOWCROSSCONTAINERHOOKS"
+    required={false}
+    type="boolean"
+    defaultValue="false">
+    Allow label-defined `exec` hooks (`wud.hook.*`) to target containers other than the container being updated (`target != self`). Operator-configured global hooks are unaffected (see [Hook Security & Hardening](#hook-security--hardening))
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_ALLOWLABELHOOKS"
+    required={false}
+    type="boolean"
+    defaultValue="true">
+    Allow executing update hooks defined via container labels (`wud.hook.*`). Set to `false` to disable all label-defined hooks while keeping operator-configured global hooks active (see [Hook Security & Hardening](#hook-security--hardening))
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_BACKUP"
     required={false}
     type="boolean"
@@ -33,7 +49,7 @@ import TabItem from '@theme/TabItem';
     required={false}
     type="string"
     defaultValue="wud.compose.file">
-    Label name on container to override the compose file path
+    Label name on container to override the compose file path. Live-verified against image label provenance so image-baked labels are ignored
   </ConfigOption>
 
   <ConfigOption
@@ -234,7 +250,14 @@ supported for watchers configured with `WUD_WATCHER_{watcher_name}_HOST`.
 
 ## 🪝 Pre & Post Update Hooks
 
-Like the Docker trigger, the Docker Compose trigger supports **Pre-update** and **Post-update** hooks.
+Like the Docker trigger, the Docker Compose trigger supports update lifecycle hooks across four phases:
+
+| Phase | When It Runs | Behavior on Failure |
+| :--- | :--- | :--- |
+| `pre` | Before the Compose file is modified and services are recreated (**Quality Gate**). | Cancels the entire update; `docker-compose.yml` is not modified, no backup is written, and running containers remain untouched. |
+| `post` | After stack services are recreated (and committed when rollback is enabled). | Logs an error and marks the update as failed. |
+| `failure` | When a Compose update fails with an error (skipped when `RECREATE=false`). | Logs an error without masking the original update error. |
+| `rollback` | After a transactional Compose rollback reverts the stack following a failed health gate. | Logs an error after the stack revert completes. |
 
 ### Quality Gate (Stack Protection)
 
@@ -248,8 +271,8 @@ Before the Compose file is modified and services are recreated, WUD runs all con
 | Type | Target | Description |
 | :--- | :--- | :--- |
 | `exec` (Type A) | `target: "self"` (default) | Executes a shell command inside the container being updated. |
-| `exec` (Type B) | `target: "<container_name>"` | Executes a shell command inside another container (e.g. running migrations or DB dumps). |
-| `trigger` (Type C) | `trigger: "<trigger_name>"` | Calls another WUD trigger (e.g. Slack, MQTT, Webhook). |
+| `exec` (Type B) | `target: "<container_name>"` | Executes a shell command inside another container (e.g. running migrations or DB dumps). Label-defined cross-container `exec` hooks require `ALLOWCROSSCONTAINERHOOKS=true`. |
+| `trigger` (Type C) | `trigger: "<trigger_name>"` | Calls another WUD trigger (e.g. Slack, MQTT, Webhook). Label-defined `trigger` hooks are restricted to enabled non-mutating notification triggers. |
 
 ### Environment Variables Injected into `exec` Hooks
 
@@ -267,11 +290,20 @@ When executing commands inside containers, WUD injects contextual environment va
 | `WUD_IMAGE_NEW` | Full new image reference (name:tag or name@digest) | `linuxserver/nextcloud:27.1.0` |
 | `WUD_WATCHER_NAME` | Watcher that detected the update | `local` |
 | `WUD_TRIGGER_NAME` | Trigger executing the hook | `local` |
-| `WUD_HOOK_PHASE` | Current hook phase | `pre` or `post` |
+| `WUD_HOOK_PHASE` | Current hook phase | `pre`, `post`, `failure`, or `rollback` |
+
+### Hook Security & Hardening
+
+The Docker Compose trigger enforces the same defense-in-depth protections as the [Docker trigger](../docker/README.md#hook-security--hardening):
+
+- **Live Label Provenance Verification**: Before resolving compose file paths (`COMPOSEFILELABEL`, `com.docker.compose.*`), `strict_digest`, rollback policies, or hooks, WUD live-inspects each container and its immutable image ID (`sha256:...`) and strips sensitive labels baked into the OCI image (see [Image Label Provenance](../../watchers/labels.md#image-label-provenance-docker--podman)). If provenance cannot be verified, WUD fails closed and refuses label-defined hooks.
+- **Label Hook Policy Controls**: Use `WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_ALLOWLABELHOOKS=false` to disable all label-defined hooks, or `WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_ALLOWCROSSCONTAINERHOOKS=true` to explicitly opt into label-defined cross-container `exec` hooks (`target != self`, disabled by default). Operator-configured global hooks are unaffected.
+- **Fail-Closed Self-Container Guard**: `exec` hooks cannot target WUD's own container. If WUD cannot auto-detect its own container ID (via `/proc/self/mountinfo`, `/proc/self/cgroup`, or verified `HOSTNAME`), cross-container `exec` hooks and in-container `self` `exec` hooks are refused until `WUD_CONTAINER_ID` is explicitly set.
+- **Chained Trigger Restrictions (`type=trigger`)**: Label-defined `type=trigger` hooks are limited to enabled non-mutating notification triggers that support simulation (blocking `command`, `docker`, `dockercompose`, and `nomad`). Global hooks may chain any trigger, subject to cycle detection and a maximum recursion depth of `3`.
 
 ### Configuration via Container Labels
 
-Hooks are defined via labels on compose services:
+Hooks are defined via labels on compose services (`wud.hook.<index>.phase` accepts `pre`, `post`, `failure`, or `rollback`):
 
 ```yaml
 services:

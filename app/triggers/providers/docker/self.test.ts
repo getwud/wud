@@ -4,6 +4,7 @@ import {
     SELF_UPDATE_PAYLOAD_ENV,
     buildTemporaryName,
     getSelfContainerId,
+    isRunningInContainer,
     isSelfContainer,
     readSelfUpdatePayload,
     runSelfUpdate,
@@ -155,8 +156,141 @@ describe('getSelfContainerId', () => {
             () => {
                 throw new Error('ENOENT');
             },
+            () => {
+                throw new Error('ENOENT');
+            },
         );
         expect(id).toBeUndefined();
+    });
+
+    test('should resolve container id from Podman overlay-containers mountinfo', async () => {
+        const id = await getSelfContainerId(
+            dockerApiWithContainers({}),
+            log,
+            {},
+            () =>
+                `123 120 0:42 / / var/lib/containers/storage/overlay-containers/${FULL_ID}/userdata/hosts rw`,
+            () => '0::/',
+        );
+        expect(id).toEqual(FULL_ID);
+    });
+
+    test('should resolve container id from cgroup v1 docker path', async () => {
+        const id = await getSelfContainerId(
+            dockerApiWithContainers({}),
+            log,
+            {},
+            () => 'no match',
+            () => `12:memory:/docker/${FULL_ID}\n11:cpu:/docker/${FULL_ID}`,
+        );
+        expect(id).toEqual(FULL_ID);
+    });
+
+    test('should resolve container id from cgroup v2 systemd docker scope', async () => {
+        const id = await getSelfContainerId(
+            dockerApiWithContainers({}),
+            log,
+            {},
+            () => 'no match',
+            () => `0::/system.slice/docker-${FULL_ID}.scope\n`,
+        );
+        expect(id).toEqual(FULL_ID);
+    });
+
+    test('should resolve container id from Podman libpod cgroup scope', async () => {
+        const id = await getSelfContainerId(
+            dockerApiWithContainers({}),
+            log,
+            {},
+            () => 'no match',
+            () =>
+                `0::/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-${FULL_ID}.scope/container\n`,
+        );
+        expect(id).toEqual(FULL_ID);
+    });
+
+    test('should resolve container id from Kubernetes cri-containerd cgroup scope', async () => {
+        const id = await getSelfContainerId(
+            dockerApiWithContainers({}),
+            log,
+            {},
+            () => 'no match',
+            () =>
+                `0::/kubepods.slice/kubepods-burstable.slice/cri-containerd-${FULL_ID}.scope\n`,
+        );
+        expect(id).toEqual(FULL_ID);
+    });
+});
+
+describe('isRunningInContainer', () => {
+    test('returns true when /.dockerenv exists', () => {
+        expect(
+            isRunningInContainer(
+                (p) => p === '/.dockerenv',
+                () => '',
+                () => '',
+            ),
+        ).toBe(true);
+    });
+
+    test('returns true when /run/.containerenv exists (Podman)', () => {
+        expect(
+            isRunningInContainer(
+                (p) => p === '/run/.containerenv',
+                () => '',
+                () => '',
+            ),
+        ).toBe(true);
+    });
+
+    test('returns true when /proc/self/cgroup contains container markers', () => {
+        expect(
+            isRunningInContainer(
+                () => false,
+                () => `0::/system.slice/libpod-${FULL_ID}.scope`,
+                () => '',
+            ),
+        ).toBe(true);
+    });
+
+    test('returns true when /proc/self/mountinfo contains container mount paths', () => {
+        expect(
+            isRunningInContainer(
+                () => false,
+                () => '0::/',
+                () => mountInfoWithId(FULL_ID),
+            ),
+        ).toBe(true);
+    });
+
+    test('returns false on bare metal when no container indicators exist', () => {
+        expect(
+            isRunningInContainer(
+                () => false,
+                () => '0::/user.slice/user-1000.slice/session-1.scope',
+                () => '29 1 8:1 / / rw - ext4 /dev/sda1 rw',
+            ),
+        ).toBe(false);
+    });
+
+    test('returns false safely when proc files throw', () => {
+        expect(
+            isRunningInContainer(
+                () => {
+                    throw new Error('EACCES');
+                },
+                () => {
+                    throw new Error('ENOENT');
+                },
+                () => {
+                    throw new Error('ENOENT');
+                },
+            ),
+        ).toBe(false);
+    });
+
+    test('evaluates default filesystem readers without throwing', () => {
+        expect(typeof isRunningInContainer()).toBe('boolean');
     });
 });
 
@@ -181,6 +315,10 @@ describe('isSelfContainer', () => {
 
     test('should not match when the self id is unknown', () => {
         expect(isSelfContainer(FULL_ID, undefined)).toBe(false);
+    });
+
+    test('should not match when containerId is undefined', () => {
+        expect(isSelfContainer(undefined, FULL_ID)).toBe(false);
     });
 });
 

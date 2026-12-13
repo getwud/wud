@@ -15,6 +15,10 @@ Regardless of your orchestrator, the property names and logic are **100% identic
 | ☸️ **Kubernetes** | Workload Annotations | `getwud.app/<property>` | `wud/<property>`, `wud.getwud.io/<property>` |
 | 🟢 **Nomad** | Task / Group / Job Meta | `getwud.app/<property>` | `wud.<property>`, `wud/<property>` |
 
+:::info[Image Label Provenance (Docker & Podman)]
+On Docker and Podman hosts, WUD only trusts sensitive control-plane labels set on the container by the operator. Sensitive labels baked into OCI images are automatically stripped — see [Image Label Provenance (Docker & Podman)](#image-label-provenance-docker--podman).
+:::
+
 ---
 
 ## Multi-Container Targeting
@@ -190,6 +194,52 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     Custom stack or project name for grouping (defaults to Compose project, K8s namespace, or Nomad namespace)
   </ConfigOption>
 </ConfigList>
+
+---
+
+## Image Label Provenance (Docker & Podman)
+
+Docker Engine (and Podman's Docker-compatible API) automatically merges `LABEL` directives baked into an OCI image into the container's runtime labels (`Config.Labels`). To prevent untrusted or compromised container images from injecting WUD configuration, overriding watch or trigger policies, or defining update hooks, WUD enforces **image label provenance** on all Docker-watched containers.
+
+### Stripped vs. Preserved Labels
+
+When inspecting a container, WUD inspects its immutable image ID (`sha256:...`) and strips any **sensitive** label whose key and value are inherited from the image.
+
+- **Protected prefixes (matched case-insensitively)**:
+  - `wud.*` (watch rules, tag filters, links, display settings, rollback settings, hooks, compose overrides)
+  - `getwud.app/*`, `wud/*`, `wud.getwud.io/*` (alternative WUD label namespaces)
+  - `trigger.*` (unprefixed trigger overrides)
+  - `com.docker.compose.*` (Docker Compose project, service, and file metadata)
+  - `com.hashicorp.nomad.*` (Nomad allocation and task metadata)
+  - Custom operator-configured trigger label keys (such as `COMPOSEFILELABEL` on the Docker Compose trigger, or `ALLOCLABEL` and `TASKLABEL` on the Nomad trigger)
+- **Preserved labels**:
+  - Standard non-sensitive OCI image annotations (such as `org.opencontainers.image.version` and `org.opencontainers.image.base.name`) are always preserved.
+  - Operator-supplied container labels that are not present on the image, or whose value differs from the image's baked-in label, are preserved.
+  - Non-Docker watchers (Docker Swarm, Kubernetes, Nomad) read orchestrator specs, annotations, or task metadata directly without OCI image label merging and are unaffected.
+
+### Fail-Closed Behavior
+
+If WUD cannot inspect the container's image (for example because the image metadata is unavailable or the inspect request fails), WUD **fails closed**: it strips **all** sensitive labels for that container rather than trusting unverified labels, and logs a warning.
+
+### Docker Engine API Limitation (Identical `key=value` Pairs)
+
+Docker Engine only exposes a single merged `Config.Labels` dictionary on containers and does not indicate whether an identical `key=value` pair came from the image's `LABEL` instruction or from the operator's `--label` / Compose `labels:` configuration.
+
+| Scenario | Image `LABEL` | Operator Container Label | Effective Result |
+| :--- | :--- | :--- | :--- |
+| Image-baked control label | `wud.hook.1.command=...` | *(none)* | **Stripped** — ignored by WUD. |
+| Operator overrides image value | `wud.watch=true` | `wud.watch=false` | **Preserved** (`false !== true`). |
+| Identical key and value (`watch=true`) | `wud.watch=true` | `wud.watch=true` | **Stripped** (indistinguishable via Docker API). Use `WUD_WATCHER_{watcher_name}_INCLUDE` to opt in. |
+| Identical key and value (`watch=false`) | `wud.watch=false` | `wud.watch=false` | **Stripped** (indistinguishable via Docker API). Use `WUD_WATCHER_{watcher_name}_EXCLUDE` to opt out. |
+| Standard OCI metadata | `org.opencontainers.image.version=1.2.3` | `wud.watch=true` | **Both preserved.** |
+
+:::tip[Workaround for Images Baking `wud.watch`]
+If a third-party image already bakes `wud.watch=true` or `wud.watch=false` and matches the same value you intended to set on the container, configure [`WUD_WATCHER_{watcher_name}_INCLUDE` or `WUD_WATCHER_{watcher_name}_EXCLUDE`](README.md#container-filtering--precedence-rules) (for example matching the container name) instead of relying on the duplicate label.
+:::
+
+### Container Recreation
+
+When the [Docker](../triggers/docker/README.md) or [Docker Compose](../triggers/docker-compose/README.md) trigger recreates a container with a newly pulled image, WUD strips all sensitive labels from the new image before applying operator container overrides. Sensitive labels baked into a newer image release are never inherited or promoted into container-level overrides.
 
 ---
 

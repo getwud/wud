@@ -6,12 +6,14 @@ import {
     Hook,
     HookContext,
     HookManager,
+    MAX_HOOK_DEPTH,
     getHooksForPhase,
     hookSchema,
     parseContainerHooks,
 } from './HookManager';
 import { Container, ContainerImage } from '../../model/container';
 import { getState } from '../../registry';
+import * as selfModule from '../providers/docker/self';
 
 jest.mock('../../registry');
 
@@ -508,6 +510,8 @@ describe('HookManager', () => {
                 triggerName: 'docker_local',
                 dockerApi: mockDockerApi,
                 log: mockLog,
+                selfContainerId:
+                    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
             };
 
             const hook: Hook = {
@@ -1181,6 +1185,546 @@ describe('HookManager', () => {
             await expect(runPromise).resolves.toBeUndefined();
             expect(mockTarget.inspect).toHaveBeenCalled();
             expect(mockTarget.exec).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('hook provenance, policy gates, fail-closed self-guard, and trigger restrictions (GHSA-x5cq-6mj7-75v9)', () => {
+        const wudFullId =
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const appFullId =
+            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        const otherFullId =
+            'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+
+        const createContainerWithLabels = (
+            labels: Record<string, string>,
+        ): Container => ({
+            id: appFullId,
+            name: 'frontend',
+            displayName: 'frontend',
+            displayIcon: 'docker',
+            status: 'running',
+            watcher: 'local',
+            image: {
+                id: 'img1',
+                registry: { name: 'docker.io', url: 'https://docker.io' },
+                name: 'frontend',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+            updateAvailable: true,
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.0.0',
+                remoteValue: '1.1.0',
+            },
+            labels,
+        });
+
+        const createExecDockerApi = (targetId = appFullId) => {
+            const mockExec = {
+                start: jest.fn().mockImplementation(async () => {
+                    const stream = new PassThrough();
+                    setImmediate(() => stream.end());
+                    return stream;
+                }),
+                inspect: jest.fn().mockResolvedValue({
+                    Running: false,
+                    ExitCode: 0,
+                }),
+            };
+            const mockTarget = {
+                inspect: jest.fn().mockResolvedValue({ Id: targetId }),
+                exec: jest.fn().mockResolvedValue(mockExec),
+            };
+            const mockDockerApi = {
+                getContainer: jest.fn().mockReturnValue(mockTarget),
+                modem: {
+                    demuxStream: jest.fn(
+                        (
+                            s: PassThrough,
+                            stdout: PassThrough,
+                            _stderr: PassThrough,
+                        ) => {
+                            s.on('data', (chunk) => stdout.write(chunk));
+                        },
+                    ),
+                },
+            } as unknown as Dockerode;
+            return { mockDockerApi, mockTarget, mockExec };
+        };
+
+        afterEach(() => {
+            jest.restoreAllMocks();
+        });
+
+        it('tags global hooks as source="global" and container label hooks as source="label"', () => {
+            const container = createContainerWithLabels({
+                'wud.hook.1.phase': 'pre',
+                'wud.hook.1.type': 'exec',
+                'wud.hook.1.command': 'echo label',
+            });
+            const hooks = getHooksForPhase('pre', container, [
+                {
+                    phase: 'pre',
+                    type: 'exec',
+                    command: 'echo global',
+                    // Even if someone tried to tamper with source, getHooksForPhase enforces it
+                    source: 'label',
+                },
+            ]);
+            expect(hooks).toHaveLength(2);
+            expect(hooks[0].source).toBe('global');
+            expect(hooks[1].source).toBe('label');
+        });
+
+        it('rejects unknown source property in hookSchema', () => {
+            const { error } = hookSchema.validate({
+                type: 'exec',
+                phase: 'pre',
+                command: 'echo hi',
+                source: 'global',
+            });
+            expect(error).toBeDefined();
+        });
+
+        it('skips label hooks when allowLabelHooks is false while still running global hooks', async () => {
+            const { mockDockerApi, mockTarget } = createExecDockerApi();
+            const container = createContainerWithLabels({
+                'wud.hook.1.phase': 'pre',
+                'wud.hook.1.type': 'exec',
+                'wud.hook.1.command': 'echo label-blocked',
+            });
+
+            await HookManager.runPreHooks(
+                container,
+                [
+                    {
+                        phase: 'pre',
+                        type: 'exec',
+                        command: 'echo global-allowed',
+                    },
+                ],
+                {
+                    triggerName: 'docker_local',
+                    dockerApi: mockDockerApi,
+                    log: mockLog,
+                    selfContainerId: wudFullId,
+                    labelProvenanceVerified: true,
+                    allowLabelHooks: false,
+                },
+            );
+
+            expect(mockTarget.exec).toHaveBeenCalledTimes(1);
+            expect(mockTarget.exec).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    Cmd: ['sh', '-c', 'echo global-allowed'],
+                }),
+            );
+            expect(mockLog.warn).toHaveBeenCalledWith(
+                expect.stringContaining('label hooks are disabled'),
+            );
+        });
+
+        it('refuses label hooks fail-closed when labelProvenanceVerified is not true', async () => {
+            const { mockDockerApi, mockTarget } = createExecDockerApi();
+            const container = createContainerWithLabels({
+                'wud.hook.1.phase': 'pre',
+                'wud.hook.1.type': 'exec',
+                'wud.hook.1.command': 'echo unverified',
+            });
+
+            await expect(
+                HookManager.runPreHooks(container, undefined, {
+                    triggerName: 'docker_local',
+                    dockerApi: mockDockerApi,
+                    log: mockLog,
+                    selfContainerId: wudFullId,
+                    labelProvenanceVerified: false,
+                }),
+            ).rejects.toThrow('container label provenance was not verified');
+            expect(mockTarget.exec).not.toHaveBeenCalled();
+        });
+
+        it('blocks cross-container label exec hooks by default (allowCrossContainerHooks=false) while allowing global cross-container hooks', async () => {
+            const { mockDockerApi, mockTarget } =
+                createExecDockerApi(otherFullId);
+            const container = createContainerWithLabels({
+                'wud.hook.1.phase': 'pre',
+                'wud.hook.1.type': 'exec',
+                'wud.hook.1.target': 'postgres-db',
+                'wud.hook.1.command': 'pg_dump',
+            });
+
+            await expect(
+                HookManager.runPreHooks(container, undefined, {
+                    triggerName: 'docker_local',
+                    dockerApi: mockDockerApi,
+                    log: mockLog,
+                    selfContainerId: wudFullId,
+                    labelProvenanceVerified: true,
+                    allowCrossContainerHooks: false,
+                }),
+            ).rejects.toThrow('set allowcrosscontainerhooks=true');
+            expect(mockTarget.exec).not.toHaveBeenCalled();
+
+            // Global cross-container hook still works when allowCrossContainerHooks=false
+            await HookManager.runPreHooks(
+                createContainerWithLabels({}),
+                [
+                    {
+                        phase: 'pre',
+                        type: 'exec',
+                        target: 'postgres-db',
+                        command: 'pg_dump',
+                    },
+                ],
+                {
+                    triggerName: 'docker_local',
+                    dockerApi: mockDockerApi,
+                    log: mockLog,
+                    selfContainerId: wudFullId,
+                    labelProvenanceVerified: true,
+                    allowCrossContainerHooks: false,
+                },
+            );
+            expect(mockTarget.exec).toHaveBeenCalledTimes(1);
+        });
+
+        it('permits cross-container label exec hooks when allowCrossContainerHooks=true and provenance is verified', async () => {
+            const { mockDockerApi, mockTarget } =
+                createExecDockerApi(otherFullId);
+            const container = createContainerWithLabels({
+                'wud.hook.1.phase': 'pre',
+                'wud.hook.1.type': 'exec',
+                'wud.hook.1.target': 'postgres-db',
+                'wud.hook.1.command': 'pg_dump',
+            });
+
+            await HookManager.runPreHooks(container, undefined, {
+                triggerName: 'docker_local',
+                dockerApi: mockDockerApi,
+                log: mockLog,
+                selfContainerId: wudFullId,
+                labelProvenanceVerified: true,
+                allowCrossContainerHooks: true,
+            });
+            expect(mockTarget.exec).toHaveBeenCalledTimes(1);
+        });
+
+        it('fails closed when selfId is undefined: refuses cross-container exec unconditionally and refuses self-target inside container', async () => {
+            jest.spyOn(selfModule, 'getSelfContainerId').mockResolvedValue(
+                undefined,
+            );
+            const runningSpy = jest
+                .spyOn(selfModule, 'isRunningInContainer')
+                .mockReturnValue(false);
+
+            const { mockDockerApi, mockTarget } =
+                createExecDockerApi(otherFullId);
+            const container = createContainerWithLabels({});
+
+            // Cross-container refused even when not in container
+            await expect(
+                HookManager.runPreHooks(
+                    container,
+                    [
+                        {
+                            phase: 'pre',
+                            type: 'exec',
+                            target: 'postgres-db',
+                            command: 'id',
+                        },
+                    ],
+                    {
+                        triggerName: 'docker_local',
+                        dockerApi: mockDockerApi,
+                        log: mockLog,
+                    },
+                ),
+            ).rejects.toThrow("unable to resolve WUD's own container id");
+
+            // Self-target allowed on bare metal (isRunningInContainer() === false)
+            await HookManager.runPreHooks(
+                container,
+                [
+                    {
+                        phase: 'pre',
+                        type: 'exec',
+                        target: 'self',
+                        command: 'echo bare-metal',
+                    },
+                ],
+                {
+                    triggerName: 'docker_local',
+                    dockerApi: mockDockerApi,
+                    log: mockLog,
+                },
+            );
+            expect(mockTarget.exec).toHaveBeenCalledTimes(1);
+
+            // Self-target REFUSED when running in container with unknown selfId
+            runningSpy.mockReturnValue(true);
+            await expect(
+                HookManager.runPreHooks(
+                    container,
+                    [
+                        {
+                            phase: 'pre',
+                            type: 'exec',
+                            target: 'self',
+                            command: 'echo container-unknown-self',
+                        },
+                    ],
+                    {
+                        triggerName: 'docker_local',
+                        dockerApi: mockDockerApi,
+                        log: mockLog,
+                    },
+                ),
+            ).rejects.toThrow(
+                'WUD is running in a container whose id could not be resolved',
+            );
+            expect(mockTarget.exec).toHaveBeenCalledTimes(1);
+        });
+
+        it('refuses exec hook when target inspect returns no Id for a named target', async () => {
+            const mockTarget = {
+                inspect: jest.fn().mockResolvedValue({}),
+                exec: jest.fn(),
+            };
+            const mockDockerApi = {
+                getContainer: jest.fn().mockReturnValue(mockTarget),
+            } as unknown as Dockerode;
+
+            await expect(
+                HookManager.runPreHooks(
+                    createContainerWithLabels({}),
+                    [
+                        {
+                            phase: 'pre',
+                            type: 'exec',
+                            target: 'postgres-db',
+                            command: 'id',
+                        },
+                    ],
+                    {
+                        triggerName: 'docker_local',
+                        dockerApi: mockDockerApi,
+                        log: mockLog,
+                        selfContainerId: wudFullId,
+                    },
+                ),
+            ).rejects.toThrow('unable to verify target container id');
+            expect(mockTarget.exec).not.toHaveBeenCalled();
+        });
+
+        it('blocks label type=trigger hooks targeting command, docker, dockercompose, or nomad triggers', async () => {
+            const triggers = {
+                'command.shell': {
+                    name: 'shell',
+                    type: 'command',
+                    supportsSimulation: () => false,
+                    isMutating: () => false,
+                    isTriggerEnabled: () => true,
+                    trigger: jest.fn(),
+                },
+                'docker.local': {
+                    name: 'local',
+                    type: 'docker',
+                    supportsSimulation: () => false,
+                    isMutating: () => true,
+                    isTriggerEnabled: () => true,
+                    trigger: jest.fn(),
+                },
+                'dockercompose.stack': {
+                    name: 'stack',
+                    type: 'dockercompose',
+                    supportsSimulation: () => false,
+                    isMutating: () => true,
+                    isTriggerEnabled: () => true,
+                    trigger: jest.fn(),
+                },
+                'nomad.cluster': {
+                    name: 'cluster',
+                    type: 'nomad',
+                    supportsSimulation: () => false,
+                    isMutating: () => true,
+                    isTriggerEnabled: () => true,
+                    trigger: jest.fn(),
+                },
+            };
+            (getState as jest.Mock).mockReturnValue({ trigger: triggers });
+
+            for (const target of [
+                'command.shell',
+                'docker.local',
+                'dockercompose.stack',
+                'nomad.cluster',
+            ]) {
+                const container = createContainerWithLabels({
+                    'wud.hook.1.phase': 'post',
+                    'wud.hook.1.type': 'trigger',
+                    'wud.hook.1.trigger': target,
+                });
+
+                await expect(
+                    HookManager.runPostHooks(container, undefined, {
+                        triggerName: 'docker_other',
+                        log: mockLog,
+                        labelProvenanceVerified: true,
+                    }),
+                ).rejects.toThrow('non-notification trigger');
+            }
+
+            Object.values(triggers).forEach((t) =>
+                expect(t.trigger).not.toHaveBeenCalled(),
+            );
+        });
+
+        it('blocks label type=trigger hooks targeting notification triggers disabled for the container and allows enabled ones', async () => {
+            const disabledSlack = {
+                name: 'slack_private',
+                type: 'slack',
+                supportsSimulation: () => true,
+                isMutating: () => false,
+                isTriggerEnabled: jest.fn().mockReturnValue(false),
+                trigger: jest.fn().mockResolvedValue(undefined),
+            };
+            const enabledSlack = {
+                name: 'slack_public',
+                type: 'slack',
+                supportsSimulation: () => true,
+                isMutating: () => false,
+                isTriggerEnabled: jest.fn().mockReturnValue(true),
+                trigger: jest.fn().mockResolvedValue(undefined),
+            };
+            (getState as jest.Mock).mockReturnValue({
+                trigger: {
+                    'slack.slack_private': disabledSlack,
+                    'slack.slack_public': enabledSlack,
+                },
+            });
+
+            const containerDisabled = createContainerWithLabels({
+                'wud.hook.1.phase': 'post',
+                'wud.hook.1.type': 'trigger',
+                'wud.hook.1.trigger': 'slack.slack_private',
+            });
+            await expect(
+                HookManager.runPostHooks(containerDisabled, undefined, {
+                    triggerName: 'docker_local',
+                    log: mockLog,
+                    labelProvenanceVerified: true,
+                }),
+            ).rejects.toThrow('trigger is not enabled for container');
+            expect(disabledSlack.trigger).not.toHaveBeenCalled();
+
+            const containerEnabled = createContainerWithLabels({
+                'wud.hook.1.phase': 'post',
+                'wud.hook.1.type': 'trigger',
+                'wud.hook.1.trigger': 'slack.slack_public',
+            });
+            await HookManager.runPostHooks(containerEnabled, undefined, {
+                triggerName: 'docker_local',
+                log: mockLog,
+                labelProvenanceVerified: true,
+            });
+            expect(enabledSlack.isTriggerEnabled).toHaveBeenCalledWith(
+                containerEnabled,
+            );
+            expect(enabledSlack.trigger).toHaveBeenCalledTimes(1);
+        });
+
+        it('enforces hookDepth recursion limit and cycle detection on chained triggers', async () => {
+            const cyclicTrigger = {
+                name: 'docker_local',
+                type: 'docker',
+                trigger: jest.fn().mockResolvedValue(undefined),
+            };
+            const chainedB = {
+                name: 'trig_b',
+                type: 'slack',
+                trigger: jest.fn(async (c: Container) => {
+                    await HookManager.runPostHooks(
+                        c,
+                        [
+                            {
+                                phase: 'post',
+                                type: 'trigger',
+                                trigger: 'trig_a',
+                            },
+                        ],
+                        { triggerName: 'trig_b', log: mockLog },
+                    );
+                }),
+            };
+            const chainedA = {
+                name: 'trig_a',
+                type: 'slack',
+                trigger: jest.fn(async (c: Container) => {
+                    await HookManager.runPostHooks(
+                        c,
+                        [
+                            {
+                                phase: 'post',
+                                type: 'trigger',
+                                trigger: 'trig_b',
+                            },
+                        ],
+                        { triggerName: 'trig_a', log: mockLog },
+                    );
+                }),
+            };
+
+            (getState as jest.Mock).mockReturnValue({
+                trigger: {
+                    docker_local: cyclicTrigger,
+                    trig_a: chainedA,
+                    trig_b: chainedB,
+                },
+            });
+
+            const container = createContainerWithLabels({});
+
+            // Direct self-cycle
+            await expect(
+                HookManager.runPostHooks(
+                    container,
+                    [
+                        {
+                            phase: 'post',
+                            type: 'trigger',
+                            trigger: 'docker_local',
+                        },
+                    ],
+                    { triggerName: 'docker_local', log: mockLog },
+                ),
+            ).rejects.toThrow('trigger cycle detected');
+
+            // Indirect A -> B -> A cycle via AsyncLocalStorage
+            await expect(
+                HookManager.runPostHooks(
+                    container,
+                    [{ phase: 'post', type: 'trigger', trigger: 'trig_a' }],
+                    { triggerName: 'docker_root', log: mockLog },
+                ),
+            ).rejects.toThrow('trigger cycle detected');
+
+            // Explicit max depth exceeded
+            await expect(
+                HookManager.runPostHooks(
+                    container,
+                    [{ phase: 'post', type: 'trigger', trigger: 'trig_a' }],
+                    {
+                        triggerName: 'docker_root',
+                        log: mockLog,
+                        hookDepth: MAX_HOOK_DEPTH,
+                    },
+                ),
+            ).rejects.toThrow('maximum hook recursion depth');
         });
     });
 });

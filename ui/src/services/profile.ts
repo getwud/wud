@@ -1,4 +1,5 @@
 import { url } from './base';
+import { ThemePreference } from './theme';
 import { isDemoMode, mockService } from './mock';
 import { UserItem } from './user';
 
@@ -24,7 +25,7 @@ export async function getProfile(): Promise<UserItem> {
 }
 
 export async function updatePreferences(preferences: {
-  theme?: 'light' | 'dark';
+  theme?: ThemePreference;
   [key: string]: any;
 }): Promise<UserItem> {
   if (isDemoMode()) {

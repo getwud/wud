@@ -3,6 +3,7 @@ import { reactive, nextTick } from 'vue';
 import App from '@/App.vue';
 import { getUser } from '@/services/auth';
 import { eventService } from '@/services/event';
+import { themePreference } from '@/services/theme';
 
 const mockRoute = reactive({
   name: 'home',
@@ -32,11 +33,13 @@ jest.mock('@/services/event', () => ({
   },
 }));
 
+const mockThemeChange = jest.fn();
 jest.mock('vuetify', () => ({
   useTheme: () => ({
     global: {
       name: { value: 'light' },
     },
+    change: mockThemeChange,
   }),
 }));
 
@@ -46,6 +49,8 @@ describe('App.vue', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
+    themePreference.value = 'light';
     mockRoute.name = 'home';
     mockRoute.fullPath = '/';
     (getUser as jest.Mock).mockResolvedValue(null);
@@ -143,5 +148,30 @@ describe('App.vue', () => {
     expect(wrapper.vm.authenticated).toBe(true);
     expect(eventService.connect).toHaveBeenCalled();
     expect(wrapper.find('live-watch-hud-stub').exists()).toBe(true);
+  });
+
+  it('applies the theme preference saved in the browser on startup', async () => {
+    localStorage.setItem('theme', 'system');
+    createWrapper();
+    await nextTick();
+
+    expect(mockThemeChange).toHaveBeenCalledWith('system');
+  });
+
+  it('applies and saves the user theme preference on authentication', async () => {
+    mockRoute.name = 'login';
+    createWrapper();
+    await nextTick();
+    mockThemeChange.mockClear();
+
+    mockEventBus.emit('authenticated', {
+      username: 'admin',
+      role: 'admin',
+      preferences: { theme: 'system' },
+    });
+    await nextTick();
+
+    expect(mockThemeChange).toHaveBeenCalledWith('system');
+    expect(localStorage.getItem('theme')).toBe('system');
   });
 });

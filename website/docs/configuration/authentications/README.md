@@ -70,7 +70,7 @@ Once authenticated as an administrator, you can manage users directly in the Web
 
 All users can also navigate to **My Profile** to:
 
-- Synchronize their interface preferences (such as **Dark / Light theme**).
+- Synchronize their interface preferences (such as **Light / Dark / System theme**).
 - Change their account password (for local accounts), which automatically rotates the current browser session, signs out all other active sessions, and optionally revokes all personal API tokens.
 - Use **Sign Out Other Sessions** to sign out all other active browser sessions while keeping the current session signed in (available for both local and OIDC accounts).
 - Generate and manage **Personal API Tokens** for automation scripts, CI/CD pipelines, or Home Assistant integrations using `Authorization: Bearer wud_...`.
