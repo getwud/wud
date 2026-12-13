@@ -103,6 +103,24 @@ Explore the documentation for each component below:
 
 ---
 
+## Optional Verified Version Evidence
+
+Set `WUD_VERSIONEVIDENCE_ENABLED=true` to enable optional
+version resolution for supported image publishers.
+
+See [Verified Version Evidence](./watchers/digest-rate-limits.md#5-verified-version-evidence)
+for supported repositories, verification rules, and resource limits.
+
+---
+
+## Optional Meaningful Update Classification
+
+Set `WUD_UPDATECLASSIFICATION_ENABLED=true` to assess supported digest updates. Disabled by default.
+
+See [Meaningful Update Classification](./watchers/digest-rate-limits.md#6-meaningful-update-classification).
+
+---
+
 ## Complete Example
 
 The following `docker-compose.yml` demonstrates how global `WUD_*` environment variables are set on the WUD service while `wud.*` labels are attached to monitored services:

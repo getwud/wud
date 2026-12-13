@@ -324,6 +324,9 @@
                     </template>
                     <span class="text-caption">{{ getFormattedNewVersion(item.raw || item).fullDigest || getFormattedNewVersion(item.raw || item).secondary }}</span>
                   </v-tooltip>
+                  <ContainerClassificationSummary
+                    :container="item.raw || item"
+                  />
                 </div>
               </template>
               <template v-else-if="(item.raw ? item.raw.isSnoozed : item.isSnoozed) || (item.raw ? item.raw.snoozedVersion : item.snoozedVersion)">
@@ -641,6 +644,7 @@
               <v-window-item value="update" v-if="selectedContainer.result">
                 <container-update
                   :result="selectedContainer.result"
+                  :version-container="selectedContainer"
                   :semver="selectedContainer.image?.tag?.semver"
                   :update-kind="selectedContainer.updateKind"
                   :update-available="selectedContainer.updateAvailable"
@@ -661,7 +665,7 @@
                 />
               </v-window-item>
               <v-window-item value="image">
-                <container-image :image="selectedContainer.image" />
+                <container-image :image="selectedContainer.image" :version-container="selectedContainer" />
               </v-window-item>
               <v-window-item value="container">
                 <container-detail :container="selectedContainer" />
@@ -771,10 +775,12 @@ import {
 } from "@/services/version";
 import { defineComponent } from "vue";
 import { useLayout } from "vuetify";
+import ContainerClassificationSummary from "@/components/ContainerClassificationSummary.vue";
 
 export default defineComponent({
   components: {
     ContainerCompactSummary,
+    ContainerClassificationSummary,
     ContainerFilter,
     ContainerDetail,
     ContainerError,
@@ -862,6 +868,8 @@ export default defineComponent({
     this._onSseContainerRemoved = this.onSseContainerRemoved.bind(this);
     this._onSseContainerReport = this.onSseContainerReport.bind(this);
     this._onSseWatchStop = this.onSseWatchStop.bind(this);
+    this._onSseVersionEvidenceChanged =
+      this.onSseWatchStop.bind(this);
   },
 
   async mounted() {
@@ -870,6 +878,10 @@ export default defineComponent({
     eventService.on("wud:container-removed", this._onSseContainerRemoved);
     eventService.on("wud:container-report", this._onSseContainerReport);
     eventService.on("wud:watch-stop", this._onSseWatchStop);
+    eventService.on(
+      "wud:version-evidence-changed",
+      this._onSseVersionEvidenceChanged,
+    );
     this.deleteEnabled = (this as any).$serverConfig?.feature?.delete || false;
     try {
       this.currentUser = await getUser();
@@ -884,6 +896,10 @@ export default defineComponent({
     eventService.off("wud:container-removed", this._onSseContainerRemoved);
     eventService.off("wud:container-report", this._onSseContainerReport);
     eventService.off("wud:watch-stop", this._onSseWatchStop);
+    eventService.off(
+      "wud:version-evidence-changed",
+      this._onSseVersionEvidenceChanged,
+    );
   },
   computed: {
     canWrite(): boolean {
@@ -1383,6 +1399,16 @@ export default defineComponent({
     async refreshContainers() {
       try {
         this.containers = (await getAllContainers()) || [];
+
+        if (this.selectedContainer) {
+          const refreshed = this.containers.find(
+            (container) => container.id === this.selectedContainer.id,
+          );
+
+          if (refreshed) {
+            this.selectedContainer = refreshed;
+          }
+        }
       } catch (e: any) {
         (this as any).$eventBus?.emit(
           "notify",

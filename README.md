@@ -61,6 +61,8 @@ flowchart LR
 
 ## ✨ Features
 
+- **Meaningful Update Classification**: Optional verified application, dependency and security evidence with meaningful-only ntfy notifications.
+
 - 🔍 **Multi-Orchestrator Engine**  
   Monitor standalone Docker daemons, remote Docker engines over TLS, Docker Compose setups, **Docker Swarm clusters**, native **Kubernetes clusters** (Deployments, StatefulSets, DaemonSets, CronJobs), or **HashiCorp Nomad** clusters.
 - 📦 **Multi-Registry Integration**  

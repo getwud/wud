@@ -42,7 +42,7 @@
         <v-icon color="secondary">mdi-tag</v-icon>
       </template>
       <v-list-item-title>
-        Tag &nbsp;<v-chip v-if="image.tag.semver" size="x-small" variant="outlined" color="success" label
+        Configured tag &nbsp;<v-chip v-if="image.tag.semver" size="x-small" variant="outlined" color="success" label
           >semver</v-chip
         >
       </v-list-item-title>
@@ -69,11 +69,30 @@
         }}
       </v-list-item-subtitle>
     </v-list-item>
+    <v-list-item v-if="versionDetails">
+      <template v-slot:prepend>
+        <v-icon color="secondary">mdi-check-decagram</v-icon>
+      </template>
+      <v-list-item-title>{{ versionDetails.title }}</v-list-item-title>
+      <v-list-item-subtitle>{{ versionDetails.label }}</v-list-item-subtitle>
+      <v-list-item-subtitle v-if="versionDetails.releaseTag">
+        Release: {{ versionDetails.releaseTag }}
+      </v-list-item-subtitle>
+      <v-list-item-subtitle
+        v-if="versionDetails.revision"
+        :title="versionDetails.revision"
+      >
+        Commit: {{ versionDetails.revision.slice(0, 12) }}
+      </v-list-item-subtitle>
+      <v-list-item-subtitle v-if="versionDetails.created">
+        Built: {{ $filters.dateTime(versionDetails.created) }}
+      </v-list-item-subtitle>
+    </v-list-item>
     <v-list-item v-if="image.version">
       <template v-slot:prepend>
         <v-icon color="secondary">mdi-package-variant</v-icon>
       </template>
-      <v-list-item-title>Version</v-list-item-title>
+      <v-list-item-title>Version (publisher metadata)</v-list-item-title>
       <v-list-item-subtitle>
         {{ image.version }}
       </v-list-item-subtitle>
@@ -125,12 +144,17 @@
 </template>
 
 <script lang="ts">
+import { resolvedVersionDetails } from "@/services/versionEvidence";
 import { getRegistryProviderIcon } from "@/services/registry";
 import { copyToClipboard } from "@/services/clipboard";
 import { defineComponent } from "vue";
 
 export default defineComponent({
   props: {
+    versionContainer: {
+      type: Object,
+      default: null,
+    },
     image: {
       type: Object,
       required: true,
@@ -140,6 +164,12 @@ export default defineComponent({
     return {};
   },
   computed: {
+    versionDetails() {
+      return resolvedVersionDetails(
+        this.versionContainer,
+        "installed",
+      );
+    },
     registryIcon() {
       return getRegistryProviderIcon(this.image.registry.name);
     },
