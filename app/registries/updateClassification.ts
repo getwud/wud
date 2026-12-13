@@ -40,7 +40,7 @@ export interface UpdateClassification {
     };
 }
 
-export type PackageInventory = ReadonlyMap<string, string>;
+export type PackageInventory = ReadonlyMap<string, ReadonlySet<string>>;
 export type SbomInventory = ReadonlyMap<string, ReadonlySet<string>>;
 
 export interface VerifiedPackageChanges {
@@ -88,12 +88,13 @@ export function sbomKey(
     return JSON.stringify([ecosystem, name, qualifiers, subpath]);
 }
 
-export function parsePackages(text: string): Map<string, string> {
+export function parsePackages(text: string): Map<string, Set<string>> {
     if (Buffer.byteLength(text, 'utf8') > MAX_INVENTORY_BYTES) {
         throw new Error('Package inventory too large');
     }
 
-    const records = new Map<string, string>();
+    const records = new Map<string, Set<string>>();
+    let versionCount = 0;
 
     for (const line of text.split(/\r?\n/)) {
         const trimmed = line.trim();
@@ -117,13 +118,14 @@ export function parsePackages(text: string): Map<string, string> {
         const [name, version, type] = parts;
         const key = packageKey(type, name);
 
-        if (records.has(key)) {
-            throw new Error('Duplicate package');
-        }
+        const versions = records.get(key) ?? new Set<string>();
 
-        records.set(key, version);
+        if (!versions.has(version)) versionCount++;
 
-        if (records.size > MAX_PACKAGES) {
+        versions.add(version);
+        records.set(key, versions);
+
+        if (versionCount > MAX_PACKAGES) {
             throw new Error('Package inventory exceeds limit');
         }
     }
@@ -143,19 +145,49 @@ export function packageDiff(
     const changes: PackageChange[] = [];
 
     for (const key of keys) {
-        const oldVersion = before.get(key) ?? null;
-        const newVersion = after.get(key) ?? null;
-
-        if (oldVersion === newVersion) continue;
-
+        const oldVersions = before.get(key) ?? new Set<string>();
+        const newVersions = after.get(key) ?? new Set<string>();
         const [type, name] = JSON.parse(key) as [string, string];
 
-        changes.push({
-            package: name,
-            type,
-            before: oldVersion,
-            after: newVersion,
-        });
+        if (oldVersions.size === 1 && newVersions.size === 1) {
+            const oldVersion = [...oldVersions][0];
+            const newVersion = [...newVersions][0];
+
+            if (oldVersion !== newVersion) {
+                changes.push({
+                    package: name,
+                    type,
+                    before: oldVersion,
+                    after: newVersion,
+                });
+            }
+
+            continue;
+        }
+
+        // Complete publisher inventories may contain coexisting versions.
+        // Preserve each version without inferring ambiguous transitions.
+        for (const version of [...oldVersions].sort()) {
+            if (!newVersions.has(version)) {
+                changes.push({
+                    package: name,
+                    type,
+                    before: version,
+                    after: null,
+                });
+            }
+        }
+
+        for (const version of [...newVersions].sort()) {
+            if (!oldVersions.has(version)) {
+                changes.push({
+                    package: name,
+                    type,
+                    before: null,
+                    after: version,
+                });
+            }
+        }
     }
 
     return changes;

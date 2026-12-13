@@ -282,7 +282,7 @@ describe('Per-update ntfy evidence enrichment', () => {
             expect.objectContaining({
                 data: expect.objectContaining({
                     message:
-                        'Available: example\nDependency update · 1 package change',
+                        'Available: example\nDependency update · 1 package change\n- openssl: 1 → 2',
                 }),
             }),
         );
@@ -446,7 +446,7 @@ describe('Automatic notification delivery', () => {
                 timeout: 15000,
                 data: expect.objectContaining({
                     message:
-                        'Available: example\nDependency update · 1 package change',
+                        'Available: example\nDependency update · 1 package change\n- openssl: 1 → 2',
                 }),
             }),
         );

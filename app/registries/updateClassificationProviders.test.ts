@@ -435,7 +435,6 @@ describe('LinuxServer publisher inventories', () => {
         Buffer.alloc(1048577),
         Buffer.from([0xff]),
         Buffer.from('invalid inventory'),
-        Buffer.from('openssl 1 apk\nopenssl 2 apk'),
     ])('rejects malformed or oversized inventory %#', async (raw) => {
         expect(
             await resolveLinuxServerPackageChanges(
@@ -444,6 +443,43 @@ describe('LinuxServer publisher inventories', () => {
                 async () => raw,
             ),
         ).toBeUndefined();
+    });
+
+    test('preserves coexisting versions in complete publisher inventories', async () => {
+        const result = await resolveLinuxServerPackageChanges(
+            pair,
+            versions,
+            async (url) =>
+                Buffer.from(
+                    'library 1 dotnet\nlibrary 2 dotnet\n' +
+                        (url.includes(oldRevision)
+                            ? 'openssl 1 apk'
+                            : 'openssl 2 apk'),
+                ),
+        );
+
+        expect(result?.installedPackageCount).toBe(2);
+        expect(result?.changes).toEqual([
+            { package: 'openssl', type: 'apk', before: '1', after: '2' },
+        ]);
+    });
+
+    test('reports safe inventory failures without exposing exception text', async () => {
+        const failure = jest.fn();
+
+        expect(
+            await resolveLinuxServerPackageChanges(
+                pair,
+                versions,
+                async () => {
+                    throw new Error('private exception details');
+                },
+                failure,
+            ),
+        ).toBeUndefined();
+        expect(failure).toHaveBeenCalledWith(
+            'Installed publisher inventory lookup failed',
+        );
     });
 
     test('handles publisher request failure without classification', async () => {

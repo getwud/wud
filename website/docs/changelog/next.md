@@ -18,6 +18,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [TRIGGER] Add meaningful-only ntfy notifications with persistent delivery state and duplicate change prevention across image rebuilds.
 - 🚀 [TRIGGER] Add optional per-update ntfy enrichment with bounded evidence waiting, verified publisher release highlights, and persistent candidate receipts.
 - 🚀 [UI] Display verified package, security, and base image evidence.
+- 🐛 [CORE/TRIGGER] Preserve coexisting publisher package versions, explain inventory lookup failures, and include bounded dependency version details in evidence-aware ntfy notifications.
 - 🐛 [REGISTRY] Include the current running tag in GHCR/LSCR/TrueForge semver cursor tag results, scope the cursor tag cache per tag, and expose `semvercursor` configuration on LSCR and TrueForge registries (fixes #1614)
 - 🐛 [TRIGGER] Handle Docker Engine HTTP 304 `container already stopped` errors during Docker and Docker Compose rollback so already-stopped replacement containers do not abort rollback (fixes #1630)
 - 🐛 [TRIGGER] Preserve supported HTML tags and valid entities when using `MESSAGEFORMAT=HTML` in the Telegram trigger while escaping unsupported tags, invalid attributes, malformed markup, and bare `&`, `<`, and `>` characters (fixes #1616)

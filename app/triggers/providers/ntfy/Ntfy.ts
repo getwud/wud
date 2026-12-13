@@ -13,6 +13,7 @@ import {
 import { classificationTarget } from '../../../watchers/updateClassification';
 import { withVersionEvidence } from '../../../watchers/versionEvidence';
 import {
+    appendNotificationDetails,
     digestNotificationKey,
     enrichmentEvidenceReady,
     MeaningfulNotificationQueue,
@@ -63,6 +64,11 @@ class Ntfy extends Trigger {
     );
 
     private readonly meaningfulSummaries = new WeakMap<Container, string>();
+
+    private readonly classificationDetails = new WeakMap<
+        Container,
+        NonNullable<ReturnType<typeof readUpdateClassification>>
+    >();
 
     private classificationStopped = false;
     private evidenceSubscribed = false;
@@ -334,6 +340,11 @@ class Ntfy extends Trigger {
             }
             if (!claim.allowFallback && !enrichmentEvidenceReady(evidence))
                 return undefined;
+            const fallbackReason =
+                evidence?.classification === 'unverified' &&
+                evidence.reason.includes('publisher inventory')
+                    ? evidence.reason
+                    : undefined;
             const summary =
                 evidence && notificationEvidence(evidence)
                     ? notificationSummary(evidence)
@@ -358,10 +369,14 @@ class Ntfy extends Trigger {
             const publisherBuild = this.describePublisherBuild(current);
             this.meaningfulSummaries.set(
                 copy,
-                [summary, releaseDetails, publisherBuild]
+                [summary, releaseDetails, publisherBuild, fallbackReason]
                     .filter(Boolean)
                     .join('\n'),
             );
+            if (evidence && notificationEvidence(evidence)) {
+                this.classificationDetails.set(copy, evidence);
+            }
+
             return copy;
         }
 
@@ -380,6 +395,7 @@ class Ntfy extends Trigger {
 
         const copy = structuredClone(current);
         this.meaningfulSummaries.set(copy, notificationSummary(evidence));
+        this.classificationDetails.set(copy, evidence);
 
         return copy;
     }
@@ -489,12 +505,39 @@ class Ntfy extends Trigger {
      * Add classification context only to claimed automatic
      * notifications. Existing templates remain the prefix.
      */
-    renderSimpleBody(container: Container): string {
+    private classifiedBody(container: Container): string {
         const body = super.renderSimpleBody(container);
-
         const summary = this.meaningfulSummaries.get(container);
 
         return summary ? `${body}\n${summary}` : body;
+    }
+
+    renderSimpleBody(container: Container): string {
+        return appendNotificationDetails(
+            this.classifiedBody(container),
+            this.classificationDetails.get(container),
+        );
+    }
+
+    renderBatchBody(containers: Container[]): string {
+        const bodies = containers.map((container) =>
+            this.classifiedBody(container),
+        );
+        const render = () => bodies.map((body) => `- ${body}\n`).join('\n');
+        let remaining = Math.max(0, 3000 - Buffer.byteLength(render()));
+
+        for (const [index, container] of containers.entries()) {
+            const before = Buffer.byteLength(bodies[index]);
+
+            bodies[index] = appendNotificationDetails(
+                bodies[index],
+                this.classificationDetails.get(container),
+                before + remaining,
+            );
+            remaining -= Buffer.byteLength(bodies[index]) - before;
+        }
+
+        return render();
     }
 
     /**

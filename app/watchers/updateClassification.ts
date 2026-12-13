@@ -234,6 +234,8 @@ export async function resolveClassificationTarget(
         ? await optional(() => transport.releases!(target, signal))
         : undefined;
 
+    let inventoryFailure: string | undefined;
+
     const packages = target.versions
         ? await optional(() =>
               resolveLinuxServerPackageChanges(
@@ -245,6 +247,9 @@ export async function resolveClassificationTarget(
                           maxBytes,
                           combined(providerSignal),
                       ),
+                  (reason) => {
+                      inventoryFailure = reason;
+                  },
               ),
           )
         : undefined;
@@ -306,7 +311,13 @@ export async function resolveClassificationTarget(
           )
         : undefined;
 
-    return enrichClassification(pair, primary, base, security);
+    const result = enrichClassification(pair, primary, base, security);
+
+    if (result.meaningful === null && !packages && !spdx && inventoryFailure) {
+        result.reason = `${result.reason}; ${inventoryFailure}`;
+    }
+
+    return result;
 }
 
 interface Entry {

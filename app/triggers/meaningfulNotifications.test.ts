@@ -1,6 +1,7 @@
 import type { Container } from '../model/container';
 import type { EnrichedClassification } from '../registries/updateClassificationEnrichment';
 import {
+    appendNotificationDetails,
     MeaningfulNotificationQueue,
     notificationEvidence,
     notificationSummary,
@@ -151,6 +152,28 @@ describe('Meaningful notification policy', () => {
         container.updateKind!.kind = 'tag';
 
         expect(requiresClassification(container)).toBe(false);
+    });
+
+    test('renders full dependency transitions and bounds large messages', () => {
+        expect(appendNotificationDetails('Verified', known)).toBe(
+            'Verified\n- openssl: 1 → 2',
+        );
+
+        const large = {
+            ...known,
+            changes: Array.from({ length: 30 }, (_, index) => ({
+                package: `library-${index}`,
+                type: 'dotnet',
+                before: '1',
+                after: '2',
+            })),
+        };
+        const body = appendNotificationDetails('Release notes', large, 180);
+
+        expect(body).toContain('Release notes');
+        expect(body).toContain('library-0: 1 → 2');
+        expect(body).toContain('more package changes not shown');
+        expect(Buffer.byteLength(body)).toBeLessThanOrEqual(180);
     });
 
     test('uses verified package counts in the notification summary', () => {

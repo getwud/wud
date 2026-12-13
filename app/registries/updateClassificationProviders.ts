@@ -221,6 +221,7 @@ export async function resolveLinuxServerPackageChanges(
         available: string;
     },
     lookup: InventoryLookup,
+    onFailure?: (reason: string) => void,
 ): Promise<PublisherInventoryEvidence | undefined> {
     const beforeIdentity = pair.installed.identity;
     const afterIdentity = pair.available.identity;
@@ -271,8 +272,11 @@ export async function resolveLinuxServerPackageChanges(
         );
     };
 
+    let stage = 'Installed publisher inventory';
+
     try {
         const installedPackages = await inventory(before.revision);
+        stage = 'Candidate publisher inventory';
         const availablePackages =
             before.revision === after.revision
                 ? installedPackages
@@ -280,7 +284,10 @@ export async function resolveLinuxServerPackageChanges(
 
         const changes = packageDiff(installedPackages, availablePackages);
 
-        if (changes.length > MAX_CHANGES) return undefined;
+        if (changes.length > MAX_CHANGES) {
+            onFailure?.('Publisher package changes exceed limit');
+            return undefined;
+        }
 
         return {
             provider: 'publisher_package_inventory',
@@ -300,7 +307,20 @@ export async function resolveLinuxServerPackageChanges(
             availablePackageCount: availablePackages.size,
             evidenceUrl: `${source}/compare/${before.revision}...${after.revision}`,
         };
-    } catch {
+    } catch (error) {
+        const reason =
+            error instanceof Error &&
+            [
+                'Unknown inventory format',
+                'Empty package inventory',
+                'Package inventory too large',
+                'Package inventory exceeds limit',
+                'Invalid publisher inventory size',
+            ].includes(error.message)
+                ? error.message
+                : 'lookup failed';
+
+        onFailure?.(`${stage} ${reason}`);
         return undefined;
     }
 }

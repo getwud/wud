@@ -139,7 +139,6 @@ describe('Publisher package comparison', () => {
         '',
         'NAME VERSION TYPE',
         'invalid row',
-        'alpha 1 apk\nalpha 2 apk',
     ])('rejects invalid package inventory: %p', (raw) => {
         expect(() => parsePackages(raw)).toThrow();
     });
@@ -166,10 +165,25 @@ describe('Publisher package comparison', () => {
         'alpha 1 dotnet (+2 unknown)',
         'alpha 1 dotnet (+2 duplicates) extra',
         'alpha 1 dotnet unexpected data',
-        'alpha 1 dotnet (+2 duplicates)\nalpha 2 dotnet',
-        'alpha 1 dotnet (+2 duplicates)\nalpha 1 dotnet',
     ])('rejects invalid annotated inventory: %p', (raw) => {
         expect(() => parsePackages(raw)).toThrow();
+    });
+
+    test('preserves multiple versions and ignores duplicate occurrences', () => {
+        const before = parsePackages(
+            'library 1 dotnet\nlibrary 2 dotnet\nlibrary 2 dotnet',
+        );
+        const reordered = parsePackages(
+            'library 2 dotnet (+1 duplicate)\nlibrary 1 dotnet',
+        );
+        const after = parsePackages('library 2 dotnet\nlibrary 3 dotnet');
+
+        expect([...before.values()][0]).toEqual(new Set(['1', '2']));
+        expect(packageDiff(before, reordered)).toEqual([]);
+        expect(packageDiff(before, after)).toEqual([
+            { package: 'library', type: 'dotnet', before: '1', after: null },
+            { package: 'library', type: 'dotnet', before: null, after: '3' },
+        ]);
     });
 
     test('rejects oversized inventories', () => {

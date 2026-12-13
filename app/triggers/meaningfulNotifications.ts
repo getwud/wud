@@ -305,6 +305,111 @@ export function notificationSummary(evidence: EnrichedClassification): string {
 }
 
 /**
+ * Append complete detail lines without replacing the existing message context.
+ * Invalid or oversized details are omitted rather than truncated.
+ */
+export function appendNotificationDetails(
+    body: string,
+    evidence: EnrichedClassification | undefined,
+    maxBytes = 3000,
+): string {
+    if (!evidence || !notificationEvidence(evidence)) return body;
+
+    const validField = (value: unknown): value is string =>
+        typeof value === 'string' &&
+        value.length > 0 &&
+        value.length <= 160 &&
+        value.trim() === value &&
+        [...value].every((character) => {
+            const code = character.codePointAt(0)!;
+            return code >= 32 && (code < 127 || code > 159);
+        });
+
+    const append = (lines: string[], total: number, label: string) => {
+        let details = '';
+        let shown = 0;
+
+        for (const line of lines) {
+            const next = `${details}\n${line}`;
+            const remaining = total - shown - 1;
+            const omitted = remaining
+                ? `\n${remaining} more ${label} not shown`
+                : '';
+
+            if (Buffer.byteLength(body + next + omitted) > maxBytes) break;
+
+            details = next;
+            shown++;
+        }
+
+        const omitted =
+            shown < total ? `\n${total - shown} more ${label} not shown` : '';
+
+        if (Buffer.byteLength(body + details + omitted) <= maxBytes) {
+            body += details + omitted;
+        }
+    };
+
+    const security = evidence.securityEvidence;
+
+    if (security?.count && Array.isArray(security.fixes)) {
+        const packages = new Map<string, Set<string>>();
+        const cves = new Set<string>();
+
+        for (const fix of security.fixes) {
+            if (
+                !validField(fix.package) ||
+                !/^CVE-[0-9]{4}-[0-9]{4,}$/.test(fix.cve)
+            ) {
+                continue;
+            }
+
+            const ids = packages.get(fix.package) ?? new Set<string>();
+            ids.add(fix.cve);
+            packages.set(fix.package, ids);
+            cves.add(fix.cve);
+        }
+
+        if (cves.size === security.count) {
+            const lines = [...packages.entries()]
+                .sort(([left], [right]) => left.localeCompare(right))
+                .map(
+                    ([name, ids]) =>
+                        `- ${name}: ${ids.size} CVE${ids.size === 1 ? '' : 's'}`,
+                );
+
+            append(lines, lines.length, 'security packages');
+        }
+    }
+
+    const lines: string[] = [];
+
+    for (const change of evidence.changes) {
+        if (
+            !validField(change.package) ||
+            (change.before !== null && !validField(change.before)) ||
+            (change.after !== null && !validField(change.after)) ||
+            change.before === change.after
+        ) {
+            continue;
+        }
+
+        const transition =
+            change.before === null
+                ? `added ${change.after}`
+                : change.after === null
+                  ? `removed ${change.before}`
+                  : `${change.before} → ${change.after}`;
+
+        lines.push(`- ${change.package}: ${transition}`);
+    }
+
+    append(lines, evidence.changes.length, 'package changes');
+
+    return body;
+}
+
+/**
  * Per-notification-trigger state.
  *
  * Pending and delivered candidate identities can be
