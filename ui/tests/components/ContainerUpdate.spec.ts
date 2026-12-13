@@ -244,4 +244,28 @@ describe('ContainerUpdate - upstream image tracking (#664)', () => {
     expect(wrapper.emitted('override-cooldown')).toBeTruthy();
     wrapper.unmount();
   });
+
+  it('does not render unsafe javascript: result.link and adds rel="noopener noreferrer" for valid links', () => {
+    const unsafeWrapper = mount(ContainerUpdate, {
+      props: {
+        updateKind: mockUpdateKind,
+        result: { ...mockResult, link: 'javascript:alert(1)' },
+        updateAvailable: true,
+      },
+    });
+    expect(unsafeWrapper.find('a[href^="javascript:"]').exists()).toBe(false);
+    unsafeWrapper.unmount();
+
+    const safeWrapper = mount(ContainerUpdate, {
+      props: {
+        updateKind: mockUpdateKind,
+        result: { ...mockResult, link: 'https://github.com/org/repo/releases/tag/2.0.0' },
+        updateAvailable: true,
+      },
+    });
+    const linkEl = safeWrapper.find('a[href="https://github.com/org/repo/releases/tag/2.0.0"]');
+    expect(linkEl.exists()).toBe(true);
+    expect(linkEl.attributes('rel')).toBe('noopener noreferrer');
+    safeWrapper.unmount();
+  });
 });

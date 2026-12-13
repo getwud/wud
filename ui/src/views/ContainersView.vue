@@ -189,7 +189,7 @@
                 :registry="(item.raw || item).image?.registry?.name"
                 :stack="(item.raw || item).stack"
                 :upstream="(item.raw || item).image?.upstream"
-                :release-notes="((item.raw || item).updateAvailable && (item.raw || item).result?.changelogUrl) || (item.raw || item).changelogUrl"
+                :release-notes="getSafeExternalUrl(((item.raw || item).updateAvailable && (item.raw || item).result?.changelogUrl) || (item.raw || item).changelogUrl)"
                 @open="openContainerDrawer(item.raw || item)"
               />
               <div v-else class="d-flex align-center font-weight-medium">
@@ -293,7 +293,7 @@
                       </template>
                       <span class="text-caption">{{ candidate.kind }} update &ndash; copy to clipboard</span>
                     </v-tooltip>
-                    <v-tooltip bottom v-if="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)">
+                    <v-tooltip bottom v-if="getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))">
                       <template v-slot:activator="{ props }">
                         <v-btn
                           icon="mdi-history"
@@ -301,7 +301,7 @@
                           color="secondary"
                           size="small"
                           class="ml-1"
-                          :href="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                          :href="getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
                           target="_blank"
                           rel="noopener noreferrer"
                           v-bind="props"
@@ -424,28 +424,28 @@
                       @click.stop="executeUnsnooze(item.raw || item)"
                     />
                     <v-list-item
-                      v-if="(item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link)"
+                      v-if="getSafeExternalUrl((item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link))"
                       prepend-icon="mdi-book-open-page-variant"
                       title="Documentation"
-                      :href="(item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link)"
+                      :href="getSafeExternalUrl((item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link))"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
                     />
                     <v-list-item
-                      v-if="(item.raw ? item.raw.updateAvailable : item.updateAvailable) && ((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
+                      v-if="(item.raw ? item.raw.updateAvailable : item.updateAvailable) && getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
                       prepend-icon="mdi-history"
                       :title="'Release notes (' + getNewVersion(item.raw || item) + ')'"
-                      :href="(item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                      :href="getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
                     />
                     <v-list-item
-                      v-else-if="item.raw ? item.raw.changelogUrl : item.changelogUrl"
+                      v-else-if="getSafeExternalUrl(item.raw ? item.raw.changelogUrl : item.changelogUrl)"
                       prepend-icon="mdi-history"
                       title="Changelog"
-                      :href="item.raw ? item.raw.changelogUrl : item.changelogUrl"
+                      :href="getSafeExternalUrl(item.raw ? item.raw.changelogUrl : item.changelogUrl)"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
@@ -759,6 +759,7 @@ import { getRegistryProviderIcon } from "@/services/registry";
 import { getUser } from "@/services/auth";
 import { eventService } from "@/services/event";
 import { copyToClipboard } from "@/services/clipboard";
+import { getSafeExternalUrl } from "@/services/url";
 import {
   formatCurrentVersion,
   formatNewVersion,
@@ -1119,21 +1120,7 @@ export default defineComponent({
 
   methods: {
     getRegistryProviderIcon,
-
-    getSafeExternalUrl(raw?: string): string | undefined {
-      if (!raw || typeof raw !== "string") return undefined;
-      const trimmed = raw.trim();
-      if (!trimmed) return undefined;
-      try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          return undefined;
-        }
-        return parsed.href;
-      } catch {
-        return undefined;
-      }
-    },
+    getSafeExternalUrl,
 
     getUpstreamTooltip(url?: string): string {
       const safeUrl = this.getSafeExternalUrl(url);

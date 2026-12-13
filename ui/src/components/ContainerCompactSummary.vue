@@ -48,7 +48,7 @@
         <dt>New digest</dt><dd>{{ available.fullDigest }}</dd>
       </template>
     </dl>
-    <a v-if="releaseNotes" class="text-primary d-inline-flex align-center ga-1 mt-2 py-1" :href="releaseNotes" target="_blank" rel="noopener noreferrer">
+    <a v-if="safeReleaseNotes" class="text-primary d-inline-flex align-center ga-1 mt-2 py-1" :href="safeReleaseNotes" target="_blank" rel="noopener noreferrer">
       {{ available ? 'Release notes' : 'Changelog' }}
     </a>
   </details>
@@ -58,6 +58,7 @@
 import { computed } from "vue";
 import IconRenderer from "@/components/IconRenderer.vue";
 import type { FormattedCurrentVersion, FormattedNewVersion } from "@/services/version";
+import { getSafeExternalUrl } from "@/services/url";
 
 const props = defineProps<{
   name: string;
@@ -73,11 +74,12 @@ const props = defineProps<{
   releaseNotes?: string;
 }>();
 
+const safeReleaseNotes = computed(() => getSafeExternalUrl(props.releaseNotes));
 const hasMetadata = computed(() => Boolean(
   props.watcher || props.registry || props.stack || props.upstream ||
   props.available?.isRebuild || props.available?.fullDigest
 ));
-const hasDetails = computed(() => hasMetadata.value || Boolean(props.releaseNotes));
+const hasDetails = computed(() => hasMetadata.value || Boolean(safeReleaseNotes.value));
 
 defineEmits<{ open: [] }>();
 </script>

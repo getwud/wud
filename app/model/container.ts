@@ -7,20 +7,41 @@ import * as tag from '../tag';
 
 const log = logger.child({ component: 'model-container' });
 
-const uriSchema = joi.string().uri();
 const httpUriSchema = joi.string().uri({ scheme: ['http', 'https'] });
 
 /**
- * Validate whether a string is a valid URI.
+ * Validate whether a string is a valid HTTP(S) URI.
  *
  * @param uri string | undefined | null
  * @returns boolean
  */
 export function isValidUri(uri: string | undefined | null): boolean {
-    if (!uri || typeof uri !== 'string' || uri.trim() === '') {
+    if (!uri || typeof uri !== 'string') {
         return false;
     }
-    return !uriSchema.validate(uri.trim()).error;
+    const trimmed = uri.trim();
+    if (trimmed === '') {
+        return false;
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+            return false;
+        }
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return false;
+    }
+    if (!parsed.hostname || parsed.username !== '' || parsed.password !== '') {
+        return false;
+    }
+    return !httpUriSchema.validate(trimmed).error;
 }
 
 /**
@@ -271,9 +292,9 @@ const schema = joi.object({
     status: joi.string().default('unknown'),
     watcher: joi.string().min(1).required(),
     isOfficial: joi.boolean().default(false),
-    documentationUrl: joi.string().uri().optional().allow(''),
-    changelogUrl: joi.string().uri().optional().allow(''),
-    upstreamUrl: joi.string().uri().optional().allow(''),
+    documentationUrl: httpUriSchema.optional().allow(''),
+    changelogUrl: httpUriSchema.optional().allow(''),
+    upstreamUrl: httpUriSchema.optional().allow(''),
     stack: joi.string().allow('').optional(),
     delay: joi.string().allow('', null).optional(),
     isCoolingDown: joi.boolean().default(false),
@@ -283,7 +304,7 @@ const schema = joi.object({
     excludeTags: joi.string(),
     transformTags: joi.string(),
     linkTemplate: joi.string(),
-    link: joi.string(),
+    link: httpUriSchema.optional().allow(''),
     triggerInclude: joi.string(),
     triggerExclude: joi.string(),
     snoozedVersion: joi.string().allow('', null).optional(),
@@ -339,8 +360,8 @@ const schema = joi.object({
         indexDigest: joi.string(),
         created: joi.string().isoDate(),
         version: joi.string(),
-        link: joi.string(),
-        changelogUrl: joi.string().uri().optional().allow(''),
+        link: httpUriSchema.optional().allow(''),
+        changelogUrl: httpUriSchema.optional().allow(''),
         preloaded: joi.boolean().optional(),
         candidates: joi
             .object({
@@ -799,17 +820,38 @@ export function resolveContainerMetadata(container: Container): Container {
     }
     container.changelogUrl = resolvedChangelog || undefined;
 
-    if (container.result && container.result.tag && rawChangelog) {
-        let candidateChangelog = renderLinkTemplate(
-            rawChangelog,
-            container,
-            container.result.tag,
-        );
-        if (candidateChangelog && !isValidUri(candidateChangelog)) {
-            candidateChangelog = undefined;
+    if (container.result) {
+        if (container.result.tag && rawChangelog) {
+            let candidateChangelog = renderLinkTemplate(
+                rawChangelog,
+                container,
+                container.result.tag,
+            );
+            if (candidateChangelog && !isValidUri(candidateChangelog)) {
+                candidateChangelog = undefined;
+            }
+            if (candidateChangelog) {
+                container.result.changelogUrl = candidateChangelog;
+            }
         }
-        if (candidateChangelog) {
-            container.result.changelogUrl = candidateChangelog;
+        if (
+            container.result.changelogUrl &&
+            !isValidUri(container.result.changelogUrl)
+        ) {
+            container.result.changelogUrl = undefined;
+        }
+        const resultLinkDescriptor = Object.getOwnPropertyDescriptor(
+            container.result,
+            'link',
+        );
+        if (
+            (!resultLinkDescriptor ||
+                resultLinkDescriptor.writable ||
+                resultLinkDescriptor.set) &&
+            container.result.link &&
+            !isValidUri(container.result.link)
+        ) {
+            container.result.link = undefined;
         }
     }
 
@@ -898,13 +940,19 @@ export function resolveContainerMetadata(container: Container): Container {
     container.documentationUrl = resolvedDoc || undefined;
 
     // 5. Historical link fallback: documentationUrl || upstreamUrl || link
-    if (!container.linkTemplate) {
-        const descriptor = Object.getOwnPropertyDescriptor(container, 'link');
-        if (!descriptor || descriptor.writable || descriptor.set) {
+    const descriptor = Object.getOwnPropertyDescriptor(container, 'link');
+    if (!descriptor || descriptor.writable || descriptor.set) {
+        if (!container.linkTemplate) {
+            const validExistingLink =
+                typeof container.link === 'string' && isValidUri(container.link)
+                    ? container.link.trim()
+                    : undefined;
             container.link =
                 container.documentationUrl ||
                 container.upstreamUrl ||
-                container.link;
+                validExistingLink;
+        } else if (container.link && !isValidUri(container.link)) {
+            container.link = undefined;
         }
     }
 
@@ -920,11 +968,12 @@ function getLink(container: Container, originalTagValue: string) {
     if (!container || !container.linkTemplate) {
         return undefined;
     }
-    return renderLinkTemplate(
+    const rendered = renderLinkTemplate(
         container.linkTemplate,
         container,
         originalTagValue,
     );
+    return rendered && isValidUri(rendered) ? rendered : undefined;
 }
 
 /**
@@ -1106,8 +1155,13 @@ function addLinkProperty(container: Container) {
                 // No-op setter to avoid 'only a getter' errors
             },
         });
-    } else if (!container.link) {
+    } else {
+        const validExistingLink =
+            typeof container.link === 'string' && isValidUri(container.link)
+                ? container.link.trim()
+                : undefined;
         container.link =
+            validExistingLink ||
             container.documentationUrl ||
             container.upstreamUrl ||
             container.changelogUrl;
@@ -1120,6 +1174,10 @@ function addLinkProperty(container: Container) {
         );
         const rawResultLink =
             descriptor && !descriptor.get ? descriptor.value : undefined;
+        const validRawResultLink =
+            typeof rawResultLink === 'string' && isValidUri(rawResultLink)
+                ? rawResultLink.trim()
+                : undefined;
 
         Object.defineProperty(container.result, 'link', {
             enumerable: true,
@@ -1131,7 +1189,7 @@ function addLinkProperty(container: Container) {
                         : undefined) ||
                     container.result?.changelogUrl ||
                     container.changelogUrl ||
-                    rawResultLink
+                    validRawResultLink
                 );
             },
             set(_val: string) {

@@ -106,13 +106,13 @@
           {{ $filters.dateTime(result.created) }}
         </v-list-item-subtitle>
       </v-list-item>
-      <v-list-item v-if="result.link">
+      <v-list-item v-if="safeResultLink">
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-link</v-icon>
         </template>
         <v-list-item-title>Link</v-list-item-title>
         <v-list-item-subtitle
-          ><a :href="result.link" target="_blank">{{ result.link }}</a>
+          ><a :href="safeResultLink" target="_blank" rel="noopener noreferrer">{{ safeResultLink }}</a>
         </v-list-item-subtitle>
       </v-list-item>
       <v-list-item v-if="result.digest">
@@ -166,6 +166,7 @@
 <script lang="ts">
 import { defineComponent } from "vue";
 import { copyToClipboard } from "@/services/clipboard";
+import { getSafeExternalUrl } from "@/services/url";
 
 export default defineComponent({
   emits: ["override-cooldown"],
@@ -213,6 +214,9 @@ export default defineComponent({
     },
   },
   computed: {
+    safeResultLink(): string | undefined {
+      return getSafeExternalUrl(this.result?.link);
+    },
     updateKindFormatted() {
       let kind = "Unknown";
       if (this.updateKind) {
