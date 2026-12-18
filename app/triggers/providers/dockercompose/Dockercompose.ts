@@ -128,6 +128,16 @@ function formatImageReplacement(
 }
 
 /**
+ * Return true if the image reference (without digest) includes an explicit tag.
+ */
+function hasExplicitTag(imageRef: string): boolean {
+    const lastSlash = imageRef.lastIndexOf('/');
+    const lastPart =
+        lastSlash !== -1 ? imageRef.substring(lastSlash + 1) : imageRef;
+    return lastPart.includes(':');
+}
+
+/**
  * Match a compose service image against a container image, supporting:
  * - standard images (repo:tag)
  * - digest-pinned images with tag (repo:tag@sha256:...)
@@ -156,49 +166,48 @@ function isMatchingServiceImage(
 
     // Handle digest-pinned image: e.g. "repo:tag@sha256:..." or "repo@sha256:..."
     const atIndex = serviceImage.indexOf('@');
-    if (atIndex !== -1) {
-        const imageWithoutDigest = serviceImage.substring(0, atIndex);
-        const digest = serviceImage.substring(atIndex + 1);
-
-        if (
+    if (atIndex === -1) {
+        return Boolean(
             currentImage &&
-            imageWithoutDigest &&
-            imageWithoutDigest.includes(currentImage)
+            !hasExplicitTag(serviceImage) &&
+            `${serviceImage}:latest`.includes(currentImage),
+        );
+    }
+
+    const imageWithoutDigest = serviceImage.substring(0, atIndex);
+    const digest = serviceImage.substring(atIndex + 1);
+
+    if (
+        currentImage &&
+        imageWithoutDigest &&
+        imageWithoutDigest.includes(currentImage)
+    ) {
+        return true;
+    }
+
+    if (
+        currentImage &&
+        !hasExplicitTag(imageWithoutDigest) &&
+        `${imageWithoutDigest}:latest`.includes(currentImage)
+    ) {
+        return true;
+    }
+
+    // Check matching by repository name and/or digest
+    const repoFullName = registry?.getImageFullName
+        ? registry.getImageFullName(container.image, '').replace(/:$/, '')
+        : container.image?.name;
+
+    if (repoFullName && imageWithoutDigest.includes(repoFullName)) {
+        if (
+            digest &&
+            (digest === container.image?.digest?.repo ||
+                digest === container.image?.digest?.value)
         ) {
             return true;
         }
-
-        // Check if imageWithoutDigest has no tag (e.g. "repo" or "host:5000/repo")
-        const lastSlash = imageWithoutDigest.lastIndexOf('/');
-        const lastPart =
-            lastSlash !== -1
-                ? imageWithoutDigest.substring(lastSlash + 1)
-                : imageWithoutDigest;
-
-        if (!lastPart.includes(':')) {
-            // Implied :latest
-            const imageWithLatest = `${imageWithoutDigest}:latest`;
-            if (currentImage && imageWithLatest.includes(currentImage)) {
-                return true;
-            }
-        }
-
-        // Check matching by repository name and/or digest
-        const repoFullName = registry?.getImageFullName
-            ? registry.getImageFullName(container.image, '').replace(/:$/, '')
-            : container.image?.name;
-
-        if (repoFullName && imageWithoutDigest.includes(repoFullName)) {
-            if (
-                digest &&
-                (digest === container.image?.digest?.repo ||
-                    digest === container.image?.digest?.value)
-            ) {
-                return true;
-            }
-            if (!lastPart.includes(':')) {
-                return true;
-            }
+        if (!hasExplicitTag(imageWithoutDigest)) {
+            return true;
         }
     }
 
