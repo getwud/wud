@@ -38,7 +38,14 @@ test('normalizeImage with configuration.url should use configured url', () => {
 
 testRegistryProvider(Jfrog, validConfig, {
     matchingUrls: ['myorg.jfrog.io', 'sub.myorg.jfrog.io'],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'jfrog.com'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'jfrog.com',
+        'eviljfrog.io',
+        'evil-jfrog.io',
+        'jfrogXio',
+    ],
     sampleImage: {
         input: {
             name: 'my-repo/my-app',

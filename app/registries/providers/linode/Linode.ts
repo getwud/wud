@@ -5,7 +5,7 @@ import { ContainerImage } from '../../../model/container';
  * Linode / Akamai Container Registry integration.
  */
 class Linode extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?linode\.com$/;
+    protected registryPattern = /^(?:.+\.)?linode\.com$/;
 
     getConfigurationSchema() {
         return this.joi.alternatives([

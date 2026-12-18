@@ -433,7 +433,13 @@ describe('getTags with semver cursor optimization', () => {
 
 testRegistryProvider(Ghcr, validConfig, {
     matchingUrls: ['ghcr.io'],
-    nonMatchingUrls: ['docker.io'],
+    nonMatchingUrls: [
+        'docker.io',
+        'evilghcr.io',
+        'evil-ghcr.io',
+        'ghcrXio',
+        '.ghcr.io',
+    ],
     sampleImage: {
         input: {
             name: 'user/repo',

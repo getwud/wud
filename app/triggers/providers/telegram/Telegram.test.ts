@@ -1018,3 +1018,160 @@ describe('HTML messageformat rendering', () => {
         },
     );
 });
+
+describe('disablelinkpreview configuration and payload', () => {
+    test('validateConfiguration should default disablelinkpreview to false and accept boolean values', () => {
+        const validatedDefault =
+            telegram.validateConfiguration(configurationValid);
+        expect(validatedDefault.disablelinkpreview).toBe(false);
+
+        const validatedTrue = telegram.validateConfiguration({
+            ...configurationValid,
+            disablelinkpreview: true,
+        });
+        expect(validatedTrue.disablelinkpreview).toBe(true);
+
+        const validatedFalse = telegram.validateConfiguration({
+            ...configurationValid,
+            disablelinkpreview: false,
+        });
+        expect(validatedFalse.disablelinkpreview).toBe(false);
+
+        const validatedStringTrue = telegram.validateConfiguration({
+            ...configurationValid,
+            disablelinkpreview: 'true',
+        });
+        expect(validatedStringTrue.disablelinkpreview).toBe(true);
+
+        const validatedStringFalse = telegram.validateConfiguration({
+            ...configurationValid,
+            disablelinkpreview: 'false',
+        });
+        expect(validatedStringFalse.disablelinkpreview).toBe(false);
+    });
+
+    test('validateConfiguration should throw when disablelinkpreview is invalid', () => {
+        expect(() => {
+            telegram.validateConfiguration({
+                ...configurationValid,
+                disablelinkpreview: 'invalid',
+            });
+        }).toThrow(ValidationError);
+
+        expect(() => {
+            telegram.validateConfiguration({
+                ...configurationValid,
+                disablelinkpreview: 123,
+            });
+        }).toThrow(ValidationError);
+    });
+
+    test('sendMessage should omit link_preview_options by default and when disablelinkpreview is false', async () => {
+        telegram.configuration = { ...configurationValid };
+        await (telegram as any).sendMessage('Test Body');
+
+        expect(mockedPost).toHaveBeenLastCalledWith(
+            'https://api.telegram.org/bottoken/sendMessage',
+            {
+                chat_id: configurationValid.chatid,
+                text: 'Test Body',
+                parse_mode: 'MarkdownV2',
+            },
+            undefined,
+        );
+        expect(mockedPost.mock.calls[0][1]).not.toHaveProperty(
+            'link_preview_options',
+        );
+
+        mockedPost.mockClear();
+        telegram.configuration = {
+            ...configurationValid,
+            disablelinkpreview: false,
+        };
+        await (telegram as any).sendMessage('Test Body');
+
+        expect(mockedPost).toHaveBeenLastCalledWith(
+            'https://api.telegram.org/bottoken/sendMessage',
+            {
+                chat_id: configurationValid.chatid,
+                text: 'Test Body',
+                parse_mode: 'MarkdownV2',
+            },
+            undefined,
+        );
+        expect(mockedPost.mock.calls[0][1]).not.toHaveProperty(
+            'link_preview_options',
+        );
+    });
+
+    test('sendMessage should include link_preview_options when disablelinkpreview is true', async () => {
+        telegram.configuration = {
+            ...configurationValid,
+            disablelinkpreview: true,
+        };
+        await (telegram as any).sendMessage('Test Body');
+
+        expect(mockedPost).toHaveBeenCalledWith(
+            'https://api.telegram.org/bottoken/sendMessage',
+            {
+                chat_id: configurationValid.chatid,
+                text: 'Test Body',
+                parse_mode: 'MarkdownV2',
+                link_preview_options: { is_disabled: true },
+            },
+            undefined,
+        );
+    });
+
+    test('trigger, triggerBatch, and triggerRollback should include link_preview_options when disablelinkpreview is true', async () => {
+        telegram.configuration = {
+            ...configurationValid,
+            disablelinkpreview: true,
+        };
+        const container: Container = {
+            name: 'nginx',
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.26.0',
+                remoteValue: '1.27.0',
+            },
+            result: {
+                link: 'https://github.com/org/repo/releases/tag/1.27.0',
+            },
+        } as Container;
+
+        await telegram.trigger(container);
+        expect(mockedPost).toHaveBeenLastCalledWith(
+            'https://api.telegram.org/bottoken/sendMessage',
+            expect.objectContaining({
+                link_preview_options: { is_disabled: true },
+            }),
+            undefined,
+        );
+
+        await telegram.triggerBatch([container]);
+        expect(mockedPost).toHaveBeenLastCalledWith(
+            'https://api.telegram.org/bottoken/sendMessage',
+            expect.objectContaining({
+                link_preview_options: { is_disabled: true },
+            }),
+            undefined,
+        );
+
+        await telegram.triggerRollback({
+            scope: 'container',
+            status: 'succeeded',
+            container,
+            oldImageRef: 'nginx:1.26.0',
+            newImageRef: 'nginx:1.27.0',
+            reason: 'healthcheck failed',
+        });
+        expect(mockedPost).toHaveBeenLastCalledWith(
+            'https://api.telegram.org/bottoken/sendMessage',
+            expect.objectContaining({
+                link_preview_options: { is_disabled: true },
+            }),
+            undefined,
+        );
+    });
+});

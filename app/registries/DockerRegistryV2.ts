@@ -458,6 +458,34 @@ export class DockerRegistryV2 extends Registry {
             return undefined;
         }
 
+        let realmUrl: URL;
+        try {
+            realmUrl = new URL(effectiveChallenge.realm);
+        } catch {
+            throw new Error(
+                `Invalid Bearer authentication realm URL: "${effectiveChallenge.realm}"`,
+            );
+        }
+        if (realmUrl.protocol !== 'http:' && realmUrl.protocol !== 'https:') {
+            throw new Error(
+                `Unsupported Bearer authentication realm protocol: "${realmUrl.protocol}"`,
+            );
+        }
+        let parsedRegistryUrl: URL | undefined;
+        try {
+            parsedRegistryUrl = new URL(registryUrl);
+        } catch {
+            parsedRegistryUrl = undefined;
+        }
+        if (
+            parsedRegistryUrl?.protocol === 'https:' &&
+            realmUrl.protocol === 'http:'
+        ) {
+            throw new Error(
+                `Refusing HTTPS to HTTP downgrade for Bearer authentication realm: "${effectiveChallenge.realm}"`,
+            );
+        }
+
         const query = new URLSearchParams();
         if (effectiveChallenge.service) {
             query.set('service', effectiveChallenge.service);

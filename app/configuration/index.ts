@@ -93,12 +93,92 @@ export function getTriggerConfigurations() {
     return get('wud.trigger', wudEnvVars);
 }
 
+export const DEFAULT_REGISTRY_PROVIDERS = [
+    'alibaba',
+    'codeberg',
+    'docr',
+    'ecr',
+    'elastic',
+    'forgejo',
+    'gcr',
+    'ghcr',
+    'gitlab',
+    'harbor',
+    'hub',
+    'icr',
+    'jfrog',
+    'linode',
+    'lscr',
+    'nexus',
+    'ocir',
+    'proget',
+    'quay',
+    'scaleway',
+    'trueforge',
+] as const;
+
+const DEFAULT_REGISTRY_PROVIDER_SET: ReadonlySet<string> = new Set(
+    DEFAULT_REGISTRY_PROVIDERS,
+);
+
 /**
  * Get registry configurations.
  * @returns {*}
  */
 export function getRegistryConfigurations() {
-    return get('wud.registry', wudEnvVars);
+    const { ...providers } = get('wud.registry', wudEnvVars) as Record<
+        string,
+        unknown
+    >;
+    delete providers.defaults;
+    return providers;
+}
+
+/**
+ * Get default registry auto-registration configuration (WUD_REGISTRY_DEFAULTS).
+ * Returns `true` to register all built-in defaults, `false` to disable all,
+ * or a normalized array of allowed default provider names.
+ */
+export function getRegistryDefaults(): boolean | string[] {
+    const { defaults } = get('wud.registry', wudEnvVars) as {
+        defaults?: unknown;
+    };
+    const defaultsSchema = joi
+        .alternatives()
+        .try(
+            joi.boolean(),
+            joi
+                .string()
+                .trim()
+                .custom((value: string, helpers) => {
+                    const providers = value
+                        .split(',')
+                        .map((part) => part.trim().toLowerCase());
+                    if (providers.some((part) => part.length === 0)) {
+                        return helpers.message({
+                            custom: `WUD_REGISTRY_DEFAULTS contains an empty provider entry. Expected true, false, or a comma-separated list of built-in default providers (${DEFAULT_REGISTRY_PROVIDERS.join(', ')})`,
+                        });
+                    }
+                    const invalidProviders = providers.filter(
+                        (provider) =>
+                            !DEFAULT_REGISTRY_PROVIDER_SET.has(provider),
+                    );
+                    if (invalidProviders.length > 0) {
+                        return helpers.message({
+                            custom: `Unknown default registry provider(s) in WUD_REGISTRY_DEFAULTS: ${invalidProviders.join(', ')}. Allowed providers: ${DEFAULT_REGISTRY_PROVIDERS.join(', ')}`,
+                        });
+                    }
+                    return [...new Set(providers)];
+                }),
+        )
+        .default(true)
+        .label('WUD_REGISTRY_DEFAULTS');
+
+    const validation = defaultsSchema.validate(defaults);
+    if (validation.error) {
+        throw validation.error;
+    }
+    return validation.value;
 }
 
 /**

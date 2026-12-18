@@ -7,7 +7,7 @@ import { ContainerImage } from '../../../model/container';
  * Elastic Container Registry integration.
  */
 class Elastic extends DockerRegistryV2 {
-    protected registryPattern = /^(.*[.])?docker\.elastic\.co$/;
+    protected registryPattern = /^(?:.+\.)?docker\.elastic\.co$/;
 
     async init(): Promise<void> {
         if (

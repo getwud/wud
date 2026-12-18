@@ -5,6 +5,8 @@ description: Overview of container registry integrations and authentication in W
 
 import { RegistryGrid, RegistryCard } from '@site/src/components/RegistryCard';
 import { ConfigList, ConfigOption } from '@site/src/components/ConfigOption';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
 
 # Registries
 
@@ -15,6 +17,75 @@ To check matching images immediately after a push, configure [Registry Webhooks]
 :::tip[How WUD Resolves Registries]
 When WUD monitors a container (e.g. `redis:7-alpine` or `ghcr.io/owner/app:1.2.0`), it parses the image name to detect the target registry domain automatically.
 :::
+
+---
+
+## Default Registries
+
+By default, WUD automatically registers built-in anonymous `*.public` instances for all zero-config public registries. If you only pull images from a few registries, you can restrict or disable these built-in defaults with `WUD_REGISTRY_DEFAULTS`.
+
+<ConfigList>
+  <ConfigOption
+    name="WUD_REGISTRY_DEFAULTS"
+    required={false}
+    type="boolean | string"
+    defaultValue="true"
+    supported={
+      <>
+        <code>true</code>, <code>false</code>, or a comma-separated list of built-in default provider names
+      </>
+    }>
+    Controls which built-in <code>*.public</code> default registries are automatically registered at startup. Set to <code>false</code> to disable all automatic defaults, or pass a comma-separated allow-list (case-insensitive, trimmed, e.g. <code>hub,ghcr,lscr</code>) to enable only those defaults. Unknown provider names fail validation at startup.
+  </ConfigOption>
+</ConfigList>
+
+Supported built-in default provider names: `alibaba`, `codeberg`, `docr`, `ecr`, `elastic`, `forgejo`, `gcr`, `ghcr`, `gitlab`, `harbor`, `hub`, `icr`, `jfrog`, `linode`, `lscr`, `nexus`, `ocir`, `proget`, `quay`, `scaleway`, `trueforge`.
+
+`WUD_REGISTRY_DEFAULTS` only controls auto-registration of built-in `*.public` defaults. Any explicitly configured `WUD_REGISTRY_{REGISTRY_TYPE}_{REGISTRY_NAME}_*` instance (including `WUD_REGISTRY_HUB_PUBLIC_*` when `WUD_REGISTRY_DEFAULTS=false`) is still registered.
+
+:::warning[Excluded Registries]
+Disabling defaults (or omitting a provider from the allow-list) causes containers from excluded registries to report `No Registry Provider found` unless an instance for that registry is explicitly configured.
+:::
+
+<Tabs>
+<TabItem value="docker-compose" label="Docker Compose">
+
+```yaml
+services:
+  whatsupdocker:
+    image: getwud/wud
+    ...
+    environment:
+      # Option 1: Register only selected built-in defaults
+      - WUD_REGISTRY_DEFAULTS=hub,ghcr,lscr
+
+      # Option 2: Disable all automatic defaults and configure only what you need
+      # - WUD_REGISTRY_DEFAULTS=false
+      # - WUD_REGISTRY_HUB_PUBLIC_LOGIN=myuser
+      # - WUD_REGISTRY_HUB_PUBLIC_TOKEN=mytoken
+```
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+```bash
+# Option 1: Register only selected built-in defaults
+docker run \
+  -e WUD_REGISTRY_DEFAULTS=hub,ghcr,lscr \
+  ...
+  getwud/wud
+
+# Option 2: Disable all automatic defaults and configure only what you need
+docker run \
+  -e WUD_REGISTRY_DEFAULTS=false \
+  -e WUD_REGISTRY_HUB_PUBLIC_LOGIN=myuser \
+  -e WUD_REGISTRY_HUB_PUBLIC_TOKEN=mytoken \
+  ...
+  getwud/wud
+```
+
+</TabItem>
+</Tabs>
 
 ---
 

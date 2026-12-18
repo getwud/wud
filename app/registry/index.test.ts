@@ -4,8 +4,11 @@ import Component from './Component';
 import * as prometheusWatcher from '../prometheus/watcher';
 
 jest.mock('../configuration', () => ({
+    DEFAULT_REGISTRY_PROVIDERS:
+        jest.requireActual('../configuration').DEFAULT_REGISTRY_PROVIDERS,
     getLogLevel: jest.fn(() => 'info'),
     getRegistryConfigurations: jest.fn(),
+    getRegistryDefaults: jest.fn(),
     getTriggerConfigurations: jest.fn(),
     getWatcherConfigurations: jest.fn(),
     getAuthenticationConfigurations: jest.fn(),
@@ -23,6 +26,7 @@ jest.mock('@kubernetes/client-node', () => ({
 }));
 
 let registries = {};
+let registryDefaults: boolean | string[] = true;
 let triggers = {};
 let watchers = {};
 let authentications = {};
@@ -30,12 +34,14 @@ let authentications = {};
 // Override the mocked functions
 // We need to cast to jest.Mock or assume they are mocks because of the factory above
 const mockGetRegistryConfigurations = configuration.getRegistryConfigurations;
+const mockGetRegistryDefaults = configuration.getRegistryDefaults;
 const mockGetTriggerConfigurations = configuration.getTriggerConfigurations;
 const mockGetWatcherConfigurations = configuration.getWatcherConfigurations;
 const mockGetAuthenticationConfigurations =
     configuration.getAuthenticationConfigurations;
 
 mockGetRegistryConfigurations.mockImplementation(() => registries);
+mockGetRegistryDefaults.mockImplementation(() => registryDefaults);
 mockGetTriggerConfigurations.mockImplementation(() => triggers);
 mockGetWatcherConfigurations.mockImplementation(() => watchers);
 mockGetAuthenticationConfigurations.mockImplementation(() => authentications);
@@ -46,12 +52,14 @@ beforeEach(async () => {
     jest.clearAllMocks();
     prometheusWatcher.init();
     registries = {};
+    registryDefaults = true;
     triggers = {};
     watchers = {};
     authentications = {};
 
     // Ensure default implementations return the variables
     mockGetRegistryConfigurations.mockImplementation(() => registries);
+    mockGetRegistryDefaults.mockImplementation(() => registryDefaults);
     mockGetTriggerConfigurations.mockImplementation(() => triggers);
     mockGetWatcherConfigurations.mockImplementation(() => watchers);
     mockGetAuthenticationConfigurations.mockImplementation(
@@ -212,6 +220,87 @@ test('registerRegistries should register all anonymous registries by default', a
         'scaleway.public',
         'trueforge.public',
     ]);
+});
+
+test('registerRegistries should register no default registries when WUD_REGISTRY_DEFAULTS=false', async () => {
+    registryDefaults = false;
+    await registry.testable_registerRegistries();
+    expect(Object.keys(registry.getState().registry)).toEqual([]);
+});
+
+test('registerRegistries should register only allowed default registries when WUD_REGISTRY_DEFAULTS is an allow-list', async () => {
+    registryDefaults = ['hub', 'ghcr', 'lscr'];
+    await registry.testable_registerRegistries();
+    expect(Object.keys(registry.getState().registry).sort()).toEqual([
+        'ghcr.public',
+        'hub.public',
+        'lscr.public',
+    ]);
+});
+
+test('registerRegistries should still register explicitly configured registries (including *.public) when WUD_REGISTRY_DEFAULTS=false', async () => {
+    registryDefaults = false;
+    registries = {
+        hub: {
+            public: {
+                login: 'myuser',
+                token: 'mytoken',
+            },
+            private: {
+                login: 'privuser',
+                token: 'privtoken',
+            },
+        },
+        custom: {
+            local: {
+                url: 'https://registry.example.com',
+            },
+        },
+    };
+    await registry.testable_registerRegistries();
+    const registered = registry.getState().registry;
+    expect(Object.keys(registered).sort()).toEqual([
+        'custom.local',
+        'hub.private',
+        'hub.public',
+    ]);
+    expect(registered['hub.public'].configuration.login).toBe('myuser');
+    expect(registered['hub.private'].configuration.login).toBe('privuser');
+});
+
+test('registerRegistries should merge allow-listed defaults with explicitly configured instances', async () => {
+    registryDefaults = ['ghcr'];
+    registries = {
+        ghcr: {
+            public: {
+                username: 'ghuser',
+                token: 'ghtoken',
+            },
+        },
+        hub: {
+            private: {
+                login: 'myuser',
+                token: 'mytoken',
+            },
+        },
+    };
+    await registry.testable_registerRegistries();
+    const registered = registry.getState().registry;
+    expect(Object.keys(registered).sort()).toEqual([
+        'ghcr.public',
+        'hub.private',
+    ]);
+    expect(registered['ghcr.public'].configuration.username).toBe('ghuser');
+    expect(registered['hub.public']).toBeUndefined();
+});
+
+test('registerRegistries should propagate validation errors from getRegistryDefaults without swallowing them', async () => {
+    mockGetRegistryDefaults.mockImplementation(() => {
+        throw new Error('Unknown default registry provider(s): invalid');
+    });
+    await expect(registry.testable_registerRegistries()).rejects.toThrow(
+        'Unknown default registry provider(s): invalid',
+    );
 });
 
 test('registerRegistries should warn when registration errors occur', async () => {

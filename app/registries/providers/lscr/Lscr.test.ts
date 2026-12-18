@@ -230,7 +230,13 @@ describe('Lscr semvercursor configuration and tag retrieval', () => {
 
 testRegistryProvider(Lscr, validConfig, {
     matchingUrls: ['lscr.io'],
-    nonMatchingUrls: ['wrong.io'],
+    nonMatchingUrls: [
+        'wrong.io',
+        'evillscr.io',
+        'evil-lscr.io',
+        'lscrXio',
+        '.lscr.io',
+    ],
     sampleImage: {
         input: {
             name: 'test/image',

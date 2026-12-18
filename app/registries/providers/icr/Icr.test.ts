@@ -28,7 +28,14 @@ testRegistryProvider(Icr, validConfig, {
         'de.icr.io',
         'au.icr.io',
     ],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'ibm.com'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'ibm.com',
+        'evilicr.io',
+        'evil-icr.io',
+        'icrXio',
+    ],
     sampleImage: {
         input: {
             name: 'my-ns/my-app',

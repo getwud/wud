@@ -24,6 +24,10 @@ describe('Docker Hub Registry tests', () => {
         expect(hub.match('docker.io')).toBe(true);
         expect(hub.match(undefined)).toBe(true);
         expect(hub.match('other.registry.com')).toBe(false);
+        expect(hub.match('evildocker.io')).toBe(false);
+        expect(hub.match('evil-docker.io')).toBe(false);
+        expect(hub.match('dockerXio')).toBe(false);
+        expect(hub.match('.docker.io')).toBe(false);
     });
 
     test('should normalize image name for official images', async () => {

@@ -11,7 +11,9 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 - ⚠️ [TRIGGER] Block label-defined cross-container `exec` hooks (`target != self`) by default and restrict label-defined `type=trigger` hooks to enabled non-mutating notification triggers (blocking `command`, `docker`, `dockercompose`, and `nomad`); set `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS=true` (or `WUD_TRIGGER_DOCKERCOMPOSE_{name}_ALLOWCROSSCONTAINERHOOKS=true`) to opt back into cross-container label hooks (operator-configured global hooks are unaffected)
 - 🚀 [CORE] Auto-discover container upstream source and documentation links from OCI (`org.opencontainers.image.source`, `org.opencontainers.image.documentation`, `org.opencontainers.image.url`) and legacy (`org.label-schema.vcs-url`) image labels with strict HTTP(S) URL sanitization (refs #1620)
+- 🚀 [REGISTRY] Add `WUD_REGISTRY_DEFAULTS` to disable or allow-list built-in `*.public` default registries (fixes #1649)
 - 🚀 [TRIGGER] Add `WUD_TRIGGER_DOCKER_{name}_ALLOWLABELHOOKS` and `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS` (and `DOCKERCOMPOSE` equivalents) to control label-defined update hook execution
+- 🚀 [TRIGGER] Support disabling link previews in the Telegram trigger via `WUD_TRIGGER_TELEGRAM_{trigger_name}_DISABLELINKPREVIEW` (fixes #1656)
 - 🚀 [TRIGGER] Support self-update over socket proxy, TCP, and mTLS watchers (`WUD_WATCHER_{name}_HOST`) without mounting the Docker socket (#1647)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting
 - 🚀 [UI] Add configurable default items per page via `WUD_SERVER_UI_ITEMSPERPAGE` and user preference persistence (#1640)
@@ -20,6 +22,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [WATCHER] Add `WUD_WATCHER_{watcher_name}_DELAYFROM` and the `wud.watch.delay.from` label to start the update cool-down when WUD first detects the update instead of at the image creation date (Docker and Swarm watchers; `watch.delay.from` label on Swarm services)
 - 🚀 [WATCHER] Configure Docker tag filters centrally per container name with `CONTAINERTAGS`.
 - 🐛 [CORE] Restrict container link URLs (`wud.link.*`, `linkTemplate`, `link`, `result.link`, `documentationUrl`, `changelogUrl`, `upstreamUrl`, `result.changelogUrl`) to `http:` and `https:` schemes and sanitize all external `:href` bindings in the UI
+- 🐛 [REGISTRY] Enforce same-origin validation on pagination links and harden registry URL, Bearer realm, domain matching, and OCI digest handling
 - 🐛 [REGISTRY] Include the current running tag in GHCR/LSCR/TrueForge semver cursor tag results, scope the cursor tag cache per tag, and expose `semvercursor` configuration on LSCR and TrueForge registries (fixes #1614)
 - 🐛 [TRIGGER] Handle Docker Engine HTTP 304 `container already stopped` errors during Docker and Docker Compose rollback so already-stopped replacement containers do not abort rollback (fixes #1630)
 - 🐛 [TRIGGER] Live-verify container label provenance before Docker, Docker Compose, and Nomad trigger actions, strip sensitive labels from newly pulled images during container recreation, and enforce a fail-closed self-container guard on `exec` hooks

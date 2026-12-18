@@ -37,7 +37,14 @@ test('normalizeImage with configuration.url should use configured url', () => {
 
 testRegistryProvider(Linode, validConfig, {
     matchingUrls: ['registry.mycluster.linode.com', 'linode.com'],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'akamai.org'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'akamai.org',
+        'evillinode.com',
+        'evil-linode.com',
+        'linodeXcom',
+    ],
     sampleImage: {
         input: {
             name: 'my-project/service',

@@ -726,6 +726,77 @@ describe('DockerRegistryV2 base class tests', () => {
                 }),
             );
         });
+
+        test('should reject invalid Bearer realm URL without making HTTP request', async () => {
+            await expect(
+                registry.getBearerToken(
+                    image,
+                    'https://registry.example.com',
+                    credentials,
+                    { realm: 'not-a-valid-url' },
+                ),
+            ).rejects.toThrow(/Invalid Bearer authentication realm URL/);
+            expect(axios).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['file protocol', 'file:///etc/passwd'],
+            ['ftp protocol', 'ftp://auth.example.com/token'],
+            ['javascript protocol', 'javascript:alert(1)'],
+        ])(
+            'should reject non-HTTP(S) Bearer realm (%s) without making HTTP request',
+            async (_label, realm) => {
+                await expect(
+                    registry.getBearerToken(
+                        image,
+                        'https://registry.example.com',
+                        credentials,
+                        { realm },
+                    ),
+                ).rejects.toThrow(
+                    /Unsupported Bearer authentication realm protocol/,
+                );
+                expect(axios).not.toHaveBeenCalled();
+            },
+        );
+
+        test('should refuse HTTPS to HTTP downgrade for Bearer realm without making HTTP request', async () => {
+            await expect(
+                registry.getBearerToken(
+                    image,
+                    'https://registry.example.com',
+                    credentials,
+                    {
+                        realm: 'http://auth.example.com/token',
+                        service: 'registry.example.com',
+                    },
+                ),
+            ).rejects.toThrow(/Refusing HTTPS to HTTP downgrade/);
+            expect(axios).not.toHaveBeenCalled();
+        });
+
+        test('should allow HTTP Bearer realm for local HTTP registries', async () => {
+            axios.mockResolvedValueOnce({
+                data: { token: 'local-http-token' },
+            });
+
+            const token = await registry.getBearerToken(
+                image,
+                'http://localhost:5000',
+                credentials,
+                {
+                    realm: 'http://localhost:5001/token',
+                    service: 'localhost:5000',
+                },
+            );
+
+            expect(token).toBe('local-http-token');
+            expect(axios).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    url: 'http://localhost:5001/token?service=localhost%3A5000&scope=repository%3Afoo%2Fbar%3Apull',
+                }),
+            );
+        });
     });
 
     describe('getAnonymousBearerToken', () => {
