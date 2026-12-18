@@ -12,9 +12,11 @@ export type UserRole = 'admin' | 'rw' | 'ro';
 export type UserProvider = 'local' | 'oidc';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
+export type ItemsPerPageValue = 10 | 25 | 50 | 100 | -1;
 
 export interface UserPreferences {
     theme?: ThemePreference;
+    itemsPerPage?: ItemsPerPageValue;
     [key: string]: any;
 }
 

@@ -10,6 +10,9 @@ export const mockServer = {
     feature: {
       delete: true,
     },
+    ui: {
+      itemsperpage: 10,
+    },
   },
 };
 

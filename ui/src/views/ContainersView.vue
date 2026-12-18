@@ -771,6 +771,7 @@ import {
 } from "@/services/version";
 import { defineComponent } from "vue";
 import { useLayout } from "vuetify";
+import { useItemsPerPage } from "@/composables/useItemsPerPage";
 
 export default defineComponent({
   components: {
@@ -788,23 +789,11 @@ export default defineComponent({
 
   setup() {
     const { mainRect } = useLayout();
-    return { mainRect };
+    const { itemsPerPage } = useItemsPerPage();
+    return { mainRect, itemsPerPage };
   },
 
   data() {
-    let itemsPerPage = 10;
-    try {
-      const saved = localStorage.getItem("itemsPerPage") || localStorage.itemsPerPage;
-      if (saved) {
-        const parsed = parseInt(saved, 10);
-        if (!isNaN(parsed)) {
-          itemsPerPage = parsed;
-        }
-      }
-    } catch {
-      // ignore
-    }
-
     return {
       containers: [] as any[],
       registrySelected: "",
@@ -816,7 +805,6 @@ export default defineComponent({
       groupByLabel: "",
       oldestFirst: false,
       currentUser: null as any,
-      itemsPerPage,
       
       drawerOpen: false,
       selectedContainer: null as any,
@@ -846,13 +834,6 @@ export default defineComponent({
       // containers that disappeared or no longer have an update. In-place SSE
       // updates do not reach this shallow watcher and prune explicitly.
       this.pruneSelection();
-    },
-    itemsPerPage(val: number) {
-      try {
-        localStorage.setItem("itemsPerPage", String(val));
-      } catch {
-        // ignore
-      }
     },
   },
 

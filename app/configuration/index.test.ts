@@ -103,8 +103,46 @@ test('getServerConfiguration should return configured api (new vars)', async () 
         },
         port: 4000,
         tls: {},
+        ui: {
+            itemsperpage: 10,
+        },
     });
 });
+
+test.each([
+    ['10', 10],
+    ['25', 25],
+    ['50', 50],
+    ['100', 100],
+    ['-1', -1],
+    ['all', -1],
+    ['ALL', -1],
+    [' All ', -1],
+])(
+    'getServerConfiguration should accept WUD_SERVER_UI_ITEMSPERPAGE=%s and resolve to %s',
+    async (envValue, expected) => {
+        configuration.wudEnvVars.WUD_SERVER_UI_ITEMSPERPAGE = envValue;
+        try {
+            expect(configuration.getServerConfiguration().ui).toStrictEqual({
+                itemsperpage: expected,
+            });
+        } finally {
+            delete configuration.wudEnvVars.WUD_SERVER_UI_ITEMSPERPAGE;
+        }
+    },
+);
+
+test.each(['15', '0', '-2', 'invalid'])(
+    'getServerConfiguration should reject invalid WUD_SERVER_UI_ITEMSPERPAGE=%s',
+    async (envValue) => {
+        configuration.wudEnvVars.WUD_SERVER_UI_ITEMSPERPAGE = envValue;
+        try {
+            expect(() => configuration.getServerConfiguration()).toThrow();
+        } finally {
+            delete configuration.wudEnvVars.WUD_SERVER_UI_ITEMSPERPAGE;
+        }
+    },
+);
 
 test('getPublicUrl should return request origin when no basepath is configured', async () => {
     delete configuration.wudEnvVars.WUD_PUBLIC_URL;

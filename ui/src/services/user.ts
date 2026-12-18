@@ -2,12 +2,20 @@ import { url } from './base';
 import { ThemePreference } from './theme';
 import { isDemoMode, mockService } from './mock';
 
+export type ItemsPerPageValue = 10 | 25 | 50 | 100 | -1;
+
+export interface UserPreferences {
+  theme?: ThemePreference;
+  itemsPerPage?: ItemsPerPageValue;
+  [key: string]: any;
+}
+
 export interface UserItem {
   id: string;
   username: string;
   role: 'admin' | 'rw' | 'ro';
   provider: 'local' | 'oidc';
-  preferences?: { theme?: ThemePreference };
+  preferences?: UserPreferences;
   createdAt?: string;
   updatedAt?: string;
 }

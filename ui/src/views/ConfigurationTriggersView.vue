@@ -168,6 +168,7 @@ import IconRenderer from "@/components/IconRenderer.vue";
 import TriggerTestDialog from "@/components/TriggerTestDialog.vue";
 import { getAllTriggers, getTriggerIcon, getTriggerProviderIcon } from "@/services/trigger";
 import { getUser } from "@/services/auth";
+import { useItemsPerPage } from "@/composables/useItemsPerPage";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -178,20 +179,12 @@ export default defineComponent({
     TriggerTestDialog,
   },
 
-  data() {
-    let itemsPerPage = 10;
-    try {
-      const saved = localStorage.getItem("itemsPerPage") || localStorage.itemsPerPage;
-      if (saved) {
-        const parsed = parseInt(saved, 10);
-        if (!isNaN(parsed)) {
-          itemsPerPage = parsed;
-        }
-      }
-    } catch {
-      // ignore
-    }
+  setup() {
+    const { itemsPerPage } = useItemsPerPage();
+    return { itemsPerPage };
+  },
 
+  data() {
     return {
       triggers: [] as any[],
       search: "",
@@ -200,18 +193,7 @@ export default defineComponent({
       testDialogOpen: false,
       isLoading: false,
       currentUser: null as any,
-      itemsPerPage,
     };
-  },
-
-  watch: {
-    itemsPerPage(val: number) {
-      try {
-        localStorage.setItem("itemsPerPage", String(val));
-      } catch {
-        // ignore
-      }
-    },
   },
 
   async mounted() {

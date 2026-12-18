@@ -1,4 +1,5 @@
 import express from 'express';
+import joi from 'joi';
 import {
     getUserById,
     updateUser,
@@ -16,6 +17,14 @@ import {
 } from '../store/token';
 import { requireRole } from './rbac';
 import { rotateSession, SessionUser } from './auth';
+
+const preferencesSchema = joi
+    .object({
+        theme: joi.string().valid('light', 'dark', 'system'),
+        itemsPerPage: joi.number().integer().valid(10, 25, 50, 100, -1),
+    })
+    .min(1)
+    .unknown(false);
 
 /**
  * Profile & Token management router for authenticated users.
@@ -44,17 +53,42 @@ export function init() {
         },
     );
 
-    // Update preferences (e.g. theme)
+    // Update preferences (e.g. theme, itemsPerPage)
     router.put(
         '/preferences',
         requireRole(['admin', 'rw', 'ro'], 'write'),
         async (req, res) => {
             try {
                 const user = (req as any).user;
-                const preferences: UserPreferences =
-                    req.body.preferences || req.body;
+                const rawPreferences =
+                    req.body &&
+                    typeof req.body === 'object' &&
+                    'preferences' in req.body &&
+                    req.body.preferences &&
+                    typeof req.body.preferences === 'object' &&
+                    !Array.isArray(req.body.preferences)
+                        ? req.body.preferences
+                        : req.body;
 
-                const updated = await updateUser(user.id, { preferences });
+                const { error, value } =
+                    preferencesSchema.validate(rawPreferences);
+                if (error) {
+                    return res.status(400).json({ error: error.message });
+                }
+
+                const existingUser = await getUserById(user.id);
+                if (!existingUser) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                const mergedPreferences: UserPreferences = {
+                    ...(existingUser.preferences ?? {}),
+                    ...value,
+                };
+
+                const updated = await updateUser(user.id, {
+                    preferences: mergedPreferences,
+                });
                 // Update session user preferences if present
                 if ((req as any).user) {
                     (req as any).user.preferences = updated.preferences;
