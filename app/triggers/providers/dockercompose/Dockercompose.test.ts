@@ -783,6 +783,62 @@ describe('Dockercompose Trigger - file operations', () => {
         expect(fs.copyFile).toHaveBeenCalledWith('test.yml.back', 'test.yml');
     });
 
+    test.each(['EBUSY', 'EXDEV'])(
+        'rewriteComposeFile should write in place when the compose file cannot be renamed over (%s, issue #1648)',
+        async (code) => {
+            (fs.readFile as jest.Mock).mockResolvedValue(
+                Buffer.from('services:\n  web:\n    image: app:1.0.0'),
+            );
+            (fs.writeFile as jest.Mock).mockResolvedValue(undefined);
+            (fs.rename as jest.Mock).mockRejectedValue(
+                Object.assign(new Error(`${code}: rename failed`), { code }),
+            );
+            (fs.unlink as jest.Mock).mockResolvedValue(undefined);
+            (fs.access as jest.Mock).mockResolvedValue(undefined);
+            (fs.copyFile as jest.Mock).mockResolvedValue(undefined);
+
+            await dockercompose.rewriteComposeFile('test.yml', [
+                { current: 'app:1.0.0', update: 'app:2.0.0' },
+            ]);
+
+            expect(fs.unlink).toHaveBeenCalledWith(
+                expect.stringMatching(/^test\.yml\.tmp\./),
+            );
+            expect(fs.writeFile).toHaveBeenLastCalledWith(
+                'test.yml',
+                expect.stringContaining('app:2.0.0'),
+            );
+            expect(fs.copyFile).not.toHaveBeenCalled();
+        },
+    );
+
+    test('rewriteComposeFile should restore the backup when the in-place write after EBUSY fails', async () => {
+        (fs.readFile as jest.Mock).mockResolvedValue(
+            Buffer.from('services:\n  web:\n    image: app:1.0.0'),
+        );
+        (fs.writeFile as jest.Mock).mockImplementation(async (file: string) => {
+            if (file === 'test.yml') {
+                throw new Error('EIO: i/o error');
+            }
+        });
+        (fs.rename as jest.Mock).mockRejectedValue(
+            Object.assign(new Error('EBUSY: resource busy or locked'), {
+                code: 'EBUSY',
+            }),
+        );
+        (fs.unlink as jest.Mock).mockResolvedValue(undefined);
+        (fs.access as jest.Mock).mockResolvedValue(undefined);
+        (fs.copyFile as jest.Mock).mockResolvedValue(undefined);
+
+        await expect(
+            dockercompose.rewriteComposeFile('test.yml', [
+                { current: 'app:1.0.0', update: 'app:2.0.0' },
+            ]),
+        ).rejects.toThrow('EIO');
+
+        expect(fs.copyFile).toHaveBeenCalledWith('test.yml.back', 'test.yml');
+    });
+
     test('rewriteComposeFile should handle unlink or backup restore failure gracefully during error recovery', async () => {
         (fs.readFile as jest.Mock).mockResolvedValue(
             Buffer.from('services:\n  web:\n    image: app:1.0.0'),

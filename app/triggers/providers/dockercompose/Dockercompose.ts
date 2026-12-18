@@ -1616,7 +1616,25 @@ class Dockercompose extends Docker {
             if (metadata) {
                 await this.applyFileMetadata(tmpFile, metadata);
             }
-            await fs.rename(tmpFile, composeFile);
+            try {
+                await fs.rename(tmpFile, composeFile);
+            } catch (renameError) {
+                const code = (renameError as NodeJS.ErrnoException)?.code;
+                if (code !== 'EBUSY' && code !== 'EXDEV') {
+                    throw renameError;
+                }
+                // A compose file bind-mounted on its own cannot be replaced by
+                // a rename (EBUSY, or EXDEV across mounts): write it in place.
+                this.log.debug(
+                    `Cannot rename ${tmpFile} to ${composeFile} (${code}); writing in place`,
+                );
+                try {
+                    await fs.unlink(tmpFile);
+                } catch {
+                    // The in-place write below does not depend on the temp file
+                }
+                await fs.writeFile(composeFile, updatedComposeFileStr);
+            }
         } catch (error) {
             try {
                 await fs.unlink(tmpFile);
