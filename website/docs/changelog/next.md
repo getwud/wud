@@ -11,6 +11,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 - ⚠️ [TRIGGER] Block label-defined cross-container `exec` hooks (`target != self`) by default and restrict label-defined `type=trigger` hooks to enabled non-mutating notification triggers (blocking `command`, `docker`, `dockercompose`, and `nomad`); set `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS=true` (or `WUD_TRIGGER_DOCKERCOMPOSE_{name}_ALLOWCROSSCONTAINERHOOKS=true`) to opt back into cross-container label hooks (operator-configured global hooks are unaffected)
 - 🚀 [CORE] Auto-discover container upstream source and documentation links from OCI (`org.opencontainers.image.source`, `org.opencontainers.image.documentation`, `org.opencontainers.image.url`) and legacy (`org.label-schema.vcs-url`) image labels with strict HTTP(S) URL sanitization (refs #1620)
+- 🚀 [REGISTRY] Add `WUD_REGISTRY_DEFAULTS` to disable or allow-list built-in `*.public` default registries (fixes #1649)
 - 🚀 [TRIGGER] Add `WUD_TRIGGER_DOCKER_{name}_ALLOWLABELHOOKS` and `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS` (and `DOCKERCOMPOSE` equivalents) to control label-defined update hook execution
 - 🚀 [TRIGGER] Support disabling link previews in the Telegram trigger via `WUD_TRIGGER_TELEGRAM_{trigger_name}_DISABLELINKPREVIEW` (fixes #1656)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting

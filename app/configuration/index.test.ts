@@ -81,6 +81,127 @@ test('getRegistryConfigurations should return configured registries when overrid
         registry1: { x: 'x', y: 'y' },
         registry2: { x: 'x', y: 'y' },
     });
+    delete configuration.wudEnvVars.WUD_REGISTRY_REGISTRY1_X;
+    delete configuration.wudEnvVars.WUD_REGISTRY_REGISTRY1_Y;
+    delete configuration.wudEnvVars.WUD_REGISTRY_REGISTRY2_X;
+    delete configuration.wudEnvVars.WUD_REGISTRY_REGISTRY2_Y;
+});
+
+test('getRegistryConfigurations should exclude reserved defaults key while keeping explicit registry instances', () => {
+    configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS = 'false';
+    configuration.wudEnvVars.WUD_REGISTRY_HUB_PUBLIC_LOGIN = 'myuser';
+    configuration.wudEnvVars.WUD_REGISTRY_HUB_PUBLIC_TOKEN = 'mytoken';
+    try {
+        const registryConfigs = configuration.getRegistryConfigurations();
+        expect(registryConfigs).not.toHaveProperty('defaults');
+        expect(registryConfigs).toStrictEqual({
+            hub: {
+                public: {
+                    login: 'myuser',
+                    token: 'mytoken',
+                },
+            },
+        });
+    } finally {
+        delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS;
+        delete configuration.wudEnvVars.WUD_REGISTRY_HUB_PUBLIC_LOGIN;
+        delete configuration.wudEnvVars.WUD_REGISTRY_HUB_PUBLIC_TOKEN;
+    }
+});
+
+test('getRegistryDefaults should return true when WUD_REGISTRY_DEFAULTS is unset', () => {
+    delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS;
+    expect(configuration.getRegistryDefaults()).toBe(true);
+});
+
+test.each([
+    [true, true],
+    ['true', true],
+    ['TRUE', true],
+    [' true ', true],
+    [false, false],
+    ['false', false],
+    ['FALSE', false],
+    [' false ', false],
+])(
+    'getRegistryDefaults should accept boolean-like WUD_REGISTRY_DEFAULTS=%p and return %p',
+    (envValue, expected) => {
+        configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS = envValue;
+        try {
+            expect(configuration.getRegistryDefaults()).toBe(expected);
+        } finally {
+            delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS;
+        }
+    },
+);
+
+test('getRegistryDefaults should parse comma-separated provider allow-list with trimming, case-insensitivity, and deduplication', () => {
+    configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS =
+        ' Hub , GHCR , lscr , hub ';
+    try {
+        expect(configuration.getRegistryDefaults()).toStrictEqual([
+            'hub',
+            'ghcr',
+            'lscr',
+        ]);
+    } finally {
+        delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS;
+    }
+});
+
+test('getRegistryDefaults should accept all built-in default registry providers', () => {
+    configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS =
+        configuration.DEFAULT_REGISTRY_PROVIDERS.join(',');
+    try {
+        expect(configuration.getRegistryDefaults()).toStrictEqual([
+            ...configuration.DEFAULT_REGISTRY_PROVIDERS,
+        ]);
+    } finally {
+        delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS;
+    }
+});
+
+test.each([
+    ['unknown', /Unknown default registry provider\(s\).*unknown/],
+    ['hub,typo,quay', /Unknown default registry provider\(s\).*typo/],
+    ['acr', /Unknown default registry provider\(s\).*acr/],
+    ['custom', /Unknown default registry provider\(s\).*custom/],
+    ['dhi', /Unknown default registry provider\(s\).*dhi/],
+    ['gitea', /Unknown default registry provider\(s\).*gitea/],
+    ['true,hub', /Unknown default registry provider\(s\).*true/],
+    ['', /not allowed to be empty/],
+    ['   ', /not allowed to be empty/],
+    ['hub,', /empty provider entry/],
+    [',hub', /empty provider entry/],
+    ['hub,,ghcr', /empty provider entry/],
+    [123, /must be one of \[boolean, string\]/],
+    [null, /must be one of \[boolean, string\]/],
+])(
+    'getRegistryDefaults should fail fast on invalid WUD_REGISTRY_DEFAULTS=%p',
+    (envValue, expectedError) => {
+        configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS = envValue;
+        try {
+            expect(() => configuration.getRegistryDefaults()).toThrow(
+                expectedError,
+            );
+        } finally {
+            delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS;
+        }
+    },
+);
+
+test('getRegistryDefaults should fail fast when nested WUD_REGISTRY_DEFAULTS_* subkeys are provided', () => {
+    configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS_EXTRA = 'foo';
+    try {
+        expect(configuration.getRegistryConfigurations()).not.toHaveProperty(
+            'defaults',
+        );
+        expect(() => configuration.getRegistryDefaults()).toThrow(
+            /must be one of \[boolean, string\]/,
+        );
+    } finally {
+        delete configuration.wudEnvVars.WUD_REGISTRY_DEFAULTS_EXTRA;
+    }
 });
 
 test('getStoreConfiguration should return configured store', async () => {

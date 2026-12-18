@@ -7,9 +7,11 @@ import path from 'path';
 import logger from '../log';
 const log = logger.child({ component: 'registry' });
 import {
+    DEFAULT_REGISTRY_PROVIDERS,
     getWatcherConfigurations,
     getTriggerConfigurations,
     getRegistryConfigurations,
+    getRegistryDefaults,
     getAuthenticationConfigurations,
 } from '../configuration';
 import Component, { ComponentConfiguration } from './Component';
@@ -328,29 +330,19 @@ async function registerTriggers() {
  * @returns {Promise}
  */
 async function registerRegistries() {
-    const defaultRegistries: Record<string, Record<string, unknown>> = {
-        alibaba: { public: '' },
-        codeberg: { public: '' },
-        docr: { public: '' },
-        ecr: { public: '' },
-        elastic: { public: '' },
-        forgejo: { public: '' },
-        gcr: { public: '' },
-        ghcr: { public: '' },
-        gitlab: { public: '' },
-        harbor: { public: '' },
-        hub: { public: '' },
-        icr: { public: '' },
-        jfrog: { public: '' },
-        linode: { public: '' },
-        lscr: { public: '' },
-        nexus: { public: '' },
-        ocir: { public: '' },
-        proget: { public: '' },
-        quay: { public: '' },
-        scaleway: { public: '' },
-        trueforge: { public: '' },
-    };
+    const registryDefaults = getRegistryDefaults();
+    const defaultProviders: readonly string[] =
+        registryDefaults === false
+            ? []
+            : Array.isArray(registryDefaults)
+              ? registryDefaults
+              : DEFAULT_REGISTRY_PROVIDERS;
+    const defaultRegistries: Record<
+        string,
+        Record<string, unknown>
+    > = Object.fromEntries(
+        defaultProviders.map((provider) => [provider, { public: '' }]),
+    );
 
     const userRegistries = (getRegistryConfigurations() || {}) as Record<
         string,
