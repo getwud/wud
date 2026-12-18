@@ -2382,6 +2382,52 @@ describe('Dockercompose Trigger - file operations', () => {
                 ).toBe(true);
             });
 
+            test('should match tagless image when container tag is latest', () => {
+                const latestContainer = {
+                    ...digestContainer,
+                    image: {
+                        ...digestContainer.image,
+                        tag: { value: 'latest', semver: false },
+                    },
+                } as unknown as Container;
+
+                expect(
+                    isMatchingServiceImage(
+                        'test/test',
+                        latestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(true);
+            });
+
+            test('should match tagless image with registry port when container tag is latest', () => {
+                const latestContainer = {
+                    ...digestContainer,
+                    image: {
+                        ...digestContainer.image,
+                        tag: { value: 'latest', semver: false },
+                    },
+                } as unknown as Container;
+
+                expect(
+                    isMatchingServiceImage(
+                        'localhost:5000/test/test',
+                        latestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(true);
+            });
+
+            test('should not match tagless image when container tag is not latest', () => {
+                expect(
+                    isMatchingServiceImage(
+                        'test/test',
+                        digestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(false);
+            });
+
             test('should return false when repository does not match', () => {
                 expect(
                     isMatchingServiceImage(
