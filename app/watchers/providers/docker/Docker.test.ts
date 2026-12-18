@@ -1163,18 +1163,35 @@ describe('Docker Watcher', () => {
             expect(docker.watchCronDebounced).not.toHaveBeenCalled();
         });
 
-        test('should process start events with targeted reconcile and no full sweep', async () => {
-            docker.reconcileContainer = jest.fn();
+        test('should process start events with targeted reconcile and emit batch report when reconciled', async () => {
+            await docker.register('watcher', 'docker', 'test', {});
+            const report = {
+                container: { id: 'container123', name: 'demo' },
+                changed: true,
+            };
+            docker.reconcileContainer = jest.fn().mockResolvedValue(report);
             docker.watchCronDebounced = jest.fn();
-            const event = JSON.stringify({
+            const eventPayload = JSON.stringify({
                 Action: 'start',
                 id: 'container123',
             });
-            await docker.onDockerEvent(Buffer.from(event));
+            await docker.onDockerEvent(Buffer.from(eventPayload));
             expect(docker.reconcileContainer).toHaveBeenCalledWith(
                 'container123',
             );
             expect(docker.watchCronDebounced).not.toHaveBeenCalled();
+            expect(event.emitContainerReports).toHaveBeenCalledWith([report]);
+        });
+
+        test('should not emit batch report on start event when reconcile returns undefined', async () => {
+            await docker.register('watcher', 'docker', 'test', {});
+            docker.reconcileContainer = jest.fn().mockResolvedValue(undefined);
+            const eventPayload = JSON.stringify({
+                Action: 'start',
+                id: 'container123',
+            });
+            await docker.onDockerEvent(Buffer.from(eventPayload));
+            expect(event.emitContainerReports).not.toHaveBeenCalled();
         });
 
         test('should ignore create events without triggering full sweep', async () => {
@@ -7590,6 +7607,103 @@ describe('Docker Watcher', () => {
                 await docker.reconcileStoreContainers();
 
                 expect(docker.reconcileContainer).toHaveBeenCalledWith('new-1');
+                expect(event.emitContainerReports).not.toHaveBeenCalled();
+            });
+
+            test('reconcileStoreContainers should emit a single grouped containerReports event for newly reconciled containers (#1657)', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                const report1 = {
+                    container: { id: 'new-1', name: 'app-1' },
+                    changed: true,
+                };
+                const report2 = {
+                    container: { id: 'new-2', name: 'app-2' },
+                    changed: true,
+                };
+                docker.reconcileContainer = jest
+                    .fn()
+                    .mockResolvedValueOnce(report1)
+                    .mockResolvedValueOnce(report2);
+                storeContainer.getContainers.mockReturnValue([]);
+                mockDockerApi.listContainers.mockResolvedValue([
+                    { Id: 'new-1' },
+                    { Id: 'new-2' },
+                ]);
+
+                await docker.reconcileStoreContainers('reconnect');
+
+                expect(event.emitContainerReports).toHaveBeenCalledTimes(1);
+                expect(event.emitContainerReports).toHaveBeenCalledWith([
+                    report1,
+                    report2,
+                ]);
+            });
+
+            test('reconcileStoreContainers should exclude destroyed containers and aborted checkContainer reports from batch emission (#1657)', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                const validReport = {
+                    container: { id: 'valid-1', name: 'valid-app' },
+                    changed: true,
+                };
+                const destroyedReport = {
+                    container: { id: 'destroyed-1', name: 'gone-app' },
+                    changed: true,
+                };
+                docker.recordDestroyedContainer('destroyed-1');
+                docker.checkContainer = jest
+                    .fn()
+                    .mockImplementationOnce(async () => {
+                        throw new Error('save failure');
+                    });
+                // Capture aborted report directly from checkContainer catch path
+                const abortedReport =
+                    await Docker.prototype.checkContainer.call(
+                        {
+                            ...docker,
+                            log: {
+                                child: () => ({
+                                    debug: jest.fn(),
+                                    warn: jest.fn(),
+                                }),
+                            },
+                            isContainerDestroyed: () => false,
+                            usesCentralTagFilters: () => false,
+                            tagPolicyVersions: new Map(),
+                            getLatestTagPolicyContainer: () => undefined,
+                            inspectedTagPolicies: new WeakMap(),
+                            pendingTagRenames: new Map(),
+                            hasDifferentTagPolicy: () => false,
+                            findNewVersion: jest.fn().mockResolvedValue({}),
+                            isTagPolicyStale: () => false,
+                            mapContainerToContainerReport: jest
+                                .fn()
+                                .mockImplementation(() => {
+                                    throw new Error('db error');
+                                }),
+                            abortedContainerReports:
+                                docker['abortedContainerReports'],
+                        },
+                        { id: 'aborted-1', name: 'aborted-app' },
+                    );
+
+                docker.reconcileContainer = jest
+                    .fn()
+                    .mockResolvedValueOnce(validReport)
+                    .mockResolvedValueOnce(destroyedReport)
+                    .mockResolvedValueOnce(abortedReport);
+                storeContainer.getContainers.mockReturnValue([]);
+                mockDockerApi.listContainers.mockResolvedValue([
+                    { Id: 'valid-1' },
+                    { Id: 'destroyed-1' },
+                    { Id: 'aborted-1' },
+                ]);
+
+                await docker.reconcileStoreContainers();
+
+                expect(event.emitContainerReports).toHaveBeenCalledTimes(1);
+                expect(event.emitContainerReports).toHaveBeenCalledWith([
+                    validReport,
+                ]);
             });
 
             test('reconcileStoreContainers should pass { all: true } to listContainers and preserve stopped containers when watchall is true (#1503)', async () => {
@@ -7719,6 +7833,44 @@ describe('Docker Watcher', () => {
                 expect(docker.runReconcileContainer).toHaveBeenCalledWith(
                     'rename-id',
                 );
+                expect(event.emitContainerReports).not.toHaveBeenCalled();
+            });
+
+            test('onDockerEvent rename should emit batch report when unstored rename reconciles a container (#1657)', async () => {
+                await docker.register('watcher', 'docker', 'test', {});
+                storeContainer.getContainer.mockReturnValue(undefined);
+                const report = {
+                    container: { id: 'rename-id', name: 'new-name' },
+                    changed: true,
+                };
+                docker.runReconcileContainer = jest
+                    .fn()
+                    .mockResolvedValue(report);
+                mockDockerApi.getContainer.mockReturnValue({
+                    inspect: jest.fn().mockResolvedValue({
+                        Id: 'rename-id',
+                        Name: '/new-name',
+                        State: { Status: 'running' },
+                        Config: { Labels: {} },
+                    }),
+                });
+
+                await docker.onDockerEvent(
+                    Buffer.from(
+                        JSON.stringify({
+                            Action: 'rename',
+                            Actor: {
+                                ID: 'rename-id',
+                                Attributes: { name: 'new-name' },
+                            },
+                        }),
+                    ),
+                );
+
+                expect(event.emitContainerReports).toHaveBeenCalledTimes(1);
+                expect(event.emitContainerReports).toHaveBeenCalledWith([
+                    report,
+                ]);
             });
 
             test('mapContainerToContainerReport should evaluate changed to true when transitioning out of cooldown (#1445)', () => {

@@ -481,7 +481,39 @@ export class Docker extends Watcher {
         Container,
         symbol | undefined
     >();
+    private readonly abortedContainerReports = new WeakSet<ContainerReport>();
     private readonly imageLabelCache = new ImageLabelCache();
+
+    /**
+     * Return true when a reconciled report is still valid to emit as a batch report.
+     */
+    private isReconciledReportCurrent(report: ContainerReport): boolean {
+        const { container } = report;
+        return (
+            !this.abortedContainerReports.has(report) &&
+            !this.isContainerDestroyed(container.id) &&
+            !this.pendingTagRenames.has(container.id) &&
+            !this.hasDifferentTagPolicy(
+                container,
+                this.getLatestTagPolicyContainer(container),
+            )
+        );
+    }
+
+    /**
+     * Emit container reports for batch-mode triggers when the watcher is active and reports remain current.
+     */
+    private emitReconciledContainerReports(reports: ContainerReport[]): void {
+        if (this.isDeregistered || reports.length === 0) {
+            return;
+        }
+        const currentReports = reports.filter((report) =>
+            this.isReconciledReportCurrent(report),
+        );
+        if (currentReports.length > 0) {
+            event.emitContainerReports(currentReports);
+        }
+    }
 
     private async observeTagPolicyList<T>(
         read: (versions: ReadonlyMap<string, symbol>) => Promise<T>,
@@ -1393,6 +1425,7 @@ export class Docker extends Watcher {
                         id.length > 0 &&
                         !storeIds.has(id),
                 );
+            const reconciledReports: ContainerReport[] = [];
             for (const containerId of toAddIds) {
                 if (this.isDeregistered) {
                     return;
@@ -1400,8 +1433,12 @@ export class Docker extends Watcher {
                 this.log.info(
                     `Reconciling active container ${containerId} missing from store during ${reason} reconciliation`,
                 );
-                await this.reconcileContainer(containerId);
+                const report = await this.reconcileContainer(containerId);
+                if (report) {
+                    reconciledReports.push(report);
+                }
             }
+            this.emitReconciledContainerReports(reconciledReports);
         } catch (e: unknown) {
             this.log.warn(
                 `Failed ${reason} reconciliation of store containers: ${formatErrorMessage(e)}`,
@@ -1793,7 +1830,10 @@ export class Docker extends Watcher {
 
         if (action === 'start') {
             this.destroyedContainers.delete(containerId);
-            await this.reconcileContainer(containerId);
+            const containerReport = await this.reconcileContainer(containerId);
+            if (containerReport) {
+                this.emitReconciledContainerReports([containerReport]);
+            }
         } else {
             const storedBeforeRename =
                 action === 'rename'
@@ -1989,7 +2029,13 @@ export class Docker extends Watcher {
                         if (pendingRename) {
                             this.pendingTagRenames.delete(containerId);
                         }
-                        await this.runReconcileContainer(containerId);
+                        const containerReport =
+                            await this.runReconcileContainer(containerId);
+                        if (containerReport) {
+                            this.emitReconciledContainerReports([
+                                containerReport,
+                            ]);
+                        }
                     }
                 } catch (e: any) {
                     this.log.debug(
@@ -2109,6 +2155,10 @@ export class Docker extends Watcher {
      * Watch a Container.
      */
     protected async checkContainer(container: Container) {
+        const abortReport = (report: ContainerReport): ContainerReport => {
+            this.abortedContainerReports.add(report);
+            return report;
+        };
         const discardedReport = (): ContainerReport => ({
             container: {
                 ...container,
@@ -2122,7 +2172,7 @@ export class Docker extends Watcher {
             this.isContainerDestroyed(container.id) &&
             this.usesCentralTagFilters(container)
         ) {
-            return discardedReport();
+            return abortReport(discardedReport());
         }
         const observedVersion = this.tagPolicyVersions.get(container.id);
         const before = this.getLatestTagPolicyContainer(container);
@@ -2133,7 +2183,10 @@ export class Docker extends Watcher {
                 ? this.inspectedTagPolicies.get(container) !== observedVersion
                 : this.hasDifferentTagPolicy(container, before))
         ) {
-            return { container: before ?? container, changed: false };
+            return abortReport({
+                container: before ?? container,
+                changed: false,
+            });
         }
         // Child logger for the container to process
         const logContainer = this.log.child({ container: fullName(container) });
@@ -2166,7 +2219,7 @@ export class Docker extends Watcher {
                 this.isContainerDestroyed(container.id) &&
                 this.usesCentralTagFilters(container)
             ) {
-                return discardedReport();
+                return abortReport(discardedReport());
             }
             const latest = this.getLatestTagPolicyContainer(container);
             if (
@@ -2174,7 +2227,10 @@ export class Docker extends Watcher {
                 (before && !latest && this.usesCentralTagFilters(before)) ||
                 this.hasDifferentTagPolicy(before ?? container, latest)
             ) {
-                return { container: latest ?? container, changed: false };
+                return abortReport({
+                    container: latest ?? container,
+                    changed: false,
+                });
             }
             if (this.hasDifferentTagPolicy(container, latest)) {
                 this.tagPolicyVersions.set(container.id, Symbol());
@@ -2194,10 +2250,10 @@ export class Docker extends Watcher {
             containerWithResult.error = {
                 message: errorMessage,
             };
-            return {
+            return abortReport({
                 container: containerWithResult,
                 changed: false,
-            };
+            });
         }
     }
 
