@@ -28,4 +28,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Preserve supported HTML tags and valid entities when using `MESSAGEFORMAT=HTML` in the Telegram trigger while escaping unsupported tags, invalid attributes, malformed markup, and bare `&`, `<`, and `>` characters (fixes #1616)
 - 🐛 [TRIGGER] Write the compose file in place when Docker Compose rollback mode cannot rename the updated file over it, as for a compose file bind-mounted on its own (`EBUSY`/`EXDEV`) (fixes #1648)
 - 🐛 [UI] Keep container details beside the phone navigation rail and wrap long update values.
+- 🐛 [WATCHER] Emit batch container reports (`wud:container-reports`) after Docker startup and reconnect store reconciliation, container `start` and untracked `rename` events, and single-container API watch requests so batch-mode triggers (including Docker Compose) fire for pending updates without duplicating simple-mode notifications (fixes #1657)
 - 🐛 [WATCHER] Enforce Docker image label provenance by stripping sensitive WUD and orchestrator labels inherited from OCI images across all watcher paths, failing closed when image inspection fails
