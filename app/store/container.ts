@@ -140,6 +140,8 @@ function buildContainerFromRows(
         delete raw.documentationUrl;
         delete raw.changelogUrl;
         delete raw.upstreamUrl;
+        delete raw.link;
+        delete raw.linkTemplate;
         if (raw.result) {
             delete raw.result.changelogUrl;
             delete raw.result.link;

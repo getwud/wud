@@ -139,4 +139,29 @@ describe('ContainerDetail', () => {
     await wrapper.vm.copyToClipboard('container id', 'c123456789');
     expect(clipboardService.copyToClipboard).toHaveBeenCalledWith('c123456789');
   });
+
+  it('does not render unsafe javascript: URLs as href links', () => {
+    wrapper = mount(ContainerDetail, {
+      props: {
+        container: {
+          ...baseContainer,
+          updateAvailable: true,
+          documentationUrl: 'javascript:alert(1)',
+          changelogUrl: 'data:text/html,<script>alert(1)</script>',
+          upstreamUrl: 'vbscript:msgbox(1)',
+          result: {
+            changelogUrl: 'javascript:alert(2)',
+          },
+        },
+      },
+    });
+
+    const hrefs = wrapper
+      .findAll('a')
+      .map((a: any) => a.attributes('href'))
+      .filter(Boolean);
+    expect(hrefs.some((href: string) => href.startsWith('javascript:'))).toBe(false);
+    expect(hrefs.some((href: string) => href.startsWith('data:'))).toBe(false);
+    expect(hrefs.some((href: string) => href.startsWith('vbscript:'))).toBe(false);
+  });
 });

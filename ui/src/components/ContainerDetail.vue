@@ -119,50 +119,50 @@
       <v-list-item-title>Official</v-list-item-title>
       <v-list-item-subtitle>Official Docker Image</v-list-item-subtitle>
     </v-list-item>
-    <v-list-item v-if="container.documentationUrl">
+    <v-list-item v-if="safeDocumentationUrl">
       <template v-slot:prepend>
         <v-icon color="secondary">mdi-book-open-page-variant</v-icon>
       </template>
       <v-list-item-title>Documentation</v-list-item-title>
       <v-list-item-subtitle>
         <a
-          :href="container.documentationUrl"
+          :href="safeDocumentationUrl"
           target="_blank"
           rel="noopener noreferrer"
           class="text-break"
-          >{{ container.documentationUrl
+          >{{ safeDocumentationUrl
           }}<v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon></a
         >
       </v-list-item-subtitle>
     </v-list-item>
-    <v-list-item v-if="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl">
+    <v-list-item v-if="safeChangelogUrl">
       <template v-slot:prepend>
         <v-icon color="secondary">mdi-history</v-icon>
       </template>
       <v-list-item-title>{{ container.updateAvailable ? 'Release notes' : 'Changelog' }}</v-list-item-title>
       <v-list-item-subtitle>
         <a
-          :href="container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl"
+          :href="safeChangelogUrl"
           target="_blank"
           rel="noopener noreferrer"
           class="text-break"
-          >{{ container.updateAvailable ? (container.result?.changelogUrl || container.changelogUrl) : container.changelogUrl
+          >{{ safeChangelogUrl
           }}<v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon></a
         >
       </v-list-item-subtitle>
     </v-list-item>
-    <v-list-item v-if="container.upstreamUrl">
+    <v-list-item v-if="safeUpstreamUrl">
       <template v-slot:prepend>
         <v-icon color="secondary">mdi-code-tags</v-icon>
       </template>
       <v-list-item-title>Source Code</v-list-item-title>
       <v-list-item-subtitle>
         <a
-          :href="container.upstreamUrl"
+          :href="safeUpstreamUrl"
           target="_blank"
           rel="noopener noreferrer"
           class="text-break"
-          >{{ container.upstreamUrl
+          >{{ safeUpstreamUrl
           }}<v-icon size="x-small" class="ml-1">mdi-open-in-new</v-icon></a
         >
       </v-list-item-subtitle>
@@ -172,6 +172,7 @@
 <script lang="ts">
 import { defineComponent } from "vue";
 import { copyToClipboard } from "@/services/clipboard";
+import { getSafeExternalUrl } from "@/services/url";
 
 export default defineComponent({
   props: {
@@ -182,6 +183,20 @@ export default defineComponent({
   },
   data() {
     return {};
+  },
+  computed: {
+    safeDocumentationUrl(): string | undefined {
+      return getSafeExternalUrl(this.container?.documentationUrl);
+    },
+    safeChangelogUrl(): string | undefined {
+      const raw = this.container?.updateAvailable
+        ? this.container?.result?.changelogUrl || this.container?.changelogUrl
+        : this.container?.changelogUrl;
+      return getSafeExternalUrl(raw);
+    },
+    safeUpstreamUrl(): string | undefined {
+      return getSafeExternalUrl(this.container?.upstreamUrl);
+    },
   },
 
   methods: {

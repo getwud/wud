@@ -2915,3 +2915,148 @@ describe('OCI and legacy image label link auto-discovery (#1620)', () => {
         expect(second.link).toBe('https://getwud.github.io/wud/');
     });
 });
+
+describe('HTTP(S) URI scheme restriction across container links', () => {
+    const unsafeUris = [
+        'javascript:alert(1)',
+        'JAVASCRIPT:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'vbscript:msgbox(1)',
+        'file:///etc/passwd',
+        'https://user:pass@example.com/path',
+        'http://user@example.com/path',
+        'https://example.com/a\nb',
+        'https://example.com/a\rb',
+        'https://example.com/a\x00b',
+        'https://example.com/a\x7fb',
+        'ftp://example.com/file',
+        '',
+        '   ',
+    ];
+
+    test.each(unsafeUris)(
+        'isValidUri rejects unsafe or non-http(s) URI: %j',
+        (uri) => {
+            expect(container.isValidUri(uri)).toBe(false);
+        },
+    );
+
+    test.each([
+        'http://example.com',
+        'https://example.com',
+        'https://release-1.0.0.acme.com',
+        'https://github.com/getwud/wud/releases/tag/1.0.0',
+        '  https://example.com/trimmed  ',
+    ])('isValidUri accepts valid HTTP(S) URI: %j', (uri) => {
+        expect(container.isValidUri(uri)).toBe(true);
+    });
+
+    test.each([
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'vbscript:msgbox(1)',
+        'file:///etc/passwd',
+        'https://user:pass@example.com/docs',
+        'https://example.com/a\nb',
+    ])(
+        'rejects unsafe URI %j across all wud.link.* labels and link/result fields',
+        (unsafeUri) => {
+            const validated = container.validate({
+                id: '123',
+                name: 'test-container',
+                watcher: 'local',
+                link: unsafeUri,
+                documentationUrl: unsafeUri,
+                changelogUrl: unsafeUri,
+                upstreamUrl: unsafeUri,
+                labels: {
+                    'wud.link.doc': unsafeUri,
+                    'wud.link.changelog': unsafeUri,
+                    'wud.link.upstream': unsafeUri,
+                    'wud.link.template': unsafeUri,
+                },
+                image: {
+                    id: 'img-1',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io',
+                    },
+                    name: 'org/app',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                result: {
+                    tag: '2.0.0',
+                    link: unsafeUri,
+                    changelogUrl: unsafeUri,
+                },
+            });
+
+            expect(validated.documentationUrl).toBeUndefined();
+            expect(validated.changelogUrl).toBeUndefined();
+            expect(validated.upstreamUrl).toBeUndefined();
+            expect(validated.link).toBeUndefined();
+            expect(validated.result?.link).toBeUndefined();
+            expect(validated.result?.changelogUrl).toBeUndefined();
+            expect(
+                container.testable_getLink(validated, '1.0.0'),
+            ).toBeUndefined();
+        },
+    );
+
+    test('validates rendered linkTemplate output and preserves templates without trailing slashes', () => {
+        const validated = container.validate({
+            id: '123',
+            name: 'test-container',
+            watcher: 'local',
+            linkTemplate: 'https://release-${raw}.acme.com',
+            image: {
+                id: 'img-1',
+                registry: { name: 'hub', url: 'https://registry-1.docker.io' },
+                name: 'org/app',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+            result: {
+                tag: '2.0.0',
+            },
+        });
+
+        expect(validated.documentationUrl).toBe(
+            'https://release-1.0.0.acme.com',
+        );
+        expect(validated.link).toBe('https://release-1.0.0.acme.com');
+        expect(validated.result?.link).toBe('https://release-2.0.0.acme.com');
+    });
+
+    test('getLink returns undefined when rendered linkTemplate produces a non-http(s) scheme', () => {
+        const validated = container.validate({
+            id: '123',
+            name: 'test-container',
+            watcher: 'local',
+            linkTemplate: '${raw}:alert(1)',
+            image: {
+                id: 'img-1',
+                registry: { name: 'hub', url: 'https://registry-1.docker.io' },
+                name: 'org/app',
+                tag: { value: 'javascript', semver: false },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+            result: {
+                tag: 'javascript',
+            },
+        });
+
+        expect(
+            container.testable_getLink(validated, 'javascript'),
+        ).toBeUndefined();
+        expect(validated.link).toBeUndefined();
+        expect(validated.result?.link).toBeUndefined();
+    });
+});

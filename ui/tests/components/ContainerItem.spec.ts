@@ -396,4 +396,30 @@ describe('ContainerItem - upstream image tracking (#664)', () => {
     expect(wrapper.text()).not.toContain('Rebuild');
     wrapper.unmount();
   });
+
+  it('sanitizes external links and omits unsafe javascript: hrefs', () => {
+    const wrapper = mount(ContainerItem, {
+      props: {
+        container: {
+          ...mockContainer,
+          documentationUrl: 'javascript:alert(1)',
+          link: 'javascript:alert(2)',
+          changelogUrl: 'data:text/html,<script>alert(1)</script>',
+          upstreamUrl: 'https://github.com/example/app',
+          result: {
+            ...mockContainer.result,
+            changelogUrl: 'javascript:alert(3)',
+          },
+        },
+        groupingLabel: '',
+        oldestFirst: false,
+      },
+    });
+    expect(wrapper.html()).not.toContain('javascript:');
+    expect(wrapper.html()).not.toContain('data:text/html');
+    const sourceLink = wrapper.find('[href="https://github.com/example/app"]');
+    expect(sourceLink.exists()).toBe(true);
+    expect(sourceLink.attributes('rel')).toBe('noopener noreferrer');
+    wrapper.unmount();
+  });
 });

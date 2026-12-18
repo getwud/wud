@@ -1248,4 +1248,55 @@ describe('Container Store (SQLite)', () => {
             expect(shapedPreloaded.result?.preloaded).toBe(true);
         });
     });
+
+    describe('legacy invalid URL recovery on SQLite read-back', () => {
+        test('drops invalid link and metadata URLs on SQLite read-back without failing', () => {
+            container.insertContainer(sampleContainer);
+            const sqlite = getSqlite();
+            sqlite
+                .prepare(
+                    `UPDATE containers
+                     SET link = ?,
+                         link_template = ?,
+                         labels = ?
+                     WHERE id = ?`,
+                )
+                .run(
+                    'javascript:alert(1)',
+                    'javascript:alert(1)',
+                    JSON.stringify({
+                        'wud.link.doc':
+                            'data:text/html,<script>alert(1)</script>',
+                        'wud.link.changelog': 'vbscript:msgbox(1)',
+                        'wud.link.upstream': 'file:///etc/passwd',
+                    }),
+                    sampleContainer.id,
+                );
+
+            const recovered = container.getContainer(sampleContainer.id);
+            expect(recovered).toBeDefined();
+            expect(recovered?.link).toBeUndefined();
+            expect(recovered?.documentationUrl).toBeUndefined();
+            expect(recovered?.changelogUrl).toBeUndefined();
+            expect(recovered?.upstreamUrl).toBeUndefined();
+        });
+
+        test('strips link and linkTemplate in catch recovery when validation throws on legacy DB row', () => {
+            container.insertContainer(sampleContainer);
+            const sqlite = getSqlite();
+            sqlite
+                .prepare(
+                    `UPDATE containers
+                     SET link = ?,
+                         link_template = ?
+                     WHERE id = ?`,
+                )
+                .run('javascript:alert(1)', '', sampleContainer.id);
+
+            const recovered = container.getContainer(sampleContainer.id);
+            expect(recovered).toBeDefined();
+            expect(recovered?.link).toBeUndefined();
+            expect(recovered?.linkTemplate).toBeUndefined();
+        });
+    });
 });
