@@ -54,6 +54,14 @@ import TabItem from '@theme/TabItem';
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_TRIGGER_TELEGRAM_{trigger_name}_DISABLELINKPREVIEW"
+    required={false}
+    type="boolean"
+    defaultValue="false">
+    Disable link previews for URLs included in Telegram notification messages
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_TRIGGER_TELEGRAM_{trigger_name}_MESSAGE_THREAD_ID"
     required={false}
     type="integer | string"
