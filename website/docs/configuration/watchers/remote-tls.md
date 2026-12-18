@@ -159,6 +159,10 @@ docker compose up -d
 Ensure your remote host's firewall (such as `ufw`, `nftables`, or cloud security group) allows inbound traffic on port `2375` **only** from the IP address of your central WUD host.
 :::
 
+:::note[Read-Only Monitoring vs. Write Triggers & Self-Update]
+The `POST=0` and `DELETE=0` configuration above is for **monitoring only**. If you run `docker` or `dockercompose` triggers (including [self-update](../triggers/docker/README.md#-updating-wud-itself)) through a socket proxy, grant write permissions (`CONTAINERS=1`, `IMAGES=1`, `POST=1`, `DELETE=1`, `ALLOW_RESTARTS=1`, and `NETWORKS=1` for multi-network fallback) while keeping `WUD_WATCHER_{name}_SOCKET` unmounted.
+:::
+
 #### Step 2: Configure Central WUD
 
 On your central machine running WUD, add the remote watcher to `docker-compose.yml`:

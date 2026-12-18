@@ -3247,6 +3247,143 @@ services:
             watcherSpy.mockRestore();
             selfSpy.mockRestore();
         });
+
+        test('should delegate self-update via host/mTLS watcher when selfupdate is enabled', async () => {
+            const stop = jest.fn();
+            const remove = jest.fn();
+            const helperStart = jest.fn().mockResolvedValue(undefined);
+            const createContainer = jest.fn().mockResolvedValue({
+                id: 'helper-id',
+                start: helperStart,
+            });
+            const dockerApi = {
+                createContainer,
+                pull: () => Promise.resolve(),
+                modem: {
+                    followProgress: (_pullStream: any, res: any) => res(),
+                },
+                getContainer: () =>
+                    Promise.resolve({
+                        inspect: () =>
+                            Promise.resolve({
+                                Name: '/wud',
+                                Id: '123456798',
+                                Image: 'sha256:currentimage',
+                                State: { Running: true },
+                                Config: { Hostname: '123456798' },
+                                Mounts: [
+                                    {
+                                        Type: 'bind',
+                                        Source: '/srv/certs',
+                                        Destination: '/certs',
+                                        Mode: 'ro',
+                                        RW: false,
+                                        Propagation: 'rprivate',
+                                    },
+                                ],
+                                HostConfig: {
+                                    NetworkMode: 'proxy_net',
+                                    ExtraHosts: ['socket-proxy:10.0.0.2'],
+                                    Dns: ['1.1.1.1'],
+                                },
+                                NetworkSettings: {
+                                    Networks: {
+                                        proxy_net: {
+                                            Aliases: ['wud'],
+                                            Links: ['proxy:proxy'],
+                                        },
+                                    },
+                                },
+                            }),
+                        stop,
+                        remove,
+                        start: () => Promise.resolve(),
+                    }),
+            };
+            const originalConfig = dockercompose.configuration;
+            dockercompose.configuration = {
+                ...configurationValid,
+                selfupdate: true,
+                selfupdatetimeout: 120000,
+                multinetworkfallback: true,
+            };
+            const watcherSpy = jest
+                .spyOn(dockercompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi,
+                    configuration: {
+                        socket: '/var/run/docker.sock',
+                        host: 'socket-proxy',
+                        port: 2376,
+                        cafile: '/certs/ca.pem',
+                        certfile: '/certs/cert.pem',
+                        keyfile: '/certs/key.pem',
+                    },
+                } as any);
+            const selfSpy = jest
+                .spyOn(dockercompose, 'resolveSelfContainerId')
+                .mockResolvedValue('123456798');
+
+            const selfContainer = {
+                updateAvailable: true,
+                watcher: 'test',
+                id: '123456789',
+                name: 'wud',
+                image: {
+                    name: 'getwud/wud',
+                    registry: { name: 'hub', url: 'my-registry' },
+                },
+                updateKind: { kind: 'tag', remoteValue: '9.0.3' },
+            };
+
+            try {
+                await expect(
+                    dockercompose.performUpdate(selfContainer as any),
+                ).resolves.toBeUndefined();
+
+                expect(stop).not.toHaveBeenCalled();
+                expect(remove).not.toHaveBeenCalled();
+                expect(createContainer).toHaveBeenCalledTimes(1);
+                expect(helperStart).toHaveBeenCalledTimes(1);
+
+                const helperSpec = createContainer.mock.calls[0][0];
+                expect(helperSpec.name).toBe('wud-self-update');
+                expect(helperSpec.Image).toBe('sha256:currentimage');
+                expect(helperSpec.HostConfig.Binds).toEqual([
+                    '/srv/certs:/certs:ro',
+                ]);
+                expect(helperSpec.HostConfig.NetworkMode).toBe('proxy_net');
+                expect(helperSpec.HostConfig.ExtraHosts).toEqual([
+                    'socket-proxy:10.0.0.2',
+                ]);
+                expect(helperSpec.HostConfig.Dns).toEqual(['1.1.1.1']);
+                expect(helperSpec.NetworkingConfig).toEqual({
+                    EndpointsConfig: {
+                        proxy_net: {
+                            Links: ['proxy:proxy'],
+                        },
+                    },
+                });
+
+                const payload = JSON.parse(
+                    helperSpec.Env[0].replace('WUD_SELF_UPDATE_PAYLOAD=', ''),
+                );
+                expect(payload).toMatchObject({
+                    containerId: '123456798',
+                    host: 'socket-proxy',
+                    port: 2376,
+                    cafile: '/certs/ca.pem',
+                    certfile: '/certs/cert.pem',
+                    keyfile: '/certs/key.pem',
+                    multinetworkfallback: true,
+                });
+                expect(payload.socketPath).toBeUndefined();
+            } finally {
+                dockercompose.configuration = originalConfig;
+                watcherSpy.mockRestore();
+                selfSpy.mockRestore();
+            }
+        });
     });
 
     describe('preload', () => {

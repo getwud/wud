@@ -12,6 +12,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - ⚠️ [TRIGGER] Block label-defined cross-container `exec` hooks (`target != self`) by default and restrict label-defined `type=trigger` hooks to enabled non-mutating notification triggers (blocking `command`, `docker`, `dockercompose`, and `nomad`); set `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS=true` (or `WUD_TRIGGER_DOCKERCOMPOSE_{name}_ALLOWCROSSCONTAINERHOOKS=true`) to opt back into cross-container label hooks (operator-configured global hooks are unaffected)
 - 🚀 [CORE] Auto-discover container upstream source and documentation links from OCI (`org.opencontainers.image.source`, `org.opencontainers.image.documentation`, `org.opencontainers.image.url`) and legacy (`org.label-schema.vcs-url`) image labels with strict HTTP(S) URL sanitization (refs #1620)
 - 🚀 [TRIGGER] Add `WUD_TRIGGER_DOCKER_{name}_ALLOWLABELHOOKS` and `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS` (and `DOCKERCOMPOSE` equivalents) to control label-defined update hook execution
+- 🚀 [TRIGGER] Support self-update over socket proxy, TCP, and mTLS watchers (`WUD_WATCHER_{name}_HOST`) without mounting the Docker socket (#1647)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting
 - 🚀 [UI] Add configurable default items per page via `WUD_SERVER_UI_ITEMSPERPAGE` and user preference persistence (#1640)
 - 🚀 [UI] Add one-click upstream source link in the containers table and a contextual quick-links bar in the container detail drawer (refs #1620)

@@ -2,6 +2,7 @@ import fs from 'fs';
 import Dockerode from 'dockerode';
 import { Logger } from 'pino';
 import { smokeTest, waitForHealthy as waitForHealthyVerdict } from './health';
+import { createContainerWithMultiNetworkFallback } from './network';
 
 /**
  * Environment variable carrying the self-update payload.
@@ -112,10 +113,55 @@ export interface SelfUpdatePayload {
     containerId: string;
     /** Create options for the replacement, already pointing at the new image. */
     createOptions: Dockerode.ContainerCreateOptions;
-    /** Docker socket to talk to. */
-    socketPath: string;
+    /** Docker socket to talk to (when using a local Unix socket). */
+    socketPath?: string;
+    /** Remote Docker host or socket-proxy hostname/IP. */
+    host?: string;
+    /** Remote Docker or socket-proxy port. */
+    port?: number;
+    /** Path inside the helper container to the TLS CA certificate. */
+    cafile?: string;
+    /** Path inside the helper container to the TLS client certificate. */
+    certfile?: string;
+    /** Path inside the helper container to the TLS client private key. */
+    keyfile?: string;
+    /** Whether to fall back to sequential network attachment when multi-network create fails. */
+    multinetworkfallback?: boolean;
     /** How long to wait for the replacement to become healthy. */
     healthTimeoutMs: number;
+}
+
+/**
+ * Build Dockerode connection options from a self-update helper payload.
+ */
+export function buildDockerOptionsFromPayload(
+    payload: SelfUpdatePayload,
+    readFile: (filePath: string) => Buffer | string = fs.readFileSync,
+): Dockerode.DockerOptions {
+    if (payload.host) {
+        const options: Dockerode.DockerOptions = {
+            host: payload.host,
+        };
+        if (payload.port !== undefined) {
+            options.port = payload.port;
+        }
+        if (payload.cafile) {
+            options.ca = readFile(payload.cafile);
+        }
+        if (payload.certfile) {
+            options.cert = readFile(payload.certfile);
+        }
+        if (payload.keyfile) {
+            options.key = readFile(payload.keyfile);
+        }
+        return options;
+    }
+    if (payload.socketPath) {
+        return { socketPath: payload.socketPath };
+    }
+    throw new Error(
+        'Invalid self-update payload: missing both host and socketPath',
+    );
 }
 
 /**
@@ -295,10 +341,20 @@ export async function runSelfUpdate(
 
     // 1. Create the replacement under a temporary name, before touching the old
     //    container, so a failure here costs nothing.
-    const newContainer = await dockerApi.createContainer({
-        ...payload.createOptions,
-        name: temporaryName,
-    });
+    const newContainer = await createContainerWithMultiNetworkFallback(
+        dockerApi,
+        {
+            ...payload.createOptions,
+            name: temporaryName,
+        },
+        oldInspect,
+        temporaryName,
+        log,
+        {
+            multinetworkfallback: payload.multinetworkfallback !== false,
+            cleanupOnFailure: true,
+        },
+    );
     log.info(`Self-update: created replacement container ${temporaryName}`);
 
     // Tracks whether the old container still needs to be brought back up if we
