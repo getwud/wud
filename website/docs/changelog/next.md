@@ -15,6 +15,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [UI] Add one-click upstream source link in the containers table and a contextual quick-links bar in the container detail drawer (refs #1620)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting
 - 🚀 [UI] Show compact container cards on phones with wrapping version tags, expandable details, and a tap-to-filter update count.
+- 🚀 [WATCHER] Add `WUD_WATCHER_{watcher_name}_DELAYFROM` and the `wud.watch.delay.from` label to start the update cool-down when WUD first detects the update instead of at the image creation date (Docker and Swarm watchers; `watch.delay.from` label on Swarm services)
 - 🚀 [WATCHER] Configure Docker tag filters centrally per container name with `CONTAINERTAGS`.
 - 🐛 [CORE] Restrict container link URLs (`wud.link.*`, `linkTemplate`, `link`, `result.link`, `documentationUrl`, `changelogUrl`, `upstreamUrl`, `result.changelogUrl`) to `http:` and `https:` schemes and sanitize all external `:href` bindings in the UI
 - 🐛 [REGISTRY] Include the current running tag in GHCR/LSCR/TrueForge semver cursor tag results, scope the cursor tag cache per tag, and expose `semvercursor` configuration on LSCR and TrueForge registries (fixes #1614)

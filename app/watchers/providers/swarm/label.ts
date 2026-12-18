@@ -35,6 +35,7 @@ export const KEY_TRIGGER_EXCLUDE = 'trigger.exclude';
 export const KEY_STACK = 'stack';
 export const KEY_WATCH_DELAY = 'watch.delay';
 export const KEY_TAG_DELAY = 'tag.delay';
+export const KEY_WATCH_DELAY_FROM = 'watch.delay.from';
 
 // Backward compatibility constants
 export const wudWatch = 'wud.watch';
