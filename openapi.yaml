@@ -206,6 +206,24 @@ paths:
                         application/json:
                             schema:
                                 type: object
+                                properties:
+                                    configuration:
+                                        type: object
+                                        properties:
+                                            ui:
+                                                type: object
+                                                properties:
+                                                    itemsperpage:
+                                                        type: integer
+                                                        enum:
+                                                            - 10
+                                                            - 25
+                                                            - 50
+                                                            - 100
+                                                            - -1
+                                                        default: 10
+                                                additionalProperties: true
+                                        additionalProperties: true
                                 additionalProperties: true
             x-eov-operation-handler: app
     /api/server:
@@ -221,6 +239,24 @@ paths:
                         application/json:
                             schema:
                                 type: object
+                                properties:
+                                    configuration:
+                                        type: object
+                                        properties:
+                                            ui:
+                                                type: object
+                                                properties:
+                                                    itemsperpage:
+                                                        type: integer
+                                                        enum:
+                                                            - 10
+                                                            - 25
+                                                            - 50
+                                                            - 100
+                                                            - -1
+                                                        default: 10
+                                                additionalProperties: true
+                                        additionalProperties: true
                                 additionalProperties: true
             x-eov-operation-handler: app
     /api/store:
@@ -236,6 +272,24 @@ paths:
                         application/json:
                             schema:
                                 type: object
+                                properties:
+                                    configuration:
+                                        type: object
+                                        properties:
+                                            ui:
+                                                type: object
+                                                properties:
+                                                    itemsperpage:
+                                                        type: integer
+                                                        enum:
+                                                            - 10
+                                                            - 25
+                                                            - 50
+                                                            - 100
+                                                            - -1
+                                                        default: 10
+                                                additionalProperties: true
+                                        additionalProperties: true
                                 additionalProperties: true
             x-eov-operation-handler: app
     /api/log:
@@ -809,6 +863,59 @@ paths:
                                 type: string
                 '401':
                     description: Unauthorized
+    /api/profile/preferences:
+        put:
+            tags:
+                - Profile
+            summary: Update current user preferences
+            description: Partially updates the authenticated user's UI preferences (theme and/or itemsPerPage).
+            operationId: updateProfilePreferences
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+                - basicAuth: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                theme:
+                                    type: string
+                                    enum:
+                                        - light
+                                        - dark
+                                        - system
+                                itemsPerPage:
+                                    type: integer
+                                    enum:
+                                        - 10
+                                        - 25
+                                        - 50
+                                        - 100
+                                        - -1
+                            additionalProperties: false
+            responses:
+                '200':
+                    description: Updated user profile
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                additionalProperties: true
+                '400':
+                    description: Invalid preferences payload
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+                '404':
+                    description: User not found
     /api/profile/password:
         put:
             tags:
