@@ -20,6 +20,7 @@ import Registry, {
     resolveCandidateTag,
     parseNextLink,
     resolveNextPageUrl,
+    assertValidOciDigest,
 } from './Registry';
 
 const registry = new Registry();
@@ -79,7 +80,7 @@ test('getImageManifestDigest should return digest for application/vnd.docker.dis
                             architecture: 'amd64',
                             os: 'linux',
                         },
-                        digest: 'digest_x',
+                        digest: 'sha256:digest_x',
                         mediaType:
                             'application/vnd.docker.distribution.manifest.v2+json',
                     },
@@ -88,7 +89,7 @@ test('getImageManifestDigest should return digest for application/vnd.docker.dis
                             architecture: 'armv7',
                             os: 'linux',
                         },
-                        digest: 'digest_y',
+                        digest: 'sha256:digest_y',
                         mediaType: 'fail',
                     },
                 ],
@@ -142,7 +143,7 @@ test('getImageManifestDigest should return digest for application/vnd.docker.dis
                             architecture: 'amd64',
                             os: 'linux',
                         },
-                        digest: 'digest_x',
+                        digest: 'sha256:digest_x',
                         mediaType:
                             'application/vnd.docker.container.image.v1+json',
                     },
@@ -151,7 +152,7 @@ test('getImageManifestDigest should return digest for application/vnd.docker.dis
                             architecture: 'armv7',
                             os: 'linux',
                         },
-                        digest: 'digest_y',
+                        digest: 'sha256:digest_y',
                         mediaType: 'fail',
                     },
                 ],
@@ -173,7 +174,7 @@ test('getImageManifestDigest should return digest for application/vnd.docker.dis
         }),
     ).resolves.toStrictEqual({
         version: 1,
-        digest: 'digest_x',
+        digest: 'sha256:digest_x',
     });
 });
 
@@ -699,17 +700,17 @@ test('getImageConfig should return the created date and version label from the c
     const urlsCalled: string[] = [];
     registryMocked.callRegistry = (options) => {
         urlsCalled.push(options.url);
-        if (options.url === 'url/image/manifests/manifest_digest') {
+        if (options.url === 'url/image/manifests/sha256:manifest_digest') {
             return {
                 schemaVersion: 2,
                 mediaType: 'application/vnd.oci.image.manifest.v1+json',
                 config: {
-                    digest: 'config_digest',
+                    digest: 'sha256:config_digest',
                     mediaType: 'application/vnd.oci.image.config.v1+json',
                 },
             };
         }
-        if (options.url === 'url/image/blobs/config_digest') {
+        if (options.url === 'url/image/blobs/sha256:config_digest') {
             return {
                 created: '2026-09-02T05:35:35.550810335Z',
                 config: {
@@ -722,15 +723,18 @@ test('getImageConfig should return the created date and version label from the c
         throw new Error('Boom!');
     };
     await expect(
-        registryMocked.getImageConfig(imageConfigImage, 'manifest_digest'),
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'sha256:manifest_digest',
+        ),
     ).resolves.toStrictEqual({
         created: '2026-09-02T05:35:35.550810335Z',
         version: '2.3.7',
     });
     // The manifest is fetched by its own digest, then the config blob it points at.
     expect(urlsCalled).toStrictEqual([
-        'url/image/manifests/manifest_digest',
-        'url/image/blobs/config_digest',
+        'url/image/manifests/sha256:manifest_digest',
+        'url/image/blobs/sha256:config_digest',
     ]);
 });
 
@@ -739,13 +743,16 @@ test('getImageConfig should not request an index media type (a manifest digest n
     registryMocked.log = log;
     let acceptUsed;
     registryMocked.callRegistry = (options) => {
-        if (options.url === 'url/image/manifests/manifest_digest') {
+        if (options.url === 'url/image/manifests/sha256:manifest_digest') {
             acceptUsed = options.headers.Accept;
-            return { config: { digest: 'config_digest' } };
+            return { config: { digest: 'sha256:config_digest' } };
         }
         return {};
     };
-    await registryMocked.getImageConfig(imageConfigImage, 'manifest_digest');
+    await registryMocked.getImageConfig(
+        imageConfigImage,
+        'sha256:manifest_digest',
+    );
     expect(acceptUsed).toStrictEqual(
         'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
     );
@@ -755,8 +762,8 @@ test('getImageConfig should return undefined version when the image carries no v
     const registryMocked = new Registry();
     registryMocked.log = log;
     registryMocked.callRegistry = (options) => {
-        if (options.url === 'url/image/manifests/manifest_digest') {
-            return { config: { digest: 'config_digest' } };
+        if (options.url === 'url/image/manifests/sha256:manifest_digest') {
+            return { config: { digest: 'sha256:config_digest' } };
         }
         return {
             created: '2026-09-02T05:35:35.550810335Z',
@@ -764,7 +771,10 @@ test('getImageConfig should return undefined version when the image carries no v
         };
     };
     await expect(
-        registryMocked.getImageConfig(imageConfigImage, 'manifest_digest'),
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'sha256:manifest_digest',
+        ),
     ).resolves.toStrictEqual({
         created: '2026-09-02T05:35:35.550810335Z',
         version: undefined,
@@ -775,13 +785,16 @@ test('getImageConfig should return undefined values when the config blob is empt
     const registryMocked = new Registry();
     registryMocked.log = log;
     registryMocked.callRegistry = (options) => {
-        if (options.url === 'url/image/manifests/manifest_digest') {
-            return { config: { digest: 'config_digest' } };
+        if (options.url === 'url/image/manifests/sha256:manifest_digest') {
+            return { config: { digest: 'sha256:config_digest' } };
         }
         return {};
     };
     await expect(
-        registryMocked.getImageConfig(imageConfigImage, 'manifest_digest'),
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'sha256:manifest_digest',
+        ),
     ).resolves.toStrictEqual({
         created: undefined,
         version: undefined,
@@ -792,8 +805,8 @@ test('getImageConfig should treat an empty version label as undefined', async ()
     const registryMocked = new Registry();
     registryMocked.log = log;
     registryMocked.callRegistry = (options) => {
-        if (options.url === 'url/image/manifests/manifest_digest') {
-            return { config: { digest: 'config_digest' } };
+        if (options.url === 'url/image/manifests/sha256:manifest_digest') {
+            return { config: { digest: 'sha256:config_digest' } };
         }
         // Built with `ARG VERSION` + `LABEL ...version=$VERSION` and no build arg.
         return {
@@ -804,7 +817,10 @@ test('getImageConfig should treat an empty version label as undefined', async ()
     // Must be undefined, not '': the container schema rejects an empty string
     // and the resulting throw would abort the whole watch cycle.
     await expect(
-        registryMocked.getImageConfig(imageConfigImage, 'manifest_digest'),
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'sha256:manifest_digest',
+        ),
     ).resolves.toStrictEqual({
         created: '2026-09-02T05:35:35.550810335Z',
         version: undefined,
@@ -821,8 +837,8 @@ test('getImageConfig should trim whitespace around version label and treat white
     await expect(
         registryMocked.getImageConfig(
             imageConfigImage,
-            'manifest_digest',
-            'config_digest',
+            'sha256:manifest_digest',
+            'sha256:config_digest',
         ),
     ).resolves.toStrictEqual({
         created: '2026-09-02T05:35:35.550810335Z',
@@ -836,8 +852,8 @@ test('getImageConfig should trim whitespace around version label and treat white
     await expect(
         registryMocked.getImageConfig(
             imageConfigImage,
-            'manifest_digest',
-            'config_digest',
+            'sha256:manifest_digest',
+            'sha256:config_digest',
         ),
     ).resolves.toStrictEqual({
         created: '2026-09-02T05:35:35.550810335Z',
@@ -859,15 +875,15 @@ test('getImageConfig should skip the manifest request when the config digest is 
     await expect(
         registryMocked.getImageConfig(
             imageConfigImage,
-            'manifest_digest',
-            'config_digest',
+            'sha256:manifest_digest',
+            'sha256:config_digest',
         ),
     ).resolves.toStrictEqual({
         created: '2026-09-02T05:35:35.550810335Z',
         version: '2.3.7',
     });
     // Only the blob is fetched; the manifest was already read by the caller.
-    expect(urlsCalled).toStrictEqual(['url/image/blobs/config_digest']);
+    expect(urlsCalled).toStrictEqual(['url/image/blobs/sha256:config_digest']);
 });
 
 test('getImageConfig should throw when the manifest has no config digest', async () => {
@@ -875,9 +891,12 @@ test('getImageConfig should throw when the manifest has no config digest', async
     registryMocked.log = log;
     registryMocked.callRegistry = () => ({ schemaVersion: 2 });
     await expect(
-        registryMocked.getImageConfig(imageConfigImage, 'manifest_digest'),
+        registryMocked.getImageConfig(
+            imageConfigImage,
+            'sha256:manifest_digest',
+        ),
     ).rejects.toEqual(
-        new Error('No config digest found in manifest manifest_digest'),
+        new Error('No config digest found in manifest sha256:manifest_digest'),
     );
 });
 
@@ -2325,5 +2344,235 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
 
         await registryMocked.getTags(testImage as any);
         expect(getTagsPageMock).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('resolveNextPageUrl same-origin enforcement', () => {
+    const registryBaseUrl = 'https://ghcr.io/v2';
+    const imageName = 'org/app';
+
+    test('should accept same-origin URL with explicit default port', () => {
+        expect(
+            resolveNextPageUrl(
+                registryBaseUrl,
+                imageName,
+                'https://ghcr.io:443/v2/org/app/tags/list?last=v1.0.0',
+            ),
+        ).toBe('https://ghcr.io/v2/org/app/tags/list?last=v1.0.0');
+    });
+
+    test.each([
+        [
+            'cross-host https URL',
+            'https://evil.example.com/v2/org/app/tags/list?last=v1.0.0',
+        ],
+        [
+            'cross-host RFC 5988 Link header',
+            '<https://evil.example.com/v2/org/app/tags/list?last=v1.0.0>; rel="next"',
+        ],
+        [
+            'cross-port URL',
+            'https://ghcr.io:8443/v2/org/app/tags/list?last=v1.0.0',
+        ],
+        [
+            'HTTPS to HTTP scheme downgrade',
+            'http://ghcr.io/v2/org/app/tags/list?last=v1.0.0',
+        ],
+        [
+            'protocol-relative cross-host URL',
+            '//evil.example.com/v2/org/app/tags/list?last=v1.0.0',
+        ],
+        [
+            'protocol-relative cross-host RFC 5988 Link header',
+            '<//evil.example.com/v2/org/app/tags/list?last=v1.0.0>; rel="next"',
+        ],
+        [
+            'backslash-prefixed host confusion URL',
+            '/\\evil.example.com/v2/org/app/tags/list',
+        ],
+        ['ftp protocol URL', 'ftp://ghcr.io/v2/org/app/tags/list'],
+        ['file protocol URL', 'file:///etc/passwd'],
+    ])('should reject %s', (_label, maliciousLink) => {
+        expect(() =>
+            resolveNextPageUrl(registryBaseUrl, imageName, maliciousLink),
+        ).toThrow(/Cross-origin pagination Link header rejected/);
+    });
+
+    test('should reject HTTP to HTTPS scheme mismatch on local HTTP registry', () => {
+        expect(() =>
+            resolveNextPageUrl(
+                'http://localhost:5000/v2',
+                imageName,
+                'https://localhost:5000/v2/org/app/tags/list?last=v1.0.0',
+            ),
+        ).toThrow(/Cross-origin pagination Link header rejected/);
+    });
+});
+
+describe('callRegistry defense-in-depth origin guard', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    test('should allow same-origin requests when image.registry.url is set', async () => {
+        axios.mockResolvedValueOnce({ data: { tags: ['v1'] } });
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const authenticateSpy = jest.spyOn(registryMocked, 'authenticate');
+
+        const result = await registryMocked.callRegistry({
+            image: {
+                name: 'org/app',
+                registry: { url: 'https://ghcr.io/v2' },
+            },
+            url: 'https://ghcr.io/v2/org/app/tags/list',
+        });
+
+        expect(result).toEqual({ tags: ['v1'] });
+        expect(authenticateSpy).toHaveBeenCalledTimes(1);
+        expect(axios).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+        ['cross-host URL', 'https://evil.example.com/v2/org/app/tags/list'],
+        ['cross-port URL', 'https://ghcr.io:8443/v2/org/app/tags/list'],
+        ['scheme downgrade URL', 'http://ghcr.io/v2/org/app/tags/list'],
+        ['non-HTTP protocol URL', 'file:///etc/passwd'],
+    ])(
+        'should reject %s before calling authenticate or axios',
+        async (_label, targetUrl) => {
+            const registryMocked = new Registry();
+            registryMocked.log = log;
+            const authenticateSpy = jest.spyOn(registryMocked, 'authenticate');
+
+            await expect(
+                registryMocked.callRegistry({
+                    image: {
+                        name: 'org/app',
+                        registry: { url: 'https://ghcr.io/v2' },
+                    },
+                    url: targetUrl,
+                }),
+            ).rejects.toThrow(/Cross-origin registry request rejected/);
+
+            expect(authenticateSpy).not.toHaveBeenCalled();
+            expect(axios).not.toHaveBeenCalled();
+        },
+    );
+});
+
+describe('OCI digest validation', () => {
+    test.each([
+        'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        'sha512:abcdef0123456789',
+        'sha256+b64u:abcDEF0123456789_-=',
+    ])('assertValidOciDigest should accept valid digest %s', (digest) => {
+        expect(() => assertValidOciDigest(digest)).not.toThrow();
+    });
+
+    test.each([
+        '../../etc/passwd',
+        'sha256:abc/../../evil',
+        'sha256:abc?token=leak',
+        'sha256:abc#fragment',
+        'sha256:',
+        ':abcdef',
+        'not-a-digest',
+        '',
+    ])('assertValidOciDigest should reject invalid digest %s', (digest) => {
+        expect(() => assertValidOciDigest(digest)).toThrow(
+            /Invalid OCI digest/,
+        );
+    });
+
+    test('getImageManifestDigest should reject path traversal digest in multi-arch index', async () => {
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const callRegistrySpy = jest.fn().mockResolvedValueOnce({
+            headers: {},
+            data: {
+                schemaVersion: 2,
+                mediaType: 'application/vnd.oci.image.index.v1+json',
+                manifests: [
+                    {
+                        digest: '../../evil/endpoint',
+                        mediaType: 'application/vnd.oci.image.manifest.v1+json',
+                        platform: { architecture: 'amd64', os: 'linux' },
+                    },
+                ],
+            },
+        });
+        registryMocked.callRegistry = callRegistrySpy;
+
+        await expect(
+            registryMocked.getImageManifestDigest({
+                name: 'org/app',
+                architecture: 'amd64',
+                os: 'linux',
+                tag: { value: 'latest' },
+                registry: { url: 'https://ghcr.io/v2' },
+            }),
+        ).rejects.toThrow(/Invalid OCI digest/);
+        expect(callRegistrySpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('getImageConfig should reject path traversal in manifestDigest', async () => {
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const callRegistrySpy = jest.fn();
+        registryMocked.callRegistry = callRegistrySpy;
+
+        await expect(
+            registryMocked.getImageConfig(
+                {
+                    name: 'org/app',
+                    registry: { url: 'https://ghcr.io/v2' },
+                },
+                '../../evil',
+            ),
+        ).rejects.toThrow(/Invalid OCI digest/);
+        expect(callRegistrySpy).not.toHaveBeenCalled();
+    });
+
+    test('getImageConfig should reject path traversal in config.digest returned by registry', async () => {
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const callRegistrySpy = jest.fn().mockResolvedValueOnce({
+            schemaVersion: 2,
+            config: {
+                digest: 'sha256:abc/../../blobs/evil',
+            },
+        });
+        registryMocked.callRegistry = callRegistrySpy;
+
+        await expect(
+            registryMocked.getImageConfig(
+                {
+                    name: 'org/app',
+                    registry: { url: 'https://ghcr.io/v2' },
+                },
+                'sha256:0123456789abcdef',
+            ),
+        ).rejects.toThrow(/Invalid OCI digest/);
+        expect(callRegistrySpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('getImageConfig should reject path traversal in knownConfigDigest', async () => {
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const callRegistrySpy = jest.fn();
+        registryMocked.callRegistry = callRegistrySpy;
+
+        await expect(
+            registryMocked.getImageConfig(
+                {
+                    name: 'org/app',
+                    registry: { url: 'https://ghcr.io/v2' },
+                },
+                'sha256:0123456789abcdef',
+                '../other-repo/blobs/sha256:deadbeef',
+            ),
+        ).rejects.toThrow(/Invalid OCI digest/);
+        expect(callRegistrySpy).not.toHaveBeenCalled();
     });
 });

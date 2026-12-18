@@ -4,7 +4,7 @@ import DockerRegistryV2 from '../../DockerRegistryV2';
  * Azure Container Registry integration.
  */
 class Acr extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?azurecr.io$/;
+    protected registryPattern = /^(?:.+\.)?azurecr\.io$/;
 
     getConfigurationSchema() {
         return this.joi.object().keys({

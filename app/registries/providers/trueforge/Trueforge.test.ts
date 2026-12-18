@@ -40,7 +40,13 @@ test('should validate semvercursor configuration', () => {
 
 testRegistryProvider(Trueforge, validConfig, {
     matchingUrls: ['oci.trueforge.org'],
-    nonMatchingUrls: ['wrong.io'],
+    nonMatchingUrls: [
+        'wrong.io',
+        'eviloci.trueforge.org',
+        'evil-oci.trueforge.org',
+        'ociXtrueforgeXorg',
+        '.oci.trueforge.org',
+    ],
     sampleImage: {
         input: {
             name: 'test/image',

@@ -170,7 +170,12 @@ testRegistryProvider(
     },
     {
         matchingUrls: ['docker.elastic.co', 'mirror.docker.elastic.co'],
-        nonMatchingUrls: ['hub.docker.com', 'elastic.co'],
+        nonMatchingUrls: [
+            'hub.docker.com',
+            'elastic.co',
+            'evildocker.elastic.co',
+            'dockerXelastic.co',
+        ],
         maskConfig: {
             input: {
                 login: 'user',

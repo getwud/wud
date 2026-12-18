@@ -255,6 +255,88 @@ test('getTagsPage should use proper baseUrl for public and private ecr paginatio
     );
 });
 
+test('getTagsPage should resolve same-origin absolute and relative Link headers for private ECR', async () => {
+    const privImage = {
+        name: 'my-org/my-app',
+        registry: {
+            url: 'https://123456789.dkr.ecr.eu-west-1.amazonaws.com/v2',
+        },
+    } as ContainerImage;
+
+    const callRegistrySpy = jest
+        .spyOn(ecr, 'callRegistry')
+        // @ts-ignore
+        .mockResolvedValue({ name: 'my-org/my-app', tags: ['v1'] });
+
+    await ecr.getTagsPage(
+        privImage,
+        undefined,
+        '</v2/my-org/my-app/tags/list?n=1000&last=v1>; rel="next"',
+    );
+    expect(callRegistrySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+            url: 'https://123456789.dkr.ecr.eu-west-1.amazonaws.com/v2/my-org/my-app/tags/list?n=1000&last=v1',
+        }),
+    );
+
+    await ecr.getTagsPage(
+        privImage,
+        undefined,
+        '<https://123456789.dkr.ecr.eu-west-1.amazonaws.com/v2/my-org/my-app/tags/list?n=1000&last=v2>; rel="next"',
+    );
+    expect(callRegistrySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+            url: 'https://123456789.dkr.ecr.eu-west-1.amazonaws.com/v2/my-org/my-app/tags/list?n=1000&last=v2',
+        }),
+    );
+
+    callRegistrySpy.mockRestore();
+});
+
+test('getTagsPage should reject cross-origin Link headers on public and private ECR', () => {
+    const pubImage = {
+        name: 'docker/library/traefik',
+        registry: {
+            url: 'https://public.ecr.aws/v2',
+        },
+    } as ContainerImage;
+    const privImage = {
+        name: 'my-org/my-app',
+        registry: {
+            url: 'https://123456789.dkr.ecr.eu-west-1.amazonaws.com/v2',
+        },
+    } as ContainerImage;
+
+    const callRegistrySpy = jest.spyOn(ecr, 'callRegistry');
+
+    expect(() =>
+        ecr.getTagsPage(
+            pubImage,
+            undefined,
+            '<https://evil.example.com/v2/tags/list>; rel="next"',
+        ),
+    ).toThrow(/Cross-origin pagination Link header rejected/);
+
+    expect(() =>
+        ecr.getTagsPage(
+            privImage,
+            undefined,
+            '<https://evil.example.com/v2/tags/list>; rel="next"',
+        ),
+    ).toThrow(/Cross-origin pagination Link header rejected/);
+
+    expect(() =>
+        ecr.getTagsPage(
+            privImage,
+            undefined,
+            '<//evil.example.com/v2/tags/list>; rel="next"',
+        ),
+    ).toThrow(/Cross-origin pagination Link header rejected/);
+
+    expect(callRegistrySpy).not.toHaveBeenCalled();
+    callRegistrySpy.mockRestore();
+});
+
 describe('getAuthPull', () => {
     let testEcr: Ecr;
 

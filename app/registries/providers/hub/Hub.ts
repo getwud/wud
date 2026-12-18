@@ -59,7 +59,7 @@ class Hub extends Custom {
      * Return true if image has no registry url.
      */
     match(imageUrl: string) {
-        return !imageUrl || /^.*\.?docker.io$/.test(imageUrl);
+        return !imageUrl || /^(?:.+\.)?docker\.io$/.test(imageUrl);
     }
 
     /**

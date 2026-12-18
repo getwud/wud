@@ -7,7 +7,7 @@ import { AnySchema } from 'joi';
  * Oracle Cloud Infrastructure Registry (OCIR) integration.
  */
 class Ocir extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?ocir\.io$/;
+    protected registryPattern = /^(?:.+\.)?ocir\.io$/;
 
     getConfigurationSchema(): AnySchema {
         return this.joi.alternatives([

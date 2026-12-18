@@ -27,7 +27,14 @@ testRegistryProvider(Scaleway, validConfig, {
         'rg.pl-waw.scw.cloud',
         'my-reg.scw.cloud',
     ],
-    nonMatchingUrls: ['docker.io', 'ghcr.io', 'scaleway.com'],
+    nonMatchingUrls: [
+        'docker.io',
+        'ghcr.io',
+        'scaleway.com',
+        'evilscw.cloud',
+        'evil-scw.cloud',
+        'scwXcloud',
+    ],
     sampleImage: {
         input: {
             name: 'my-namespace/my-app',

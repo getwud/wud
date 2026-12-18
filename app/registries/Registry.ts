@@ -315,14 +315,31 @@ export function parseNextLink(
     return undefined;
 }
 
+const OCI_DIGEST_REGEX = /^[a-z0-9]+(?:[+._-][a-z0-9]+)*:[a-zA-Z0-9=_-]+$/;
+
 /**
- * Resolve the next page URL handling full URLs, absolute paths, or query strings.
+ * Validate that a digest string strictly conforms to the OCI Image Spec digest grammar
+ * (`algorithm:encoded`), preventing path traversal or URL injection when interpolated
+ * into registry `/manifests/{digest}` or `/blobs/{digest}` URLs.
+ */
+export function assertValidOciDigest(digest: string): void {
+    if (!OCI_DIGEST_REGEX.test(digest)) {
+        throw new Error(`Invalid OCI digest: "${digest}"`);
+    }
+}
+
+/**
+ * Resolve the next page URL handling full URLs, absolute paths, or query strings,
+ * enforcing strict same-origin validation against the registry base URL.
  */
 export function resolveNextPageUrl(
     registryBaseUrl: string,
     imageName: string,
     nextLink: string,
 ): string {
+    const baseUrl = new URL(registryBaseUrl);
+    const expectedOrigin = baseUrl.origin;
+
     const extracted = parseNextLink(nextLink) || nextLink.trim();
     let link = extracted;
     if (link.startsWith('<')) {
@@ -331,17 +348,37 @@ export function resolveNextPageUrl(
             link = match[1].trim();
         }
     }
-    if (link.startsWith('http://') || link.startsWith('https://')) {
-        return link;
+
+    let resolvedUrl: URL;
+    if (link.startsWith('//')) {
+        resolvedUrl = new URL(link, baseUrl);
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(link)) {
+        resolvedUrl = new URL(link);
+    } else if (link.startsWith('/')) {
+        resolvedUrl = new URL(link, expectedOrigin);
+    } else if (link.startsWith('?')) {
+        resolvedUrl = new URL(
+            `${registryBaseUrl}/${imageName}/tags/list${link}`,
+        );
+    } else {
+        resolvedUrl = new URL(
+            `${registryBaseUrl}/${imageName}/tags/list/${link}`,
+        );
     }
-    if (link.startsWith('/')) {
-        const origin = new URL(registryBaseUrl).origin;
-        return `${origin}${link}`;
+
+    if (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') {
+        throw new Error(
+            `Cross-origin pagination Link header rejected: unsupported protocol "${resolvedUrl.protocol}"`,
+        );
     }
-    if (link.startsWith('?')) {
-        return `${registryBaseUrl}/${imageName}/tags/list${link}`;
+
+    if (resolvedUrl.origin !== expectedOrigin) {
+        throw new Error(
+            `Cross-origin pagination Link header rejected: expected origin "${expectedOrigin}", got "${resolvedUrl.origin}"`,
+        );
     }
-    return `${registryBaseUrl}/${imageName}/tags/list/${link}`;
+
+    return resolvedUrl.toString();
 }
 
 /**
@@ -870,6 +907,7 @@ export class Registry extends Component {
                     }
 
                     if (manifestFound) {
+                        assertValidOciDigest(manifestFound.digest);
                         log.debug(
                             `Manifest found with [digest=${manifestFound.digest}, mediaType=${manifestFound.mediaType}]`,
                         );
@@ -997,6 +1035,7 @@ export class Registry extends Component {
 
         let configDigest = knownConfigDigest;
         if (!configDigest) {
+            assertValidOciDigest(manifestDigest);
             // Addressing a manifest by its own digest never yields an index,
             // so only the single-platform manifest types are accepted here.
             const manifest = await this.callRegistry<RegistryManifestResponse>({
@@ -1019,6 +1058,8 @@ export class Registry extends Component {
                 `No config digest found in manifest ${manifestDigest}`,
             );
         }
+
+        assertValidOciDigest(configDigest);
 
         const configBlob = await this.callRegistry<RegistryConfigBlobResponse>({
             image,
@@ -1074,6 +1115,24 @@ export class Registry extends Component {
         headers?: any;
         resolveWithFullResponse?: boolean;
     }): Promise<T | AxiosResponse<T>> {
+        if (image?.registry?.url) {
+            const expectedOrigin = new URL(image.registry.url).origin;
+            const targetUrl = new URL(url);
+            if (
+                targetUrl.protocol !== 'http:' &&
+                targetUrl.protocol !== 'https:'
+            ) {
+                throw new Error(
+                    `Cross-origin registry request rejected: unsupported protocol "${targetUrl.protocol}"`,
+                );
+            }
+            if (targetUrl.origin !== expectedOrigin) {
+                throw new Error(
+                    `Cross-origin registry request rejected: expected origin "${expectedOrigin}", got "${targetUrl.origin}"`,
+                );
+            }
+        }
+
         // Request options
         const axiosOptions: AxiosRequestConfig = applyProxyConfig(
             {

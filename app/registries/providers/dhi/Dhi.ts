@@ -8,7 +8,7 @@ import { AnySchema } from 'joi';
  * Docker Hardened Images (DHI) integration.
  */
 class Dhi extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?dhi\.io$/;
+    protected registryPattern = /^(?:.+\.)?dhi\.io$/;
 
     async init() {
         if (

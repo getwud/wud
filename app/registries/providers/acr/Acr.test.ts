@@ -27,7 +27,13 @@ test('authenticate should add basic auth', async () => {
 
 testRegistryProvider(Acr, validConfig, {
     matchingUrls: ['test.azurecr.io'],
-    nonMatchingUrls: ['est.notme.io'],
+    nonMatchingUrls: [
+        'est.notme.io',
+        'evilazurecr.io',
+        'evil-azurecr.io',
+        'azurecrXio',
+        '.azurecr.io',
+    ],
     sampleImage: {
         input: {
             name: 'test/image',

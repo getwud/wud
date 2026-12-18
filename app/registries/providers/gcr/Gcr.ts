@@ -7,7 +7,7 @@ import { ContainerImage } from '../../../model/container';
  * Google Container Registry integration.
  */
 class Gcr extends DockerRegistryV2 {
-    protected registryPattern = /^.*\.?gcr.io$/;
+    protected registryPattern = /^(?:.+\.)?gcr\.io$/;
 
     getConfigurationSchema() {
         return this.joi.alternatives([
