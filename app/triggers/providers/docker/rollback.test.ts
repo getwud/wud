@@ -587,4 +587,49 @@ describe('replaceContainerWithHealthGate', () => {
         ).rejects.toThrow(/cannot create/);
         expect(mocks.currentContainer.rename).toHaveBeenCalledTimes(2);
     });
+
+    test('should propagate exact start() error in SwapOutcome.cause when newContainer.start() fails', async () => {
+        const mocks = buildMocks();
+        const startErr = new Error('no such container: deadbeef');
+        mocks.newContainer.start = jest.fn(() => Promise.reject(startErr));
+
+        const outcome = await replaceContainerWithHealthGate(baseOpts(mocks));
+        expect(outcome.rolledBack).toBe(true);
+        expect(outcome.reason).toEqual('crashed');
+        expect(outcome.status).toEqual('succeeded');
+        expect(outcome.cause).toBe(startErr);
+    });
+
+    test('should preserve SwapOutcome.cause when newContainer.start() fails and rollback fails at S4', async () => {
+        const mocks = buildMocks({ currentStartFails: true });
+        const startErr = new Error('no such container: deadbeef');
+        mocks.newContainer.start = jest.fn(() => Promise.reject(startErr));
+
+        const outcome = await replaceContainerWithHealthGate(baseOpts(mocks));
+        expect(outcome.rolledBack).toBe(true);
+        expect(outcome.status).toEqual('failed');
+        expect(outcome.error?.step).toEqual('S4');
+        expect(outcome.cause).toBe(startErr);
+    });
+
+    test('should log non-rollback restoration message when emitRollback is false', async () => {
+        const mocks = buildMocks({ newStartFails: true });
+        const spyLog = {
+            debug: jest.fn(),
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+        };
+
+        const outcome = await replaceContainerWithHealthGate(
+            baseOpts(mocks, { emitRollback: false, log: spyLog }),
+        );
+        expect(outcome.rolledBack).toBe(true);
+        expect(outcome.status).toEqual('succeeded');
+        expect(spyLog.warn).toHaveBeenCalledWith(
+            expect.stringContaining(
+                'Restored previous container web after replacement failure',
+            ),
+        );
+    });
 });

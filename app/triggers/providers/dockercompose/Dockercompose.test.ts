@@ -2,7 +2,9 @@ import yaml from 'yaml';
 import log from '../../../log';
 import Dockercompose, {
     doesContainerBelongToCompose,
+    findNetworkDependentServices,
     findServiceKeyForContainer,
+    getNetworkModeTarget,
     getServiceDependencies,
     isMatchingServiceImage,
     orderContainersByDependencies,
@@ -12,6 +14,7 @@ import { testTriggerProvider } from '../TriggerTestHelper';
 import { HookManager } from '../../hooks/HookManager';
 import { Container } from '../../../model/container';
 import * as event from '../../../event';
+import * as storeContainer from '../../../store/container';
 
 jest.mock('../../../registry', () => ({
     getState() {
@@ -4795,5 +4798,627 @@ describe('Image label provenance & hook hardening in Dockercompose (GHSA-x5cq-6m
             postSpy.mockRestore();
             superTriggerSpy.mockRestore();
         }
+    });
+});
+
+describe('Network mode service dependencies (#1650)', () => {
+    const makeComposeContainer = (
+        service: string,
+        image: string,
+        overrides: Record<string, any> = {},
+    ): any => ({
+        id: `c-${service}-old`,
+        name: service,
+        watcher: 'local',
+        updateAvailable: true,
+        labels: {
+            'com.docker.compose.project': 'pangolin',
+            'com.docker.compose.service': service,
+            ...(overrides.labels || {}),
+        },
+        image: {
+            id: `sha256:${service}old`,
+            name: image,
+            tag: { value: '1.0.0', semver: true },
+            digest: { watch: false },
+            registry: { name: 'hub', url: 'hub.docker.com' },
+        },
+        updateKind: {
+            kind: 'tag',
+            localValue: '1.0.0',
+            remoteValue: '2.0.0',
+            semverDiff: 'major',
+        },
+        result: { tag: '2.0.0' },
+        ...overrides,
+    });
+
+    describe('getNetworkModeTarget', () => {
+        test('parses service:<name> and container:<name>', () => {
+            expect(
+                getNetworkModeTarget({ network_mode: 'service:gerbil' }),
+            ).toEqual({
+                kind: 'service',
+                target: 'gerbil',
+            });
+            expect(
+                getNetworkModeTarget({ network_mode: ' container:my_vpn ' }),
+            ).toEqual({
+                kind: 'container',
+                target: 'my_vpn',
+            });
+        });
+
+        test('returns undefined for standard modes and malformed inputs', () => {
+            expect(
+                getNetworkModeTarget({ network_mode: 'host' }),
+            ).toBeUndefined();
+            expect(
+                getNetworkModeTarget({ network_mode: 'bridge' }),
+            ).toBeUndefined();
+            expect(
+                getNetworkModeTarget({ network_mode: 'service:' }),
+            ).toBeUndefined();
+            expect(
+                getNetworkModeTarget({ network_mode: 'container:   ' }),
+            ).toBeUndefined();
+            expect(getNetworkModeTarget({ network_mode: 123 })).toBeUndefined();
+            expect(getNetworkModeTarget(undefined)).toBeUndefined();
+        });
+    });
+
+    describe('findNetworkDependentServices', () => {
+        test('discovers direct, container_name-matched, and transitive network dependents while staying cycle-safe', () => {
+            const compose = {
+                services: {
+                    gerbil: { image: 'fosrl/gerbil:1.6.1' },
+                    traefik: {
+                        image: 'traefik:v3.8.2',
+                        network_mode: 'service:gerbil',
+                    },
+                    sidecar: {
+                        image: 'busybox:latest',
+                        network_mode: 'service:traefik',
+                    },
+                    vpn: {
+                        image: 'qmcgaw/gluetun:v3',
+                        container_name: 'my_vpn',
+                    },
+                    downloader: {
+                        image: 'qbittorrent:latest',
+                        network_mode: 'container:my_vpn',
+                    },
+                    unrelated: {
+                        image: 'nginx:1.25',
+                        network_mode: 'bridge',
+                    },
+                    cycleA: {
+                        image: 'alpine:3',
+                        network_mode: 'service:cycleB',
+                    },
+                    cycleB: {
+                        image: 'alpine:3',
+                        network_mode: 'service:cycleA',
+                    },
+                },
+            };
+
+            const deps = findNetworkDependentServices(
+                compose,
+                new Set(['gerbil', 'vpn', 'cycleA']),
+            );
+            expect([...deps].sort()).toEqual([
+                'cycleB',
+                'downloader',
+                'sidecar',
+                'traefik',
+            ]);
+            expect(deps.has('gerbil')).toBe(false);
+            expect(deps.has('cycleA')).toBe(false);
+        });
+    });
+
+    describe('orderContainersByDependencies with network_mode', () => {
+        test('orders network consumers after provider without adding provider to healthyDependencies', () => {
+            const compose = {
+                services: {
+                    gerbil: { image: 'fosrl/gerbil:1.0.0' },
+                    traefik: {
+                        image: 'traefik:1.0.0',
+                        network_mode: 'service:gerbil',
+                    },
+                },
+            };
+            const gerbil = makeComposeContainer('gerbil', 'fosrl/gerbil');
+            const traefik = {
+                ...makeComposeContainer('traefik', 'traefik'),
+                updateAvailable: false,
+            };
+            const serviceOfContainer = new Map<Container, string>([
+                [gerbil, 'gerbil'],
+                [traefik, 'traefik'],
+            ]);
+
+            const plan = orderContainersByDependencies(
+                compose,
+                [traefik, gerbil],
+                () => false,
+                serviceOfContainer,
+            );
+            expect(plan.waves.map((w) => w.map((c) => c.name))).toEqual([
+                ['gerbil'],
+                ['traefik'],
+            ]);
+            expect(plan.healthyDependencies.size).toBe(0);
+        });
+    });
+
+    describe('findLiveContainersForServices and resolveComposeNetworkMode', () => {
+        afterEach(() => {
+            jest.restoreAllMocks();
+        });
+
+        test('finds live dependent containers via storeContainer scoped by compose project and ignores archives', async () => {
+            const gerbil = makeComposeContainer('gerbil', 'fosrl/gerbil');
+            const traefik = {
+                ...makeComposeContainer('traefik', 'traefik'),
+                id: 'c-traefik-live',
+                updateAvailable: false,
+            };
+            const otherProjectTraefik = {
+                ...traefik,
+                id: 'c-traefik-other',
+                labels: {
+                    'com.docker.compose.project': 'other-stack',
+                    'com.docker.compose.service': 'traefik',
+                },
+            };
+            const archivedTraefik = {
+                ...traefik,
+                id: 'c-traefik-archive',
+                name: 'traefik-wud-old-12345',
+            };
+            jest.spyOn(storeContainer, 'getContainers').mockReturnValue([
+                otherProjectTraefik,
+                archivedTraefik,
+                traefik,
+            ]);
+
+            const found = await dockercompose.findLiveContainersForServices(
+                {
+                    services: {
+                        gerbil: { image: 'fosrl/gerbil:1.0.0' },
+                        traefik: {
+                            image: 'traefik:1.0.0',
+                            network_mode: 'service:gerbil',
+                        },
+                    },
+                },
+                new Set(['traefik']),
+                [gerbil],
+            );
+
+            expect(found).toEqual([
+                { serviceKey: 'traefik', container: traefik },
+            ]);
+        });
+
+        test('falls back to dockerApi.listContainers for unwatched dependents', async () => {
+            const gerbil = makeComposeContainer('gerbil', 'fosrl/gerbil');
+            jest.spyOn(storeContainer, 'getContainers').mockReturnValue([]);
+            const getWatcherSpy = jest
+                .spyOn(dockercompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        listContainers: jest.fn().mockResolvedValue([
+                            {
+                                Id: 'c-traefik-unwatched',
+                                Names: ['/traefik'],
+                                Image: 'traefik:v3.8.2',
+                                ImageID: 'sha256:traefik',
+                                State: 'running',
+                                Labels: {
+                                    'com.docker.compose.project': 'pangolin',
+                                    'com.docker.compose.service': 'traefik',
+                                    'wud.watch': 'false',
+                                },
+                            },
+                        ]),
+                    },
+                } as any);
+
+            const found = await dockercompose.findLiveContainersForServices(
+                {
+                    services: {
+                        gerbil: { image: 'fosrl/gerbil:1.0.0' },
+                        traefik: {
+                            image: 'traefik:v3.8.2',
+                            network_mode: 'service:gerbil',
+                        },
+                    },
+                },
+                new Set(['traefik']),
+                [gerbil],
+            );
+
+            expect(found).toHaveLength(1);
+            expect(found[0].serviceKey).toBe('traefik');
+            expect(found[0].container.id).toBe('c-traefik-unwatched');
+            getWatcherSpy.mockRestore();
+        });
+
+        test('resolveComposeNetworkMode resolves service:<name> to new container ID excluding archives', async () => {
+            const traefik = makeComposeContainer('traefik', 'traefik');
+            const getWatcherSpy = jest
+                .spyOn(dockercompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        listContainers: jest.fn().mockResolvedValue([
+                            {
+                                Id: 'gerbil-old-archive-id',
+                                Names: ['/gerbil-wud-old-12345'],
+                                State: 'exited',
+                                Labels: {
+                                    'com.docker.compose.project': 'pangolin',
+                                    'com.docker.compose.service': 'gerbil',
+                                },
+                            },
+                            {
+                                Id: 'gerbil-fresh-id',
+                                Names: ['/gerbil'],
+                                State: 'running',
+                                Labels: {
+                                    'com.docker.compose.project': 'pangolin',
+                                    'com.docker.compose.service': 'gerbil',
+                                },
+                            },
+                        ]),
+                    },
+                } as any);
+
+            const resolved = await dockercompose.resolveComposeNetworkMode(
+                {
+                    services: {
+                        gerbil: { image: 'fosrl/gerbil:2.0.0' },
+                        traefik: {
+                            image: 'traefik:1.0.0',
+                            network_mode: 'service:gerbil',
+                        },
+                    },
+                },
+                'traefik',
+                traefik,
+            );
+
+            expect(resolved).toBe('container:gerbil-fresh-id');
+            getWatcherSpy.mockRestore();
+        });
+
+        test('resolveComposeNetworkMode resolves container:<name> via dockerApi.getContainer inspect', async () => {
+            const traefik = makeComposeContainer('traefik', 'traefik');
+            const getWatcherSpy = jest
+                .spyOn(dockercompose, 'getWatcher')
+                .mockReturnValue({
+                    dockerApi: {
+                        getContainer: jest.fn().mockResolvedValue({
+                            inspect: jest
+                                .fn()
+                                .mockResolvedValue({ Id: 'vpn-live-id' }),
+                        }),
+                    },
+                } as any);
+
+            const resolved = await dockercompose.resolveComposeNetworkMode(
+                {
+                    services: {
+                        traefik: {
+                            image: 'traefik:1.0.0',
+                            network_mode: 'container:shared_vpn',
+                        },
+                    },
+                },
+                'traefik',
+                traefik,
+            );
+
+            expect(resolved).toBe('container:vpn-live-id');
+            getWatcherSpy.mockRestore();
+        });
+    });
+
+    describe('processComposeFile Case 1 & Case 2 & self-container guard', () => {
+        let preEventSpy: jest.SpyInstance;
+        let successEventSpy: jest.SpyInstance;
+        let preHookSpy: jest.SpyInstance;
+        let postHookSpy: jest.SpyInstance;
+        let superTriggerSpy: jest.SpyInstance;
+
+        const composeObj = {
+            services: {
+                gerbil: {
+                    image: 'fosrl/gerbil:1.0.0',
+                    container_name: 'gerbil',
+                },
+                traefik: {
+                    image: 'traefik:1.0.0',
+                    container_name: 'traefik',
+                    network_mode: 'service:gerbil',
+                },
+            },
+        };
+        const composeYaml = yaml.stringify(composeObj);
+
+        beforeEach(() => {
+            dockercompose.processComposeFile =
+                Dockercompose.prototype.processComposeFile;
+            dockercompose.configuration = {
+                ...configurationValid,
+                dryrun: false,
+                backup: false,
+                rollback: false,
+                recreate: true,
+                selfupdate: false,
+            };
+            dockercompose.getComposeFileAsObject = jest
+                .fn()
+                .mockResolvedValue(yaml.parse(composeYaml));
+            dockercompose.getComposeFile = jest
+                .fn()
+                .mockResolvedValue(Buffer.from(composeYaml));
+            dockercompose.writeComposeFile = jest
+                .fn()
+                .mockResolvedValue(undefined);
+            dockercompose.rewriteComposeFile = jest
+                .fn()
+                .mockResolvedValue(undefined);
+            dockercompose.resolveSelfContainerId = jest
+                .fn()
+                .mockResolvedValue(undefined);
+            preEventSpy = jest
+                .spyOn(event, 'emitContainerUpdatePre')
+                .mockImplementation(() => {});
+            successEventSpy = jest
+                .spyOn(event, 'emitContainerUpdateSuccess')
+                .mockImplementation(() => {});
+            preHookSpy = jest
+                .spyOn(HookManager, 'runPreHooks')
+                .mockResolvedValue(undefined);
+            postHookSpy = jest
+                .spyOn(HookManager, 'runPostHooks')
+                .mockResolvedValue(undefined);
+            superTriggerSpy = jest
+                .spyOn(
+                    Object.getPrototypeOf(Dockercompose.prototype),
+                    'trigger',
+                )
+                .mockResolvedValue(undefined);
+        });
+
+        afterEach(() => {
+            jest.restoreAllMocks();
+        });
+
+        test('Case 1 (ROLLBACK=false): updating provider recreates network-dependent service after provider with recreateOnly and fresh NetworkMode', async () => {
+            const gerbil = makeComposeContainer('gerbil', 'fosrl/gerbil');
+            const traefik = {
+                ...makeComposeContainer('traefik', 'traefik'),
+                id: 'c-traefik-live',
+                updateAvailable: false,
+            };
+            jest.spyOn(storeContainer, 'getContainers').mockReturnValue([
+                traefik,
+            ]);
+
+            let gerbilCurrentId = 'c-gerbil-old';
+            dockercompose.getWatcher = jest.fn((c): any => {
+                const live = createLiveWatcherForContainer(c);
+                return {
+                    dockerApi: {
+                        ...live.dockerApi,
+                        listContainers: jest.fn(async () => [
+                            {
+                                Id: gerbilCurrentId,
+                                Names: ['/gerbil'],
+                                State: 'running',
+                                Labels: {
+                                    'com.docker.compose.project': 'pangolin',
+                                    'com.docker.compose.service': 'gerbil',
+                                },
+                            },
+                        ]),
+                    },
+                };
+            });
+
+            const order: string[] = [];
+            let resolvedTraefikNetworkMode: string | undefined;
+            superTriggerSpy.mockImplementation(async (c: any, opts: any) => {
+                order.push(c.name);
+                if (c.name === 'gerbil') {
+                    gerbilCurrentId = 'c-gerbil-new';
+                    expect(opts.recreateOnly).toBeUndefined();
+                    expect(opts.resolveNetworkMode).toBeUndefined();
+                } else if (c.name === 'traefik') {
+                    expect(opts.recreateOnly).toBe(true);
+                    resolvedTraefikNetworkMode =
+                        await opts.resolveNetworkMode();
+                }
+            });
+
+            await dockercompose.processComposeFile('/path/compose.yml', [
+                gerbil,
+            ]);
+
+            expect(order).toEqual(['gerbil', 'traefik']);
+            expect(resolvedTraefikNetworkMode).toBe('container:c-gerbil-new');
+            expect(preHookSpy).toHaveBeenCalledTimes(1);
+            expect(preHookSpy).toHaveBeenCalledWith(
+                gerbil,
+                undefined,
+                expect.anything(),
+            );
+            expect(postHookSpy).toHaveBeenCalledTimes(1);
+            expect(postHookSpy).toHaveBeenCalledWith(
+                gerbil,
+                undefined,
+                expect.anything(),
+            );
+            expect(preEventSpy).toHaveBeenCalledTimes(1);
+            expect(preEventSpy).toHaveBeenCalledWith(gerbil);
+            expect(successEventSpy).toHaveBeenCalledTimes(1);
+            expect(successEventSpy).toHaveBeenCalledWith(gerbil);
+        });
+
+        test('Case 1 (ROLLBACK=true): passes provider and recreateOnly dependent to performProjectTransaction with 6th options arg and scopes hooks/events to updated containers', async () => {
+            const rollback = require('./rollback');
+            const transactionSpy = jest
+                .spyOn(rollback, 'performProjectTransaction')
+                .mockResolvedValue(true);
+            const gerbil = makeComposeContainer('gerbil', 'fosrl/gerbil');
+            const traefik = {
+                ...makeComposeContainer('traefik', 'traefik'),
+                id: 'c-traefik-live',
+                updateAvailable: false,
+                labels: {
+                    'com.docker.compose.project': 'pangolin',
+                    'com.docker.compose.service': 'traefik',
+                    'wud.rollback.enable': 'true',
+                },
+            };
+            jest.spyOn(storeContainer, 'getContainers').mockReturnValue([
+                traefik,
+            ]);
+            dockercompose.getWatcher = jest.fn((c) =>
+                createLiveWatcherForContainer(c),
+            );
+
+            await dockercompose.processComposeFile('/path/compose.yml', [
+                gerbil,
+            ]);
+
+            expect(transactionSpy).toHaveBeenCalledTimes(1);
+            const txContainers = transactionSpy.mock.calls[0][2] as any[];
+            const txOptions = transactionSpy.mock.calls[0][5] as any;
+            expect(txContainers.map((c) => c.name)).toEqual([
+                'gerbil',
+                'traefik',
+            ]);
+            expect(txOptions.isRecreateOnly(gerbil)).toBe(false);
+            expect(txOptions.isRecreateOnly(traefik)).toBe(true);
+            expect(txOptions.resolveContainerUpdateOptions(gerbil)).toEqual({});
+            expect(
+                txOptions.resolveContainerUpdateOptions(traefik),
+            ).toMatchObject({
+                recreateOnly: true,
+                resolveNetworkMode: expect.any(Function),
+            });
+            expect(postHookSpy).toHaveBeenCalledTimes(1);
+            expect(postHookSpy).toHaveBeenCalledWith(
+                gerbil,
+                undefined,
+                expect.anything(),
+            );
+            expect(successEventSpy).toHaveBeenCalledTimes(1);
+            expect(successEventSpy).toHaveBeenCalledWith(gerbil);
+            transactionSpy.mockRestore();
+        });
+
+        test('Case 2: updating dependent service alone supplies resolveNetworkMode without recreateOnly', async () => {
+            const traefik = makeComposeContainer('traefik', 'traefik');
+            dockercompose.getWatcher = jest.fn((c): any => {
+                const live = createLiveWatcherForContainer(c);
+                return {
+                    dockerApi: {
+                        ...live.dockerApi,
+                        listContainers: jest.fn(async () => [
+                            {
+                                Id: 'c-gerbil-current',
+                                Names: ['/gerbil'],
+                                State: 'running',
+                                Labels: {
+                                    'com.docker.compose.project': 'pangolin',
+                                    'com.docker.compose.service': 'gerbil',
+                                },
+                            },
+                        ]),
+                    },
+                };
+            });
+
+            let resolvedMode: string | undefined;
+            superTriggerSpy.mockImplementation(async (_c: any, opts: any) => {
+                expect(opts.recreateOnly).toBeUndefined();
+                resolvedMode = await opts.resolveNetworkMode();
+            });
+
+            await dockercompose.processComposeFile('/path/compose.yml', [
+                traefik,
+            ]);
+
+            expect(superTriggerSpy).toHaveBeenCalledTimes(1);
+            expect(resolvedMode).toBe('container:c-gerbil-current');
+        });
+
+        test('Case 1 skipped when recreate=false or dryrun=true', async () => {
+            const gerbil = makeComposeContainer('gerbil', 'fosrl/gerbil');
+            const findLiveSpy = jest.spyOn(
+                dockercompose,
+                'findLiveContainersForServices',
+            );
+            dockercompose.getWatcher = jest.fn((c) =>
+                createLiveWatcherForContainer(c),
+            );
+
+            dockercompose.configuration.recreate = false;
+            await dockercompose.processComposeFile('/path/compose.yml', [
+                gerbil,
+            ]);
+            expect(findLiveSpy).not.toHaveBeenCalled();
+
+            dockercompose.configuration.recreate = true;
+            dockercompose.configuration.dryrun = true;
+            await dockercompose.processComposeFile('/path/compose.yml', [
+                gerbil,
+            ]);
+            expect(findLiveSpy).not.toHaveBeenCalled();
+        });
+
+        test('recreateSelfContainers skips WUD added only via recreateOnly when selfupdate is false, and recreates when selfupdate is true', async () => {
+            const wud = {
+                ...makeComposeContainer('traefik', 'traefik'),
+                id: 'c-wud-self',
+                name: 'wud',
+                updateAvailable: false,
+            };
+            const warnSpy = jest
+                .spyOn(dockercompose.log, 'warn')
+                .mockImplementation(() => {});
+            const resolveNetworkMode = jest
+                .fn()
+                .mockResolvedValue('container:gerbil-new');
+
+            dockercompose.configuration.selfupdate = false;
+            await dockercompose.recreateSelfContainers([wud], () => ({
+                recreateOnly: true,
+                resolveNetworkMode,
+            }));
+            expect(superTriggerSpy).not.toHaveBeenCalled();
+            expect(warnSpy).toHaveBeenCalledWith(
+                expect.stringContaining('selfupdate is disabled'),
+            );
+
+            dockercompose.configuration.selfupdate = true;
+            await dockercompose.recreateSelfContainers([wud], () => ({
+                recreateOnly: true,
+                resolveNetworkMode,
+            }));
+            expect(superTriggerSpy).toHaveBeenCalledWith(wud, {
+                runHooks: false,
+                emitEvents: false,
+                recreateOnly: true,
+                resolveNetworkMode,
+            });
+            warnSpy.mockRestore();
+        });
     });
 });

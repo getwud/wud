@@ -1,14 +1,21 @@
 import fs from 'fs/promises';
 import path from 'path';
 import yaml, { isMap, isScalar, Scalar } from 'yaml';
-import Docker, { DockerConfiguration } from '../docker/Docker';
+import Docker, {
+    DockerConfiguration,
+    PerformUpdateOptions,
+} from '../docker/Docker';
 import Trigger, { TriggerConfiguration } from '../Trigger';
 import { getState } from '../../../registry';
 import { fullName, Container } from '../../../model/container';
 import Registry from '../../../registries/Registry';
 import { HookManager } from '../../hooks/HookManager';
 import * as event from '../../../event';
-import { performProjectTransaction } from './rollback';
+import * as storeContainer from '../../../store/container';
+import {
+    ProjectTransactionOptions,
+    performProjectTransaction,
+} from './rollback';
 import { isSelfContainer } from '../docker/self';
 import { waitForHealthy } from '../docker/health';
 import { projectMutex } from './mutex';
@@ -337,6 +344,138 @@ function doesContainerBelongToCompose(compose, container) {
     return Boolean(findServiceKeyForContainer(compose, container));
 }
 
+const ROLLBACK_ARCHIVE_REGEX = /-wud-old-\d+$/;
+
+/**
+ * Target of a compose `network_mode: service:<name>` or `container:<name>`.
+ */
+export interface NetworkModeTarget {
+    kind: 'service' | 'container';
+    target: string;
+}
+
+/**
+ * Parse a compose service's `network_mode` when it references another
+ * service (`service:<name>`) or container (`container:<name>`).
+ */
+function getNetworkModeTarget(service: unknown): NetworkModeTarget | undefined {
+    if (!service || typeof service !== 'object') {
+        return undefined;
+    }
+    const raw = (service as { network_mode?: unknown }).network_mode;
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('service:')) {
+        const target = trimmed.slice('service:'.length).trim();
+        return target ? { kind: 'service', target } : undefined;
+    }
+    if (trimmed.startsWith('container:')) {
+        const target = trimmed.slice('container:'.length).trim();
+        return target ? { kind: 'container', target } : undefined;
+    }
+    return undefined;
+}
+
+/**
+ * Resolve a `NetworkModeTarget` to a service key in `compose.services`, if it
+ * refers to a service defined in the same compose object.
+ */
+function resolveNetworkTargetServiceKey(
+    compose: unknown,
+    nmTarget: NetworkModeTarget | undefined,
+): string | undefined {
+    if (
+        !nmTarget ||
+        !compose ||
+        typeof compose !== 'object' ||
+        !(compose as { services?: unknown }).services ||
+        typeof (compose as { services?: unknown }).services !== 'object'
+    ) {
+        return undefined;
+    }
+    const services = (compose as { services: Record<string, unknown> })
+        .services;
+    if (nmTarget.kind === 'service') {
+        return Object.prototype.hasOwnProperty.call(services, nmTarget.target)
+            ? nmTarget.target
+            : undefined;
+    }
+    for (const [serviceKey, serviceDef] of Object.entries(services)) {
+        const cname =
+            serviceDef &&
+            typeof serviceDef === 'object' &&
+            typeof (serviceDef as { container_name?: unknown })
+                .container_name === 'string'
+                ? (serviceDef as { container_name: string }).container_name
+                      .replace(/^\//, '')
+                      .trim()
+                : undefined;
+        if (cname && cname === nmTarget.target) {
+            return serviceKey;
+        }
+    }
+    return Object.prototype.hasOwnProperty.call(services, nmTarget.target)
+        ? nmTarget.target
+        : undefined;
+}
+
+/**
+ * Find all compose services that transitively depend on any service in
+ * `updatedServiceKeys` via `network_mode: service:<name>` or
+ * `network_mode: container:<name>`. Cycle-safe BFS; excludes services
+ * already present in `updatedServiceKeys`.
+ */
+function findNetworkDependentServices(
+    compose: unknown,
+    updatedServiceKeys: Iterable<string>,
+): Set<string> {
+    const dependents = new Set<string>();
+    if (
+        !compose ||
+        typeof compose !== 'object' ||
+        !(compose as { services?: unknown }).services ||
+        typeof (compose as { services?: unknown }).services !== 'object'
+    ) {
+        return dependents;
+    }
+    const services = (compose as { services: Record<string, unknown> })
+        .services;
+
+    const dependentsByProvider = new Map<string, Set<string>>();
+    for (const [serviceKey, serviceDef] of Object.entries(services)) {
+        const providerKey = resolveNetworkTargetServiceKey(
+            compose,
+            getNetworkModeTarget(serviceDef),
+        );
+        if (providerKey && providerKey !== serviceKey) {
+            if (!dependentsByProvider.has(providerKey)) {
+                dependentsByProvider.set(providerKey, new Set());
+            }
+            dependentsByProvider.get(providerKey)!.add(serviceKey);
+        }
+    }
+
+    const visited = new Set<string>(updatedServiceKeys);
+    const queue = [...visited];
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        const children = dependentsByProvider.get(current);
+        if (!children) {
+            continue;
+        }
+        for (const child of children) {
+            if (!visited.has(child)) {
+                visited.add(child);
+                dependents.add(child);
+                queue.push(child);
+            }
+        }
+    }
+    return dependents;
+}
+
 /**
  * One `depends_on` entry of a compose service.
  */
@@ -408,6 +547,7 @@ function orderContainersByDependencies(
     compose,
     containers: Container[],
     isSelf: (container: Container) => boolean = () => false,
+    serviceOfContainer?: Map<Container, string>,
 ): RecreationPlan {
     const services: Record<string, unknown> =
         compose && compose.services && typeof compose.services === 'object'
@@ -420,6 +560,17 @@ function orderContainersByDependencies(
         const deps = getServiceDependencies(services[serviceKey])
             .map((dep) => dep.name)
             .filter((dep) => dep !== serviceKey && dep in services);
+        const nmProviderKey = resolveNetworkTargetServiceKey(
+            compose,
+            getNetworkModeTarget(services[serviceKey]),
+        );
+        if (
+            nmProviderKey &&
+            nmProviderKey !== serviceKey &&
+            nmProviderKey in services
+        ) {
+            deps.push(nmProviderKey);
+        }
         pendingDeps.set(serviceKey, new Set(deps));
     });
     const levelOfService = new Map<string, number>();
@@ -449,7 +600,9 @@ function orderContainersByDependencies(
     const selfContainers: Container[] = [];
     const containersByLevel = new Map<number, Container[]>();
     containers.forEach((container) => {
-        const serviceKey = findServiceKeyForContainer(compose, container);
+        const serviceKey =
+            serviceOfContainer?.get(container) ??
+            findServiceKeyForContainer(compose, container);
         if (serviceKey) {
             // Counted even for WUD itself: its `service_healthy` dependencies
             // must be awaited before it is recreated.
@@ -1111,7 +1264,9 @@ class Dockercompose extends Docker {
                 }
 
                 const updateServiceKeys = new Set(
-                    currentVersionToUpdateVersionArray.map((m) => m.service),
+                    currentVersionToUpdateVersionArray
+                        .map((m) => m.service)
+                        .filter((s): s is string => Boolean(s)),
                 );
                 containersToUpdate = containersFiltered.filter((container) => {
                     const serviceKey = findServiceKeyForContainer(
@@ -1139,15 +1294,118 @@ class Dockercompose extends Docker {
                     return;
                 }
 
+                const serviceOfContainer = new Map<Container, string>();
+                for (const container of containersToUpdate) {
+                    const svcKey = findServiceKeyForContainer(
+                        compose,
+                        container,
+                    );
+                    if (svcKey) {
+                        serviceOfContainer.set(container, svcKey);
+                    }
+                }
+                const recreateOnlyContainers = new Set<Container>();
+                const networkDependentServices = findNetworkDependentServices(
+                    compose,
+                    updateServiceKeys,
+                );
+                if (
+                    !this.configuration.dryrun &&
+                    networkDependentServices.size > 0
+                ) {
+                    const dependentContainers =
+                        await this.findLiveContainersForServices(
+                            compose,
+                            networkDependentServices,
+                            containersFiltered,
+                        );
+                    const updatedIds = new Set(
+                        containersToUpdate.map((c) => c.id).filter(Boolean),
+                    );
+                    for (const {
+                        serviceKey: depSvcKey,
+                        container: depContainer,
+                    } of dependentContainers) {
+                        if (updatedIds.has(depContainer.id)) {
+                            continue;
+                        }
+                        const { container: verifiedDep } =
+                            await this.verifyContainerLabels(depContainer);
+                        recreateOnlyContainers.add(verifiedDep);
+                        serviceOfContainer.set(verifiedDep, depSvcKey);
+                    }
+                }
+
+                const allContainersToRecreate = [
+                    ...containersToUpdate,
+                    ...recreateOnlyContainers,
+                ];
+
+                const extraUpdateOptions = (
+                    container: Container,
+                ): Partial<PerformUpdateOptions> => {
+                    const isRecreateOnly =
+                        recreateOnlyContainers.has(container);
+                    const svcKey =
+                        serviceOfContainer.get(container) ??
+                        findServiceKeyForContainer(compose, container);
+                    const svcDef =
+                        svcKey &&
+                        compose &&
+                        typeof compose.services === 'object'
+                            ? (compose.services as Record<string, unknown>)[
+                                  svcKey
+                              ]
+                            : undefined;
+                    const hasNetworkMode = Boolean(
+                        svcKey && getNetworkModeTarget(svcDef),
+                    );
+                    if (!isRecreateOnly && !hasNetworkMode) {
+                        return {};
+                    }
+                    const options: Partial<PerformUpdateOptions> = {};
+                    if (isRecreateOnly) {
+                        options.recreateOnly = true;
+                    }
+                    if (hasNetworkMode && svcKey) {
+                        options.resolveNetworkMode = () =>
+                            this.resolveComposeNetworkMode(
+                                compose,
+                                svcKey,
+                                container,
+                            );
+                    }
+                    return options;
+                };
+
+                const anyRecreatedHasNetworkMode = allContainersToRecreate.some(
+                    (container) => {
+                        const svcKey =
+                            serviceOfContainer.get(container) ??
+                            findServiceKeyForContainer(compose, container);
+                        const svcDef =
+                            svcKey &&
+                            compose &&
+                            typeof compose.services === 'object'
+                                ? (compose.services as Record<string, unknown>)[
+                                      svcKey
+                                  ]
+                                : undefined;
+                        return Boolean(svcKey && getNetworkModeTarget(svcDef));
+                    },
+                );
+
                 // Recreate services only after the services they depend on
                 // (dependencies first, dependents last, WUD itself last).
-                selfContainerId =
-                    await this.resolveSelfContainerIdFor(containersToUpdate);
+                selfContainerId = await this.resolveSelfContainerIdFor(
+                    allContainersToRecreate,
+                );
                 const plan = orderContainersByDependencies(
                     compose,
-                    containersToUpdate,
+                    allContainersToRecreate,
                     (container) =>
                         isSelfContainer(container.id, selfContainerId),
+                    serviceOfContainer,
                 );
                 if (plan.cyclicServices.length > 0) {
                     this.log.warn(
@@ -1167,11 +1425,16 @@ class Dockercompose extends Docker {
                 }
                 // WUD itself is handled post-commit (see recreateSelfContainers)
                 const orderedContainersToUpdate = plan.waves.flat();
+                const updatedContainersInWaveOrder =
+                    orderedContainersToUpdate.filter(
+                        (container) => !recreateOnlyContainers.has(container),
+                    );
                 const gateDependency = (container: Container) =>
                     this.waitForHealthyDependencies(
                         compose,
                         [container],
                         plan.healthyDependencies,
+                        serviceOfContainer,
                     );
 
                 if (!this.configuration.dryrun) {
@@ -1186,7 +1449,7 @@ class Dockercompose extends Docker {
                         `Do not replace existing docker-compose file ${composeFile} (dry-run mode enabled)`,
                     );
                 } else if (
-                    containersToUpdate.some(
+                    allContainersToRecreate.some(
                         (container) => this.resolveRollback(container).enabled,
                     )
                 ) {
@@ -1202,17 +1465,37 @@ class Dockercompose extends Docker {
                     // CLI-free project transaction with whole-project revert
                     // (WUD itself stays out of it: the self-update helper
                     // replaces WUD asynchronously and cannot be gated).
-                    const committed = await performProjectTransaction(
-                        this,
-                        composeFile,
-                        orderedContainersToUpdate,
-                        currentVersionToUpdateVersionArray,
-                        gateDependency,
-                    );
+                    const transactionOptions:
+                        ProjectTransactionOptions | undefined =
+                        recreateOnlyContainers.size > 0 ||
+                        anyRecreatedHasNetworkMode
+                            ? {
+                                  resolveContainerUpdateOptions:
+                                      extraUpdateOptions,
+                                  isRecreateOnly: (container) =>
+                                      recreateOnlyContainers.has(container),
+                              }
+                            : undefined;
+                    const committed = transactionOptions
+                        ? await performProjectTransaction(
+                              this,
+                              composeFile,
+                              orderedContainersToUpdate,
+                              currentVersionToUpdateVersionArray,
+                              gateDependency,
+                              transactionOptions,
+                          )
+                        : await performProjectTransaction(
+                              this,
+                              composeFile,
+                              orderedContainersToUpdate,
+                              currentVersionToUpdateVersionArray,
+                              gateDependency,
+                          );
 
-                    // Post-update or rollback hooks for all containers in this compose stack
+                    // Post-update or rollback hooks for all updated containers in this compose stack
                     if (committed) {
-                        for (const container of orderedContainersToUpdate) {
+                        for (const container of updatedContainersInWaveOrder) {
                             await HookManager.runPostHooks(
                                 container,
                                 this.configuration.hooks,
@@ -1220,7 +1503,10 @@ class Dockercompose extends Docker {
                             );
                             event.emitContainerUpdateSuccess(container);
                         }
-                        await this.recreateSelfContainers(plan.selfContainers);
+                        await this.recreateSelfContainers(
+                            plan.selfContainers,
+                            extraUpdateOptions,
+                        );
                     } else {
                         // Rolled back
                         if (plan.selfContainers.length > 0) {
@@ -1228,7 +1514,7 @@ class Dockercompose extends Docker {
                                 `Stack ${composeFile} was rolled back; WUD itself is not updated`,
                             );
                         }
-                        for (const container of orderedContainersToUpdate) {
+                        for (const container of updatedContainersInWaveOrder) {
                             await HookManager.runRollbackHooks(
                                 container,
                                 this.configuration.hooks,
@@ -1284,6 +1570,7 @@ class Dockercompose extends Docker {
                             super.trigger(container, {
                                 runHooks: false,
                                 emitEvents: false,
+                                ...extraUpdateOptions(container),
                             }),
                         ),
                     );
@@ -1293,13 +1580,14 @@ class Dockercompose extends Docker {
                             compose,
                             wave,
                             plan.healthyDependencies,
+                            serviceOfContainer,
                         );
                     }
                 }
 
-                // Post-update hooks for all containers in this compose stack
+                // Post-update hooks for all updated containers in this compose stack
                 if (!this.configuration.dryrun) {
-                    for (const container of orderedContainersToUpdate) {
+                    for (const container of updatedContainersInWaveOrder) {
                         await HookManager.runPostHooks(
                             container,
                             this.configuration.hooks,
@@ -1310,7 +1598,10 @@ class Dockercompose extends Docker {
                 }
 
                 // WUD itself, last: nothing is left to cut short when it stops
-                await this.recreateSelfContainers(plan.selfContainers);
+                await this.recreateSelfContainers(
+                    plan.selfContainers,
+                    extraUpdateOptions,
+                );
             } catch (e: any) {
                 this.log.error(`Compose update failed: ${e.message}`);
                 if (this.configuration.recreate === false) {
@@ -1378,16 +1669,407 @@ class Dockercompose extends Docker {
     }
 
     /**
+     * Match a candidate container (from store, batch input, or Docker API)
+     * against a set of compose service keys, respecting project isolation and
+     * ignoring temporary rollback archive containers.
+     */
+    private matchCandidateServiceKey(
+        compose: Record<string, unknown>,
+        serviceKeys: Set<string>,
+        candidateName: string | undefined,
+        candidateLabels: Record<string, string> | undefined,
+        projectNames: Set<string>,
+    ): string | undefined {
+        const services =
+            compose && typeof compose.services === 'object'
+                ? (compose.services as Record<string, unknown>)
+                : {};
+        const normalizedName = (candidateName || '').replace(/^\//, '');
+        if (normalizedName && ROLLBACK_ARCHIVE_REGEX.test(normalizedName)) {
+            return undefined;
+        }
+        const candProject = candidateLabels?.['com.docker.compose.project'];
+        if (
+            projectNames.size > 0 &&
+            candProject &&
+            !projectNames.has(candProject)
+        ) {
+            return undefined;
+        }
+        const labelService = candidateLabels?.['com.docker.compose.service'];
+        if (labelService) {
+            return serviceKeys.has(labelService) ? labelService : undefined;
+        }
+        if (normalizedName) {
+            for (const serviceKey of serviceKeys) {
+                const serviceDef = services[serviceKey];
+                const serviceContainerName =
+                    serviceDef &&
+                    typeof serviceDef === 'object' &&
+                    typeof (serviceDef as { container_name?: unknown })
+                        .container_name === 'string'
+                        ? (
+                              serviceDef as { container_name: string }
+                          ).container_name
+                              .replace(/^\//, '')
+                              .trim()
+                        : undefined;
+                if (
+                    serviceContainerName &&
+                    serviceContainerName === normalizedName
+                ) {
+                    return serviceKey;
+                }
+            }
+            for (const serviceKey of serviceKeys) {
+                if (serviceKey === normalizedName) {
+                    return serviceKey;
+                }
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Find live containers belonging to the given compose service keys (used for
+     * `network_mode: service:<name>` dependents that did not have an image update
+     * of their own). Checks store first, then passed-in reference containers,
+     * then live `dockerApi.listContainers` for unmanaged (`wud.watch=false`) containers.
+     */
+    async findLiveContainersForServices(
+        compose: Record<string, unknown>,
+        serviceKeys: Set<string>,
+        referenceContainers: Container[],
+    ): Promise<Array<{ serviceKey: string; container: Container }>> {
+        if (serviceKeys.size === 0 || !compose || typeof compose !== 'object') {
+            return [];
+        }
+
+        const watchers = new Set<string>(
+            referenceContainers
+                .map((c) => c.watcher)
+                .filter((w): w is string => Boolean(w)),
+        );
+        const projectNames = new Set<string>(
+            referenceContainers
+                .map((c) => c.labels?.['com.docker.compose.project'])
+                .filter((p): p is string => Boolean(p)),
+        );
+        if (
+            projectNames.size === 0 &&
+            typeof (compose as { name?: unknown }).name === 'string' &&
+            (compose as { name: string }).name
+        ) {
+            projectNames.add((compose as { name: string }).name);
+        }
+
+        const matched: Array<{ serviceKey: string; container: Container }> = [];
+        const seenIds = new Set<string>();
+        const foundServiceKeys = new Set<string>();
+
+        for (const candidate of storeContainer.getContainers()) {
+            if (
+                watchers.size > 0 &&
+                candidate.watcher &&
+                !watchers.has(candidate.watcher)
+            ) {
+                continue;
+            }
+            const serviceKey = this.matchCandidateServiceKey(
+                compose,
+                serviceKeys,
+                candidate.name,
+                candidate.labels,
+                projectNames,
+            );
+            if (serviceKey && !seenIds.has(candidate.id)) {
+                matched.push({ serviceKey, container: candidate });
+                seenIds.add(candidate.id);
+                foundServiceKeys.add(serviceKey);
+            }
+        }
+
+        for (const candidate of referenceContainers) {
+            const serviceKey = this.matchCandidateServiceKey(
+                compose,
+                serviceKeys,
+                candidate.name,
+                candidate.labels,
+                projectNames,
+            );
+            if (
+                serviceKey &&
+                !foundServiceKeys.has(serviceKey) &&
+                !seenIds.has(candidate.id)
+            ) {
+                matched.push({ serviceKey, container: candidate });
+                seenIds.add(candidate.id);
+                foundServiceKeys.add(serviceKey);
+            }
+        }
+
+        const remainingServiceKeys = new Set(
+            [...serviceKeys].filter((key) => !foundServiceKeys.has(key)),
+        );
+        if (remainingServiceKeys.size > 0) {
+            for (const refContainer of referenceContainers) {
+                const dockerApi = this.getWatcher(refContainer)?.dockerApi;
+                if (typeof dockerApi?.listContainers !== 'function') {
+                    continue;
+                }
+                try {
+                    const listed = await dockerApi.listContainers({
+                        all: true,
+                    });
+                    for (const info of listed || []) {
+                        const rawName = (
+                            info.Names?.[0] ||
+                            info.Id ||
+                            ''
+                        ).replace(/^\//, '');
+                        const serviceKey = this.matchCandidateServiceKey(
+                            compose,
+                            remainingServiceKeys,
+                            rawName,
+                            info.Labels,
+                            projectNames,
+                        );
+                        if (serviceKey && info.Id && !seenIds.has(info.Id)) {
+                            const synthContainer = {
+                                id: info.Id,
+                                name: rawName || info.Id,
+                                watcher: refContainer.watcher,
+                                labels: info.Labels || {},
+                                status: info.State || 'unknown',
+                                image: {
+                                    id: info.ImageID,
+                                    name: info.Image || '',
+                                    registry: { name: 'unknown', url: '' },
+                                    tag: { value: 'latest', semver: false },
+                                    digest: { watch: false },
+                                },
+                            } as Container;
+                            matched.push({
+                                serviceKey,
+                                container: synthContainer,
+                            });
+                            seenIds.add(info.Id);
+                            foundServiceKeys.add(serviceKey);
+                        }
+                    }
+                } catch (e: unknown) {
+                    const message = e instanceof Error ? e.message : String(e);
+                    this.log.debug(
+                        `Unable to list containers while looking up network-dependent services (${message})`,
+                    );
+                }
+                break;
+            }
+        }
+
+        return matched;
+    }
+
+    /**
+     * Resolve the live container ID for a compose service target and return
+     * `container:<id>` so recreated containers never inherit stale container IDs
+     * in `HostConfig.NetworkMode`.
+     */
+    private async resolveTargetServiceNetworkMode(
+        compose: Record<string, unknown>,
+        targetServiceKey: string,
+        container: Container,
+        dockerApi: NonNullable<
+            ReturnType<Dockercompose['getWatcher']>
+        >['dockerApi'],
+    ): Promise<string | undefined> {
+        const projectName =
+            container.labels?.['com.docker.compose.project'] ||
+            (typeof (compose as { name?: unknown }).name === 'string'
+                ? (compose as { name: string }).name
+                : undefined);
+
+        if (typeof dockerApi.listContainers === 'function') {
+            try {
+                const listed = await dockerApi.listContainers({ all: true });
+                const matching = (listed || []).filter((info) => {
+                    const name = (info.Names?.[0] || '').replace(/^\//, '');
+                    if (name && ROLLBACK_ARCHIVE_REGEX.test(name)) {
+                        return false;
+                    }
+                    if (
+                        info.Labels?.['com.docker.compose.service'] !==
+                        targetServiceKey
+                    ) {
+                        return false;
+                    }
+                    if (
+                        projectName &&
+                        info.Labels?.['com.docker.compose.project'] &&
+                        info.Labels['com.docker.compose.project'] !==
+                            projectName
+                    ) {
+                        return false;
+                    }
+                    return true;
+                });
+                const chosen =
+                    matching.find((info) => info.State === 'running') ||
+                    matching[0];
+                if (chosen?.Id) {
+                    return `container:${chosen.Id}`;
+                }
+            } catch (e: unknown) {
+                const message = e instanceof Error ? e.message : String(e);
+                this.log.debug(
+                    `Unable to list containers while resolving network_mode for service ${targetServiceKey} (${message})`,
+                );
+            }
+        }
+
+        const liveTargets = await this.findLiveContainersForServices(
+            compose,
+            new Set([targetServiceKey]),
+            [container],
+        );
+        for (const { container: targetContainer } of liveTargets) {
+            for (const idOrName of [targetContainer.id, targetContainer.name]) {
+                if (!idOrName) {
+                    continue;
+                }
+                try {
+                    const handle = await dockerApi.getContainer(idOrName);
+                    const spec = await handle?.inspect?.();
+                    if (spec?.Id) {
+                        return `container:${spec.Id}`;
+                    }
+                } catch {
+                    // Try next candidate
+                }
+            }
+            if (targetContainer.id) {
+                return `container:${targetContainer.id}`;
+            }
+        }
+
+        const services =
+            compose && typeof compose.services === 'object'
+                ? (compose.services as Record<string, unknown>)
+                : undefined;
+        const targetDef = services?.[targetServiceKey];
+        const explicitName =
+            targetDef &&
+            typeof targetDef === 'object' &&
+            typeof (targetDef as { container_name?: unknown })
+                .container_name === 'string'
+                ? (targetDef as { container_name: string }).container_name
+                      .replace(/^\//, '')
+                      .trim()
+                : undefined;
+        for (const candidateName of [explicitName, targetServiceKey]) {
+            if (!candidateName) {
+                continue;
+            }
+            try {
+                const handle = await dockerApi.getContainer(candidateName);
+                const spec = await handle?.inspect?.();
+                if (spec?.Id) {
+                    return `container:${spec.Id}`;
+                }
+            } catch {
+                // Continue to fallback
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Resolve a fresh `HostConfig.NetworkMode` (`container:<id>`) for a
+     * compose service declaring `network_mode: service:<target>` or
+     * `network_mode: container:<target>`.
+     */
+    async resolveComposeNetworkMode(
+        compose: Record<string, unknown>,
+        serviceKey: string,
+        container: Container,
+    ): Promise<string | undefined> {
+        const services =
+            compose && typeof compose.services === 'object'
+                ? (compose.services as Record<string, unknown>)
+                : undefined;
+        const serviceDef = services?.[serviceKey];
+        const nmTarget = getNetworkModeTarget(serviceDef);
+        if (!nmTarget) {
+            return undefined;
+        }
+
+        const dockerApi = this.getWatcher(container)?.dockerApi;
+        if (!dockerApi) {
+            return undefined;
+        }
+
+        if (nmTarget.kind === 'container') {
+            try {
+                const targetContainer = await dockerApi.getContainer(
+                    nmTarget.target,
+                );
+                const spec = await targetContainer?.inspect?.();
+                if (spec?.Id) {
+                    return `container:${spec.Id}`;
+                }
+            } catch {
+                // Fall through to service lookup or direct reference
+            }
+            const matchedSvc = resolveNetworkTargetServiceKey(
+                compose,
+                nmTarget,
+            );
+            if (!matchedSvc) {
+                return `container:${nmTarget.target}`;
+            }
+            return this.resolveTargetServiceNetworkMode(
+                compose,
+                matchedSvc,
+                container,
+                dockerApi,
+            );
+        }
+
+        return this.resolveTargetServiceNetworkMode(
+            compose,
+            nmTarget.target,
+            container,
+            dockerApi,
+        );
+    }
+
+    /**
      * Recreate the container(s) WUD runs in, once the rest of the stack has
      * been committed and its post hooks and success events have run. The
      * self-update helper replaces WUD asynchronously, so this step never
      * joins the rollback transaction and runs no hooks of its own.
      */
-    async recreateSelfContainers(selfContainers: Container[]): Promise<void> {
+    async recreateSelfContainers(
+        selfContainers: Container[],
+        resolveExtraUpdateOptions?: (
+            container: Container,
+        ) => Partial<PerformUpdateOptions>,
+    ): Promise<void> {
         for (const container of selfContainers) {
+            const extraOptions = resolveExtraUpdateOptions
+                ? resolveExtraUpdateOptions(container)
+                : {};
+            if (extraOptions.recreateOnly && !this.configuration.selfupdate) {
+                this.log.warn(
+                    `Skipping network-dependent recreation of WUD container ${container.name} because selfupdate is disabled`,
+                );
+                continue;
+            }
             await super.trigger(container, {
                 runHooks: false,
                 emitEvents: false,
+                ...extraOptions,
             });
         }
     }
@@ -1465,9 +2147,12 @@ class Dockercompose extends Docker {
         compose,
         wave: Container[],
         healthyDependencies: Set<string>,
+        serviceOfContainer?: Map<Container, string>,
     ): Promise<void> {
         for (const container of wave) {
-            const serviceKey = findServiceKeyForContainer(compose, container);
+            const serviceKey =
+                serviceOfContainer?.get(container) ??
+                findServiceKeyForContainer(compose, container);
             if (!serviceKey || !healthyDependencies.has(serviceKey)) {
                 continue;
             }
@@ -2102,7 +2787,9 @@ class Dockercompose extends Docker {
 export default Dockercompose;
 export {
     doesContainerBelongToCompose,
+    findNetworkDependentServices,
     findServiceKeyForContainer,
+    getNetworkModeTarget,
     getServiceDependencies,
     orderContainersByDependencies,
     isMatchingServiceImage,

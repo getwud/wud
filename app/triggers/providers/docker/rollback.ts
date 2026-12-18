@@ -49,6 +49,7 @@ export interface SwapOutcome {
     status: 'succeeded' | 'failed';
     error?: RollbackError;
     containerId?: string;
+    cause?: unknown;
 }
 
 /**
@@ -157,6 +158,8 @@ export interface ReplaceContainerOptions {
     keepArchive?: boolean;
     /** Gate the replacement health; defaults to true. */
     gateHealth?: boolean;
+    /** Emit rollback warning/reporting; defaults to true. */
+    emitRollback?: boolean;
     /** Create the replacement container (provider helper, incl. multi-network fallback). */
     createNewContainer: (
         options: Dockerode.ContainerCreateOptions,
@@ -172,6 +175,7 @@ interface RollbackStepOptions {
     archiveName: string;
     verdict: HealthVerdict | string;
     startTime: number;
+    cause?: unknown;
 }
 
 /**
@@ -188,6 +192,7 @@ async function rollbackToArchive({
     archiveName,
     verdict,
     startTime,
+    cause,
 }: RollbackStepOptions): Promise<SwapOutcome> {
     const { log, containerName } = opts;
     const durationMs = () => Date.now() - startTime;
@@ -217,6 +222,7 @@ async function rollbackToArchive({
             status: 'failed',
             error,
             archiveName,
+            ...(cause !== undefined ? { cause } : {}),
         };
     };
 
@@ -254,9 +260,15 @@ async function rollbackToArchive({
         }
     }
 
-    log.warn(
-        `Rollback succeeded: ${containerName} restored (reason: ${verdict})`,
-    );
+    if (opts.emitRollback !== false) {
+        log.warn(
+            `Rollback succeeded: ${containerName} restored (reason: ${verdict})`,
+        );
+    } else {
+        log.warn(
+            `Restored previous container ${containerName} after replacement failure (reason: ${verdict})`,
+        );
+    }
     return {
         rolledBack: true,
         reason: verdict,
@@ -264,6 +276,7 @@ async function rollbackToArchive({
         status: 'succeeded',
         archiveName,
         containerId: opts.currentContainer.id,
+        ...(cause !== undefined ? { cause } : {}),
     };
 }
 
@@ -349,6 +362,7 @@ export async function replaceContainerWithHealthGate(
                 archiveName,
                 verdict: 'crashed',
                 startTime,
+                cause: e,
             });
         }
     }

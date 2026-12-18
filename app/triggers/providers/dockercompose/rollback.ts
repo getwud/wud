@@ -1,5 +1,6 @@
 import { Container } from '../../../model/container';
 import * as event from '../../../event';
+import type { PerformUpdateOptions } from '../docker/Docker';
 import { HealthVerdict, smokeTest, waitForHealthy } from '../docker/health';
 import {
     RollbackConfig,
@@ -31,6 +32,15 @@ interface TransactionService {
     reason?: string;
     reverted?: boolean;
     restoredContainerId?: string;
+    recreateOnly?: boolean;
+    s4PendingStart?: boolean;
+}
+
+export interface ProjectTransactionOptions {
+    resolveContainerUpdateOptions?: (
+        c: Container,
+    ) => Partial<PerformUpdateOptions>;
+    isRecreateOnly?: (c: Container) => boolean;
 }
 
 function serviceName(container: Container): string {
@@ -177,7 +187,7 @@ async function pruneService(
     trigger: Dockercompose,
     service: TransactionService,
 ): Promise<void> {
-    if (!trigger.configuration.prune) {
+    if (!trigger.configuration.prune || service.recreateOnly === true) {
         return;
     }
     try {
@@ -219,6 +229,7 @@ export async function performProjectTransaction(
     containersFiltered: Container[],
     mappings: { current: string; update: string; service?: string }[],
     gateDependency?: (container: Container) => Promise<void>,
+    options?: ProjectTransactionOptions,
 ): Promise<boolean> {
     const log = trigger.log;
 
@@ -228,6 +239,7 @@ export async function performProjectTransaction(
             container,
             config: trigger.resolveRollback(container),
             wasRunning: false,
+            recreateOnly: options?.isRecreateOnly?.(container) === true,
         }),
     );
 
@@ -258,6 +270,9 @@ export async function performProjectTransaction(
     try {
         for (const service of services) {
             await snapshotService(trigger, service);
+            const extraUpdateOptions =
+                options?.resolveContainerUpdateOptions?.(service.container) ??
+                {};
             const outcome = await trigger.performUpdate(service.container, {
                 archive: true,
                 keepArchive: true,
@@ -265,8 +280,16 @@ export async function performProjectTransaction(
                 deferPrune: true,
                 runHooks: false,
                 emitEvents: false,
+                ...extraUpdateOptions,
             });
             if (outcome?.rolledBack || outcome?.status !== 'succeeded') {
+                if (
+                    outcome?.rolledBack &&
+                    outcome.status === 'failed' &&
+                    outcome.error?.step === 'S4'
+                ) {
+                    service.s4PendingStart = true;
+                }
                 const failureReason =
                     outcome?.reason ||
                     outcome?.error?.message ||
@@ -369,6 +392,53 @@ async function finalizeRevert(
     let allReverted = true;
 
     for (const service of services) {
+        if (service.s4PendingStart) {
+            // S1-S3 already completed inside rollbackToArchive and only S4
+            // (starting the already-renamed container) failed — e.g. because
+            // its network_mode provider had not been reverted yet.
+            try {
+                const watcher = trigger.getWatcher(service.container);
+                const { dockerApi } = watcher;
+                const restored = await dockerApi.getContainer(
+                    service.container.name,
+                );
+                let restoredId: string | undefined;
+                try {
+                    const spec = await restored.inspect();
+                    if (spec?.Id) {
+                        restoredId = spec.Id;
+                    }
+                } catch {
+                    restoredId = restored.id || service.container.id;
+                }
+                if (service.wasRunning) {
+                    await restored.start();
+                }
+                service.reverted = true;
+                service.restoredContainerId =
+                    restoredId || restored.id || service.container.id;
+                try {
+                    if (watcher?.reconcileContainer) {
+                        await watcher.reconcileContainer(
+                            service.restoredContainerId,
+                            {
+                                forceRefresh: true,
+                            },
+                        );
+                    }
+                } catch (reconcileErr: unknown) {
+                    log.warn(
+                        `Post-revert reconcile failed for service ${service.serviceKey}: ${getErrorMessage(reconcileErr)}`,
+                    );
+                }
+            } catch (e: unknown) {
+                allReverted = false;
+                log.error(
+                    `Failed to start restored service ${service.container.name} (${getErrorMessage(e)}); remaining archives left unchanged`,
+                );
+            }
+            continue;
+        }
         // Services that were not yet swapped during an aborted swap phase
         // require no container rollback as their original container is intact.
         if (forcedError !== undefined && !service.archiveName) {
