@@ -1128,3 +1128,265 @@ test('should revert the project when a dependency gate fails between swaps', asy
     expect(archives.db.start).toHaveBeenCalled();
     expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalled();
 });
+
+test('should merge resolveContainerUpdateOptions in Phase 1 and skip pruneService for recreateOnly services on commit (#1650)', async () => {
+    const { trigger, archives, mockWatcher } = buildTrigger({
+        services: [
+            {
+                container: {
+                    name: 'gerbil',
+                    rollbackEnabled: true,
+                    id: 'gerbil-old-id',
+                },
+                health: 'healthy',
+            },
+            {
+                container: {
+                    name: 'traefik',
+                    rollbackEnabled: true,
+                    id: 'traefik-old-id',
+                },
+                health: 'healthy',
+            },
+        ],
+    });
+    const gerbil = {
+        name: 'gerbil',
+        rollbackEnabled: true,
+        id: 'gerbil-old-id',
+    };
+    const traefik = {
+        name: 'traefik',
+        rollbackEnabled: true,
+        id: 'traefik-old-id',
+    };
+    const resolveNetworkMode = jest.fn(async () => 'container:gerbil-new-id');
+
+    const committed = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [gerbil, traefik],
+        [{ current: 'gerbil:1', update: 'gerbil:2', service: 'gerbil' }],
+        undefined,
+        {
+            resolveContainerUpdateOptions: (c) =>
+                c === traefik ? { recreateOnly: true, resolveNetworkMode } : {},
+            isRecreateOnly: (c) => c === traefik,
+        },
+    );
+
+    expect(committed).toBe(true);
+    expect(trigger.performUpdate).toHaveBeenNthCalledWith(
+        1,
+        gerbil,
+        expect.objectContaining({
+            archive: true,
+            keepArchive: true,
+            gateHealth: false,
+            deferPrune: true,
+            runHooks: false,
+            emitEvents: false,
+        }),
+    );
+    expect(trigger.performUpdate).toHaveBeenNthCalledWith(
+        2,
+        traefik,
+        expect.objectContaining({
+            recreateOnly: true,
+            resolveNetworkMode,
+        }),
+    );
+    expect(archives.gerbil.remove).toHaveBeenCalled();
+    expect(archives.traefik.remove).toHaveBeenCalled();
+    expect(trigger.pruneImages).toHaveBeenCalledTimes(1);
+    expect(trigger.pruneImages).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        gerbil,
+        expect.anything(),
+    );
+    expect(trigger.removePreviousImage).toHaveBeenCalledTimes(1);
+    expect(mockWatcher.reconcileContainer).toHaveBeenCalledWith(
+        'traefik-new-id',
+        { oldContainerId: 'traefik-old-id', forceRefresh: true },
+    );
+});
+
+test('should start an s4PendingStart dependent after earlier services are reverted in finalizeRevert (#1650)', async () => {
+    const { trigger, archives, newContainers, dockerApi, mockWatcher } =
+        buildTrigger({
+            services: [
+                {
+                    container: {
+                        name: 'gerbil',
+                        rollbackEnabled: true,
+                        id: 'gerbil-old-id',
+                    },
+                    health: 'healthy',
+                },
+                {
+                    container: {
+                        name: 'traefik',
+                        rollbackEnabled: true,
+                        id: 'traefik-old-id',
+                    },
+                    health: 'healthy',
+                },
+            ],
+        });
+    const order = [];
+    archives.gerbil.start = jest.fn(() => {
+        order.push('start:gerbil-archive');
+        return Promise.resolve();
+    });
+    const restoredTraefik = {
+        id: 'traefik-old-id',
+        inspect: jest.fn(() => Promise.resolve({ Id: 'traefik-old-id' })),
+        start: jest.fn(() => {
+            order.push('start:traefik-restored');
+            return Promise.resolve();
+        }),
+    };
+    dockerApi.getContainer.mockImplementation((nameOrId) => {
+        if (nameOrId === 'gerbil') {
+            return Promise.resolve(newContainers.gerbil);
+        }
+        if (nameOrId === 'gerbil-archive-id') {
+            return Promise.resolve(archives.gerbil);
+        }
+        if (nameOrId === 'traefik') {
+            return Promise.resolve(restoredTraefik);
+        }
+        throw new Error(`No such container: ${nameOrId}`);
+    });
+    trigger.performUpdate.mockImplementation(async (c) => {
+        if (c.name === 'traefik') {
+            return {
+                rolledBack: true,
+                reason: 'crashed',
+                durationMs: 5,
+                status: 'failed',
+                archiveName: 'traefik-wud-old-123',
+                error: {
+                    step: 'S4',
+                    message: 'cannot join network of non running container',
+                },
+            };
+        }
+        return {
+            rolledBack: false,
+            durationMs: 5,
+            status: 'succeeded',
+            archiveName: 'gerbil-archive-id',
+        };
+    });
+
+    const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+    const gerbil = {
+        name: 'gerbil',
+        rollbackEnabled: true,
+        id: 'gerbil-old-id',
+    };
+    const traefik = {
+        name: 'traefik',
+        rollbackEnabled: true,
+        id: 'traefik-old-id',
+    };
+
+    const committed = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [gerbil, traefik],
+        [{ current: 'gerbil:1', update: 'gerbil:2', service: 'gerbil' }],
+    );
+
+    expect(committed).toBe(false);
+    // Provider started BEFORE dependent's S4 pending start runs
+    expect(order).toEqual(['start:gerbil-archive', 'start:traefik-restored']);
+    expect(mockWatcher.reconcileContainer).toHaveBeenCalledWith(
+        'traefik-old-id',
+        { forceRefresh: true },
+    );
+    expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalledWith(
+        composeFile,
+    );
+    expect(emitSpy).toHaveBeenCalledTimes(1);
+    const report = emitSpy.mock.calls[0][0];
+    expect(report.status).toEqual('succeeded');
+    expect(
+        report.services.find((s) => s.service === 'traefik')?.verdict,
+    ).toEqual('crashed');
+});
+
+test('should report failed revert when s4PendingStart container fails to start in finalizeRevert (#1650)', async () => {
+    const { trigger, archives, newContainers, dockerApi } = buildTrigger({
+        services: [
+            {
+                container: {
+                    name: 'gerbil',
+                    rollbackEnabled: true,
+                    id: 'gerbil-old-id',
+                },
+                health: 'healthy',
+            },
+            {
+                container: {
+                    name: 'traefik',
+                    rollbackEnabled: true,
+                    id: 'traefik-old-id',
+                },
+                health: 'healthy',
+            },
+        ],
+    });
+    const restoredTraefik = {
+        id: 'traefik-old-id',
+        inspect: jest.fn(() => Promise.resolve({ Id: 'traefik-old-id' })),
+        start: jest.fn(() => Promise.reject(new Error('start failed'))),
+    };
+    dockerApi.getContainer.mockImplementation((nameOrId) => {
+        if (nameOrId === 'gerbil') {
+            return Promise.resolve(newContainers.gerbil);
+        }
+        if (nameOrId === 'gerbil-archive-id') {
+            return Promise.resolve(archives.gerbil);
+        }
+        if (nameOrId === 'traefik') {
+            return Promise.resolve(restoredTraefik);
+        }
+        throw new Error(`No such container: ${nameOrId}`);
+    });
+    trigger.performUpdate.mockImplementation(async (c) => {
+        if (c.name === 'traefik') {
+            return {
+                rolledBack: true,
+                reason: 'crashed',
+                durationMs: 5,
+                status: 'failed',
+                archiveName: 'traefik-wud-old-123',
+                error: { step: 'S4', message: 'cannot join network' },
+            };
+        }
+        return {
+            rolledBack: false,
+            durationMs: 5,
+            status: 'succeeded',
+            archiveName: 'gerbil-archive-id',
+        };
+    });
+
+    const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+    const committed = await performProjectTransaction(
+        trigger,
+        composeFile,
+        [
+            { name: 'gerbil', rollbackEnabled: true, id: 'gerbil-old-id' },
+            { name: 'traefik', rollbackEnabled: true, id: 'traefik-old-id' },
+        ],
+        [{ current: 'gerbil:1', update: 'gerbil:2', service: 'gerbil' }],
+    );
+
+    expect(committed).toBe(false);
+    expect(trigger.restoreComposeFileFromBackup).not.toHaveBeenCalled();
+    expect(emitSpy.mock.calls[0][0].status).toEqual('failed');
+});
