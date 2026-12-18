@@ -177,15 +177,31 @@ so the code performing the swap is always known to support it, and it:
 5. on success, removes the old container and renames the replacement;
 6. on failure, removes the replacement and restarts the old container.
 
-The helper mounts the same Docker socket as the watcher and is named
-`wud-self-update`. It is deliberately **not** removed when it finishes: if a
-self-update fails, WUD is not running to record why, so the helper's logs are
-the only account of what happened. Check them with `docker logs wud-self-update`.
-The next self-update replaces it, so at most one is ever left behind.
+For socket-based watchers, the helper mounts the same Docker socket; for
+`WUD_WATCHER_{watcher_name}_HOST` watchers, it connects over TCP/TLS without
+mounting `/var/run/docker.sock`. The helper is named `wud-self-update` and is
+deliberately **not** removed when it finishes: if a self-update fails, WUD is
+not running to record why, so the helper's logs are the only account of what
+happened. Check them with `docker logs wud-self-update`. The next self-update
+replaces it, so at most one is ever left behind.
 
-:::warning
-Self-update requires the watcher to talk to Docker over a socket. It is not
-supported for watchers configured with `WUD_WATCHER_{watcher_name}_HOST`.
+:::warning[Socket Proxy, TCP & mTLS Watchers]
+Self-update supports watchers configured with `WUD_WATCHER_{watcher_name}_HOST`
+(socket proxy, TCP, or mTLS):
+
+- **`wud-self-update` connection & isolation**: The helper inherits the
+  discovering watcher's `host`/`port`/TLS configuration, WUD's network, DNS, and
+  `ExtraHosts` topology, and read-only TLS certificate mounts (`cafile`,
+  `certfile`, `keyfile`), without ever mounting `/var/run/docker.sock` or
+  storing private key contents in `WUD_SELF_UPDATE_PAYLOAD`.
+- **Required socket proxy permissions**: When using
+  `tecnativa/docker-socket-proxy` (or a compatible proxy), enable
+  `CONTAINERS=1`, `IMAGES=1`, `POST=1`, `DELETE=1`, `ALLOW_RESTARTS=1`, and
+  `NETWORKS=1` (when multi-network fallback is used).
+- **Proxy network topology**: The socket proxy must **not** run with
+  `network_mode: service:wud`, because stopping WUD during self-update would also
+  cut off the helper's network path to the proxy.
+
 :::
 
 :::tip[Prefer to keep WUD out of it?]

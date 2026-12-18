@@ -7,6 +7,7 @@ import { exitOneshot, runOneShot } from './runtime/oneshot';
 import Dockerode from 'dockerode';
 import {
     SelfUpdatePayload,
+    buildDockerOptionsFromPayload,
     readSelfUpdatePayload,
     runSelfUpdate,
 } from './triggers/providers/docker/self';
@@ -19,8 +20,8 @@ import './http/proxy';
  */
 async function runAsSelfUpdateHelper(payload: SelfUpdatePayload) {
     log.info(`WUD self-update helper is starting (version = ${getVersion()})`);
-    const dockerApi = new Dockerode({ socketPath: payload.socketPath });
     try {
+        const dockerApi = new Dockerode(buildDockerOptionsFromPayload(payload));
         await runSelfUpdate(payload, dockerApi, log);
     } catch (e) {
         log.error(`WUD self-update helper failed (${e})`);

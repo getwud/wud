@@ -14,6 +14,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [REGISTRY] Add `WUD_REGISTRY_DEFAULTS` to disable or allow-list built-in `*.public` default registries (fixes #1649)
 - 🚀 [TRIGGER] Add `WUD_TRIGGER_DOCKER_{name}_ALLOWLABELHOOKS` and `WUD_TRIGGER_DOCKER_{name}_ALLOWCROSSCONTAINERHOOKS` (and `DOCKERCOMPOSE` equivalents) to control label-defined update hook execution
 - 🚀 [TRIGGER] Support disabling link previews in the Telegram trigger via `WUD_TRIGGER_TELEGRAM_{trigger_name}_DISABLELINKPREVIEW` (fixes #1656)
+- 🚀 [TRIGGER] Support self-update over socket proxy, TCP, and mTLS watchers (`WUD_WATCHER_{name}_HOST`) without mounting the Docker socket (#1647)
 - 🚀 [UI] Add a "System" theme option that follows the device's light/dark setting
 - 🚀 [UI] Add configurable default items per page via `WUD_SERVER_UI_ITEMSPERPAGE` and user preference persistence (#1640)
 - 🚀 [UI] Add one-click upstream source link in the containers table and a contextual quick-links bar in the container detail drawer (refs #1620)

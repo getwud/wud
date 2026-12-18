@@ -2696,11 +2696,11 @@ test('trigger should delegate to a helper container when selfupdate is enabled',
     selfSpy.mockRestore();
 });
 
-test('trigger should refuse to self-update over a remote docker host', async () => {
+test('trigger should refuse to self-update when watcher has neither host nor socket', async () => {
     const { dockerApi } = buildSelfUpdateDockerApi();
     const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
         dockerApi,
-        configuration: { socket: '/var/run/docker.sock', host: 'remote-host' },
+        configuration: {},
     });
     const selfSpy = jest
         .spyOn(docker, 'resolveSelfContainerId')
@@ -2708,8 +2708,342 @@ test('trigger should refuse to self-update over a remote docker host', async () 
     docker.configuration = { ...configurationValid, selfupdate: true };
 
     await expect(docker.trigger(selfContainer)).rejects.toThrow(
-        /only supported when the watcher talks to Docker over a socket/,
+        /requires either a Docker socket or host/,
     );
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
+test('trigger should self-update via remote socket proxy / host without binding docker.sock', async () => {
+    const helperStart = jest.fn(() => Promise.resolve());
+    const remove = jest.fn(() => Promise.resolve());
+    const createContainer = jest.fn(() =>
+        Promise.resolve({
+            id: 'helper-id',
+            start: helperStart,
+        }),
+    );
+    const dockerApi = {
+        createContainer,
+        pull: () => Promise.resolve(),
+        modem: {
+            followProgress: (_pullStream, res) => res(),
+        },
+        getContainer: jest.fn(() =>
+            Promise.resolve({
+                inspect: () =>
+                    Promise.resolve({
+                        Name: '/wud',
+                        Id: '123456798',
+                        Image: 'sha256:currentimage',
+                        State: { Running: true },
+                        Config: { Hostname: '123456798' },
+                        HostConfig: {
+                            NetworkMode: 'proxy_net',
+                            ExtraHosts: ['socket-proxy:172.30.0.10'],
+                            Dns: ['1.1.1.1'],
+                            DnsOptions: ['ndots:2'],
+                            DnsSearch: ['home.arpa'],
+                        },
+                        NetworkSettings: {
+                            Networks: {
+                                proxy_net: {
+                                    IPAMConfig: { IPv4Address: '172.30.0.5' },
+                                    MacAddress: 'de:ad:be:ef:00:01',
+                                    Aliases: ['wud', '123456798'],
+                                    Links: ['proxy:proxy'],
+                                    DriverOpts: { mtu: '1500' },
+                                    LinkLocalIPs: ['169.254.0.1'],
+                                },
+                            },
+                        },
+                    }),
+                stop: jest.fn(),
+                remove,
+                start: jest.fn(),
+            }),
+        ),
+    };
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: {
+            socket: '/var/run/docker.sock',
+            host: 'socket-proxy',
+            port: 2375,
+        },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = { ...configurationValid, selfupdate: true };
+
+    await expect(docker.trigger(selfContainer)).resolves.toBeUndefined();
+
+    expect(createContainer).toHaveBeenCalledTimes(1);
+    expect(helperStart).toHaveBeenCalledTimes(1);
+    const helperSpec = createContainer.mock.calls[0][0];
+    expect(helperSpec.Image).toEqual('sha256:currentimage');
+    expect(helperSpec.HostConfig.Binds).toBeUndefined();
+    expect(helperSpec.HostConfig.NetworkMode).toEqual('proxy_net');
+    expect(helperSpec.HostConfig.ExtraHosts).toEqual([
+        'socket-proxy:172.30.0.10',
+    ]);
+    expect(helperSpec.HostConfig.Dns).toEqual(['1.1.1.1']);
+    expect(helperSpec.HostConfig.DnsOptions).toEqual(['ndots:2']);
+    expect(helperSpec.HostConfig.DnsSearch).toEqual(['home.arpa']);
+    expect(helperSpec.NetworkingConfig).toEqual({
+        EndpointsConfig: {
+            proxy_net: {
+                Links: ['proxy:proxy'],
+                DriverOpts: { mtu: '1500' },
+            },
+        },
+    });
+
+    const payload = JSON.parse(
+        helperSpec.Env[0].replace('WUD_SELF_UPDATE_PAYLOAD=', ''),
+    );
+    expect(payload.host).toEqual('socket-proxy');
+    expect(payload.port).toEqual(2375);
+    expect(payload.multinetworkfallback).toBe(true);
+    expect(payload.socketPath).toBeUndefined();
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
+test('trigger should self-update via remote mTLS host with deduplicated :ro cert binds and no PEM bytes in payload', async () => {
+    const createContainer = jest.fn(() =>
+        Promise.resolve({
+            id: 'helper-id',
+            start: jest.fn(() => Promise.resolve()),
+        }),
+    );
+    const dockerApi = {
+        createContainer,
+        pull: () => Promise.resolve(),
+        modem: {
+            followProgress: (_pullStream, res) => res(),
+        },
+        getContainer: () =>
+            Promise.resolve({
+                inspect: () =>
+                    Promise.resolve({
+                        Name: '/wud',
+                        Id: '123456798',
+                        Image: 'sha256:currentimage',
+                        State: { Running: true },
+                        Config: { Hostname: '123456798' },
+                        Mounts: [
+                            {
+                                Type: 'bind',
+                                Source: '/srv/wud/certs',
+                                Destination: '/certs',
+                                Mode: 'rw',
+                                RW: true,
+                                Propagation: 'rprivate',
+                            },
+                        ],
+                        HostConfig: {
+                            NetworkMode: 'bridge',
+                        },
+                        NetworkSettings: {
+                            Networks: {
+                                bridge: {},
+                            },
+                        },
+                    }),
+                stop: jest.fn(),
+                remove: jest.fn(),
+                start: jest.fn(),
+            }),
+    };
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: {
+            socket: '/var/run/docker.sock',
+            host: 'docker-tls.local',
+            port: 2376,
+            cafile: '/certs/ca.pem',
+            certfile: '/certs/cert.pem',
+            keyfile: '/certs/key.pem',
+        },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = { ...configurationValid, selfupdate: true };
+
+    await expect(docker.trigger(selfContainer)).resolves.toBeUndefined();
+
+    const helperSpec = createContainer.mock.calls[0][0];
+    expect(helperSpec.HostConfig.Binds).toEqual(['/srv/wud/certs:/certs:ro']);
+
+    const payload = JSON.parse(
+        helperSpec.Env[0].replace('WUD_SELF_UPDATE_PAYLOAD=', ''),
+    );
+    expect(payload).toMatchObject({
+        host: 'docker-tls.local',
+        port: 2376,
+        cafile: '/certs/ca.pem',
+        certfile: '/certs/cert.pem',
+        keyfile: '/certs/key.pem',
+        multinetworkfallback: true,
+    });
+    expect(payload.socketPath).toBeUndefined();
+    expect(payload.ca).toBeUndefined();
+    expect(payload.cert).toBeUndefined();
+    expect(payload.key).toBeUndefined();
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
+test('trigger should inherit host NetworkMode and DNS without NetworkingConfig when self-updating in host mode', async () => {
+    const createContainer = jest.fn(() =>
+        Promise.resolve({
+            id: 'helper-id',
+            start: jest.fn(() => Promise.resolve()),
+        }),
+    );
+    const dockerApi = {
+        createContainer,
+        pull: () => Promise.resolve(),
+        modem: {
+            followProgress: (_pullStream, res) => res(),
+        },
+        getContainer: () =>
+            Promise.resolve({
+                inspect: () =>
+                    Promise.resolve({
+                        Name: '/wud',
+                        Id: '123456798',
+                        Image: 'sha256:currentimage',
+                        State: { Running: true },
+                        Config: { Hostname: '123456798' },
+                        HostConfig: {
+                            NetworkMode: 'host',
+                            ExtraHosts: ['docker-proxy:127.0.0.1'],
+                            Dns: ['9.9.9.9'],
+                        },
+                        NetworkSettings: {
+                            Networks: { host: {} },
+                        },
+                    }),
+                stop: jest.fn(),
+                remove: jest.fn(),
+                start: jest.fn(),
+            }),
+    };
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: { host: '127.0.0.1', port: 2375 },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = { ...configurationValid, selfupdate: true };
+
+    await expect(docker.trigger(selfContainer)).resolves.toBeUndefined();
+
+    const helperSpec = createContainer.mock.calls[0][0];
+    expect(helperSpec.HostConfig.NetworkMode).toEqual('host');
+    expect(helperSpec.HostConfig.ExtraHosts).toEqual([
+        'docker-proxy:127.0.0.1',
+    ]);
+    expect(helperSpec.HostConfig.Dns).toEqual(['9.9.9.9']);
+    expect(helperSpec.NetworkingConfig).toBeUndefined();
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
+test('trigger should fall back to sequential network attachment when spawning self-update helper across multiple networks', async () => {
+    const helperStart = jest.fn(() => Promise.resolve());
+    const createContainer = jest
+        .fn()
+        .mockRejectedValueOnce(
+            new Error(
+                'Container cannot be connected to network endpoints: net_a, net_b',
+            ),
+        )
+        .mockResolvedValueOnce({
+            id: 'helper-id',
+            start: helperStart,
+        });
+    const connectCalls = [];
+    const getNetwork = jest.fn((networkName) => ({
+        connect: jest.fn((connectPayload) => {
+            connectCalls.push({ networkName, connectPayload });
+            return Promise.resolve();
+        }),
+    }));
+    const dockerApi = {
+        createContainer,
+        getNetwork,
+        pull: () => Promise.resolve(),
+        modem: {
+            followProgress: (_pullStream, res) => res(),
+        },
+        getContainer: () =>
+            Promise.resolve({
+                inspect: () =>
+                    Promise.resolve({
+                        Name: '/wud',
+                        Id: '123456798',
+                        Image: 'sha256:currentimage',
+                        State: { Running: true },
+                        Config: { Hostname: '123456798' },
+                        HostConfig: {
+                            NetworkMode: 'default',
+                        },
+                        NetworkSettings: {
+                            Networks: {
+                                net_a: { Aliases: ['wud'] },
+                                net_b: { Links: ['proxy:proxy'] },
+                            },
+                        },
+                    }),
+                stop: jest.fn(),
+                remove: jest.fn(),
+                start: jest.fn(),
+            }),
+    };
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: { host: 'socket-proxy', port: 2375 },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = { ...configurationValid, selfupdate: true };
+
+    await expect(docker.trigger(selfContainer)).resolves.toBeUndefined();
+
+    expect(createContainer).toHaveBeenCalledTimes(2);
+    expect(createContainer.mock.calls[1][0].HostConfig.NetworkMode).toEqual(
+        'net_a',
+    );
+    expect(
+        Object.keys(
+            createContainer.mock.calls[1][0].NetworkingConfig.EndpointsConfig,
+        ),
+    ).toEqual(['net_a']);
+    expect(connectCalls).toEqual([
+        {
+            networkName: 'net_b',
+            connectPayload: {
+                Container: 'helper-id',
+                EndpointConfig: { Links: ['proxy:proxy'] },
+            },
+        },
+    ]);
+    expect(helperStart).toHaveBeenCalledTimes(1);
 
     docker.configuration = configurationValid;
     watcherSpy.mockRestore();
@@ -3445,6 +3779,20 @@ describe('Docker 29 containerd store & fully qualified image (#1081)', () => {
                     imageSpec,
                 ),
             ).toEqual('custom-registry.io/app:v2');
+        });
+
+        test('should leave sha256: image IDs and 64-char hex digests unchanged', () => {
+            const sha256Ref =
+                'sha256:45b23d064c0fc53ff7b79ac61ac134e3f4f7ac9b284debc1aaf80d3f539f66fa';
+            const hexDigest =
+                '45b23d064c0fc53ff7b79ac61ac134e3f4f7ac9b284debc1aaf80d3f539f66fa';
+            expect(docker.getFullyQualifiedImage(sha256Ref)).toEqual(sha256Ref);
+            expect(
+                docker.getFullyQualifiedImage('SHA256:currentimage', {
+                    RepoTags: ['getwud/wud:latest'],
+                } as any),
+            ).toEqual('SHA256:currentimage');
+            expect(docker.getFullyQualifiedImage(hexDigest)).toEqual(hexDigest);
         });
     });
 
