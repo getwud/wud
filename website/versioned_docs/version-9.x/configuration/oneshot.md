@@ -151,7 +151,7 @@ One-shot never calls `WUD_STORE_*`: no SQLite file is created or touched. Conseq
 
 - snooze / snoozed version (`isSnoozed`, `snoozedVersion`)
 - cooling-down period (`isCoolingDown`)
-- watch delay (`wud.watch.delay`)
+- watch delay (`wud.watch.delay`, `wud.watch.delay.from`) and first detection time (`result.detectedAt`)
 
 `updateAvailable` is the bare "an update is available right now" signal, mirroring the first-scan behavior of the server.
 :::

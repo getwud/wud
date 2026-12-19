@@ -1,0 +1,1 @@
+{"title":"Body","body":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"theme":{"type":"string","enum":["light","dark","system"]},"itemsPerPage":{"type":"integer","enum":[10,25,50,100,-1]}},"additionalProperties":false}}}}}

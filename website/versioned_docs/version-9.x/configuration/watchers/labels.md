@@ -15,6 +15,10 @@ Regardless of your orchestrator, the property names and logic are **100% identic
 | ☸️ **Kubernetes** | Workload Annotations | `getwud.app/<property>` | `wud/<property>`, `wud.getwud.io/<property>` |
 | 🟢 **Nomad** | Task / Group / Job Meta | `getwud.app/<property>` | `wud.<property>`, `wud/<property>` |
 
+:::info[Image Label Provenance (Docker & Podman)]
+On Docker and Podman hosts, WUD only trusts sensitive control-plane labels set on the container by the operator. Sensitive labels baked into OCI images are automatically stripped — see [Image Label Provenance (Docker & Podman)](#image-label-provenance-docker--podman).
+:::
+
 ---
 
 ## Multi-Container Targeting
@@ -80,7 +84,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
-    Link or URL template pointing to container or application documentation
+    Link or URL template pointing to container or application documentation (auto-discovered from OCI image labels or the official Docker Hub page when omitted; see [Automatic OCI & Legacy Image Label Discovery](#automatic-oci--legacy-image-label-discovery))
   </ConfigOption>
 
   <ConfigOption
@@ -97,7 +101,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     supported="Static URL or JS string template (${major}, ${minor}, ${patch}, ${prerelease}, ${original}, ${transformed}, ${image.name})">
-    Link or URL template pointing to upstream source code repository (GitHub, GitLab, etc.)
+    Link or URL template pointing to the upstream source code repository, such as GitHub or GitLab (auto-discovered from OCI or legacy image labels when omitted; see [Automatic OCI & Legacy Image Label Discovery](#automatic-oci--legacy-image-label-discovery))
   </ConfigOption>
 
   <ConfigOption
@@ -174,6 +178,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="watch.delay.from"
+    required={false}
+    type="string"
+    defaultValue="created"
+    supported="`created`, `detected` (Docker and Swarm watchers)">
+    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`)
+  </ConfigOption>
+
+  <ConfigOption
     name="watch.digest"
     required={false}
     type="boolean"
@@ -190,6 +203,52 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     Custom stack or project name for grouping (defaults to Compose project, K8s namespace, or Nomad namespace)
   </ConfigOption>
 </ConfigList>
+
+---
+
+## Image Label Provenance (Docker & Podman)
+
+Docker Engine (and Podman's Docker-compatible API) automatically merges `LABEL` directives baked into an OCI image into the container's runtime labels (`Config.Labels`). To prevent untrusted or compromised container images from injecting WUD configuration, overriding watch or trigger policies, or defining update hooks, WUD enforces **image label provenance** on all Docker-watched containers.
+
+### Stripped vs. Preserved Labels
+
+When inspecting a container, WUD inspects its immutable image ID (`sha256:...`) and strips any **sensitive** label whose key and value are inherited from the image.
+
+- **Protected prefixes (matched case-insensitively)**:
+  - `wud.*` (watch rules, tag filters, links, display settings, rollback settings, hooks, compose overrides)
+  - `getwud.app/*`, `wud/*`, `wud.getwud.io/*` (alternative WUD label namespaces)
+  - `trigger.*` (unprefixed trigger overrides)
+  - `com.docker.compose.*` (Docker Compose project, service, and file metadata)
+  - `com.hashicorp.nomad.*` (Nomad allocation and task metadata)
+  - Custom operator-configured trigger label keys (such as `COMPOSEFILELABEL` on the Docker Compose trigger, or `ALLOCLABEL` and `TASKLABEL` on the Nomad trigger)
+- **Preserved labels**:
+  - Standard non-sensitive OCI image annotations (such as `org.opencontainers.image.version` and `org.opencontainers.image.base.name`) are always preserved.
+  - Operator-supplied container labels that are not present on the image, or whose value differs from the image's baked-in label, are preserved.
+  - Non-Docker watchers (Docker Swarm, Kubernetes, Nomad) read orchestrator specs, annotations, or task metadata directly without OCI image label merging and are unaffected.
+
+### Fail-Closed Behavior
+
+If WUD cannot inspect the container's image (for example because the image metadata is unavailable or the inspect request fails), WUD **fails closed**: it strips **all** sensitive labels for that container rather than trusting unverified labels, and logs a warning.
+
+### Docker Engine API Limitation (Identical `key=value` Pairs)
+
+Docker Engine only exposes a single merged `Config.Labels` dictionary on containers and does not indicate whether an identical `key=value` pair came from the image's `LABEL` instruction or from the operator's `--label` / Compose `labels:` configuration.
+
+| Scenario | Image `LABEL` | Operator Container Label | Effective Result |
+| :--- | :--- | :--- | :--- |
+| Image-baked control label | `wud.hook.1.command=...` | *(none)* | **Stripped** — ignored by WUD. |
+| Operator overrides image value | `wud.watch=true` | `wud.watch=false` | **Preserved** (`false !== true`). |
+| Identical key and value (`watch=true`) | `wud.watch=true` | `wud.watch=true` | **Stripped** (indistinguishable via Docker API). Use `WUD_WATCHER_{watcher_name}_INCLUDE` to opt in. |
+| Identical key and value (`watch=false`) | `wud.watch=false` | `wud.watch=false` | **Stripped** (indistinguishable via Docker API). Use `WUD_WATCHER_{watcher_name}_EXCLUDE` to opt out. |
+| Standard OCI metadata | `org.opencontainers.image.version=1.2.3` | `wud.watch=true` | **Both preserved.** |
+
+:::tip[Workaround for Images Baking `wud.watch`]
+If a third-party image already bakes `wud.watch=true` or `wud.watch=false` and matches the same value you intended to set on the container, configure [`WUD_WATCHER_{watcher_name}_INCLUDE` or `WUD_WATCHER_{watcher_name}_EXCLUDE`](README.md#container-filtering--precedence-rules) (for example matching the container name) instead of relying on the duplicate label.
+:::
+
+### Container Recreation
+
+When the [Docker](../triggers/docker/README.md) or [Docker Compose](../triggers/docker-compose/README.md) trigger recreates a container with a newly pulled image, WUD strips all sensitive labels from the new image before applying operator container overrides. Sensitive labels baked into a newer image release are never inherited or promoted into container-level overrides.
 
 ---
 
@@ -647,7 +706,7 @@ services:
 
 ### 6. Container Links & Rich Metadata (Changelog, Documentation, Upstream Source)
 
-WUD provides dedicated labels to attach rich metadata links to your containers and workloads. These links appear as direct action buttons in the Web UI and are passed to all notification triggers (Discord, Telegram, Slack, Webhooks, etc.):
+WUD provides dedicated labels to attach rich metadata links to your containers and workloads. These links appear as one-click action buttons in the Web UI (both in the containers table and in the container detail drawer) and are passed to all notification triggers (Discord, Telegram, Slack, Webhooks, etc.):
 
 - **Documentation (`link.doc`)**: Link or URL template pointing to application documentation or guides.
 - **Changelog (`link.changelog`)**: Link or URL template pointing to release notes or changelog entries.
@@ -679,11 +738,43 @@ Link templates also support secure, bounded `.padStart(len[, 'fill'])` and `.pad
 - `${minor.padStart(2, '0')}`: Pads the minor version with leading zeros to ensure a minimum length of 2 (e.g. `4` becomes `04`).
 - `${minor.padEnd(2, '0')}`: Pads with trailing zeros (e.g. `4` becomes `40`).
 
+#### Automatic OCI & Legacy Image Label Discovery
+
+Even without adding any `wud.link.*` labels, WUD automatically discovers upstream repository and documentation links from standard OCI and legacy Label Schema annotations embedded in your container images. Discovery reads labels already available from local container or workload metadata and requires **zero extra registry API calls**.
+
+- **Upstream Source (`upstreamUrl`)** precedence:
+  1. Explicit WUD label (`wud.link.upstream`, `getwud.app/link.upstream`, `wud/link.upstream`, or `wud.getwud.io/link.upstream`).
+  2. `org.opencontainers.image.source` (trailing `.git` suffix automatically stripped).
+  3. `org.label-schema.vcs-url` (trailing `.git` suffix automatically stripped).
+- **Documentation (`documentationUrl`)** precedence:
+  1. Explicit WUD label (`wud.link.doc` or legacy `wud.link.template`, including orchestrator aliases).
+  2. `org.opencontainers.image.documentation`.
+  3. `org.opencontainers.image.url`, only when it points to a different URL than the resolved `upstreamUrl` (trailing slashes are normalized during deduplication).
+  4. Official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`) for official library images.
+
+:::note[Watcher Behavior]
+
+- **Docker**: Container inspection automatically inherits labels embedded in the image (`org.opencontainers.image.*`, `org.label-schema.vcs-url`), so OCI link discovery works out of the box with zero extra registry calls.
+- **Docker Swarm, Kubernetes, and Nomad**: WUD inspects labels, annotations, or `meta` blocks already present on the service, workload, or task without making extra registry calls to fetch remote image configs. If those include OCI/legacy keys they are resolved automatically; otherwise set explicit `getwud.app/link.*` annotations or labels.
+
+:::
+
+:::info[URL Sanitization & Security]
+
+All links auto-discovered from OCI or legacy image labels are strictly validated:
+
+- Only `http://` and `https://` URLs with a valid hostname are accepted.
+- Non-HTTP(S) schemes (such as `ssh://`, `git://`, `javascript:`, or `data:`), embedded credentials (`user:pass@host`), and control characters are ignored.
+- OCI and legacy image label values are never evaluated as link templates (`${...}` expressions are not interpolated).
+- If an explicit `wud.link.*` label is configured with an invalid URL, WUD logs a warning and leaves that field unset instead of silently falling back to an OCI label.
+
+:::
+
 #### Automatic Official Docker Hub Detection
 
 For official Docker Hub images (e.g. `postgres`, `redis`, `nginx`, `alpine` or `library/postgres`), WUD automatically detects their official status (`isOfficial = true`).
 
-When no custom documentation link is specified, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
+When no custom documentation label or distinct OCI documentation/project URL is present, WUD automatically sets `documentationUrl` to the official Docker Hub overview page (`https://hub.docker.com/_/<image_name>`).
 
 :::warning[Deprecation Notice: wud.link.template]
 The label `wud.link.template` (and its orchestrator aliases `getwud.app/link.template`) is **deprecated** in favor of `wud.link.doc` (for documentation) and `wud.link.changelog` (for version-specific release notes).
@@ -938,6 +1029,19 @@ services:
 
 </TabItem>
 </Tabs>
+
+By default the cool-down starts at the creation date of the new image. That date is set by whoever builds the image (reproducible builds often set it to the commit date), so a freshly pushed image can look old, and images without a creation date are not held at all. With the Docker and Swarm watchers, `wud.watch.delay.from=detected` (or `WUD_WATCHER_{watcher_name}_DELAYFROM=detected` on a Docker watcher) starts the cool-down when WUD first sees the update instead; a new digest or tag restarts it:
+
+```yaml title="compose.yaml"
+services:
+  web_app:
+    image: web_app:1.2.0
+    labels:
+      - wud.watch.delay=7d
+      - wud.watch.delay.from=detected
+```
+
+The detection time is kept in the store per container. A failed registry check does not reset it, but a container recreated with a new id (for example after editing its compose file) starts a new cool-down. Results stored before the upgrade that added this option count as detected at their last check. One-shot runs have no store and use the creation date. An unknown value is ignored with a warning.
 
 ### 10. Track the Upstream Image of a Locally Built Container
 

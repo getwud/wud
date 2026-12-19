@@ -210,10 +210,11 @@ In simple mode (`MODE=simple`), all container properties are accessible via the 
 | `container.updateKind.remoteValue` | Target remote tag or short digest | `1.26.0` |
 | `container.updateKind.semverDiff` | Semver difference level | `major`, `minor`, `patch` |
 | `container.isOfficial` | Boolean indicating if the image is an official Docker Hub image (`true` or `false`) | `true` |
-| `container.documentationUrl` | Documentation URL (from label or Docker Hub official default) | `https://hub.docker.com/_/postgres` |
-| `container.changelogUrl` | Changelog or release notes URL (from label) | `https://github.com/postgres/postgres/releases` |
-| `container.upstreamUrl` | Upstream source code repository URL (from label) | `https://github.com/postgres/postgres` |
+| `container.documentationUrl` | Documentation URL (from WUD label, OCI image label, or Docker Hub official default) | `https://hub.docker.com/_/postgres` |
+| `container.changelogUrl` | Changelog or release notes URL (from WUD label) | `https://github.com/postgres/postgres/releases` |
+| `container.upstreamUrl` | Upstream source code repository URL (from WUD label or OCI/legacy image label) | `https://github.com/postgres/postgres` |
 | `container.link` | Preserved link fallback (pointing to `documentationUrl` or `upstreamUrl`) | `https://...` |
+| `container.result.changelogUrl` | Candidate-version changelog or release notes URL rendered against `result.tag` (from WUD label) | `https://github.com/postgres/postgres/releases/tag/16.2` |
 | `container.result.link` | Changelog or registry link (if available) | `https://...` |
 
 :::tip[Multi-Host Notifications]

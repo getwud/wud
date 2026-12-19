@@ -284,6 +284,12 @@ const sidebar: SidebarsConfig = {
       items: [
         {
           type: "doc",
+          id: "api/reference/update-profile-preferences",
+          label: "Update current user preferences",
+          className: "api-method put",
+        },
+        {
+          type: "doc",
           id: "api/reference/update-profile-password",
           label: "Change current user password",
           className: "api-method put",
