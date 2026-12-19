@@ -60,6 +60,7 @@ import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import { ComponentConfiguration } from '../../../registry/Component';
 
 export interface SwarmWatcherConfiguration extends ComponentConfiguration {
@@ -837,34 +838,24 @@ export class Swarm extends Watcher {
                 }
             }
             result.digest = remoteDigest.digest;
-            result.created = remoteDigest.created;
+            result.created = remoteDigest.created ?? result.created;
             if (remoteDigest.indexDigest) {
                 result.indexDigest = remoteDigest.indexDigest;
             }
 
             if (remoteDigest.version === 2) {
                 if (
-                    remoteDigest.indexDigest &&
-                    container.image.digest.repo === remoteDigest.indexDigest
+                    !(await resolveLocalManifestDigest(
+                        registryProvider,
+                        container,
+                        imageToGetDigestFrom,
+                        remoteDigest,
+                        result,
+                        candidateTag,
+                        logContainer,
+                    ))
                 ) {
-                    container.image.digest.value = remoteDigest.digest;
-                } else if (
-                    container.image.digest.repo === remoteDigest.digest
-                ) {
-                    container.image.digest.value = remoteDigest.digest;
-                } else {
-                    try {
-                        const digestV2 =
-                            await registryProvider.getImageManifestDigest(
-                                imageToGetDigestFrom,
-                                container.image.digest.repo,
-                            );
-                        container.image.digest.value =
-                            digestV2?.digest || container.image.digest.repo;
-                    } catch {
-                        container.image.digest.value =
-                            container.image.digest.repo;
-                    }
+                    return result;
                 }
             } else {
                 container.image.digest.value = container.image.digest.repo;
