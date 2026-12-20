@@ -8,6 +8,7 @@ import { getState } from '../../../registry';
 import * as store from '../../../store/container';
 import { closeDatabase, initDatabase } from '../../../store/db';
 import { validate } from '../../../model/container';
+import { resolveLocalManifestDigest } from '../../localManifestDigest';
 
 jest.mock('axios', () => ({
     ...jest.requireActual('axios'),
@@ -493,5 +494,31 @@ describe.each([Docker, Swarm, Kubernetes, Nomad])('%p', (Provider) => {
         expect(container.image.digest.value).toBe(legacyDigest);
         expect(container.updateAvailable).toBe(false);
         expect(requests).toEqual(['get manifests/stable']);
+    });
+});
+
+describe('resolveLocalManifestDigest', () => {
+    test('returns resolved: false without calling registry when local repo digest is missing', async () => {
+        const container = fixture();
+        delete container.image.digest.repo;
+        const getManifestSpy = jest.spyOn(hub, 'getImageManifestDigest');
+        const log = {
+            warn: jest.fn(),
+        } as unknown as Parameters<typeof resolveLocalManifestDigest>[6];
+
+        const resolution = await resolveLocalManifestDigest(
+            hub,
+            container,
+            container.image,
+            { digest: remoteLeaf, version: 2 },
+            { tag: 'stable', digest: remoteLeaf },
+            undefined,
+            log,
+        );
+
+        expect(resolution).toEqual({ resolved: false });
+        expect(container.image.digest.value).toBeUndefined();
+        expect(getManifestSpy).not.toHaveBeenCalled();
+        expect(log.warn).not.toHaveBeenCalled();
     });
 });

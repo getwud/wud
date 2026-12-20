@@ -26,6 +26,9 @@ export async function resolveLocalManifestDigest(
     selectVersion: boolean | 'single-platform' = false,
 ): Promise<LocalManifestDigestResult> {
     const { repo } = container.image.digest;
+    if (!repo) {
+        return { resolved: false };
+    }
     if (repo === remote?.indexDigest || repo === remote?.digest) {
         container.image.digest.value = remote?.digest;
         return { resolved: true, installedDigest: remote };
