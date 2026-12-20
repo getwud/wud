@@ -459,8 +459,7 @@ export function updateContainer(
                     tagValue: containerToReturn.image.tag.value,
                     tagSemver: containerToReturn.image.tag.semver,
                     digestWatch: containerToReturn.image.digest.watch,
-                    digestValue:
-                        containerToReturn.image.digest.value ?? clearedVersion,
+                    digestValue: containerToReturn.image.digest.value ?? null,
                     digestRepo:
                         containerToReturn.image.digest.repo ?? clearedVersion,
                     architecture: containerToReturn.image.architecture,

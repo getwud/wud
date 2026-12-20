@@ -6165,7 +6165,7 @@ describe('Docker Watcher', () => {
             });
 
             describe('findNewVersion error handling and fallbacks', () => {
-                test('should fallback to repo digest if remote v2 manifest lookup for local digest fails', async () => {
+                test('should report a local v2 lookup failure without comparing the repo digest', async () => {
                     const watcher = new Docker();
                     const mockRegistry = {
                         shouldWatchDigest: jest.fn().mockReturnValue(true),
@@ -6206,10 +6206,11 @@ describe('Docker Watcher', () => {
                         container,
                         logContainer,
                     );
-                    expect(result.digest).toBe('sha256:remote-new');
-                    expect(container.image.digest.value).toBe(
-                        'sha256:local-old',
+                    expect(result.digest).toBeUndefined();
+                    expect(container.error?.message).toContain(
+                        'Failed to resolve local manifest digest',
                     );
+                    expect(container.image.digest.value).toBeUndefined();
                 });
 
                 test('should fallback to local image id if local image inspect fails in legacy v1 digest check', async () => {

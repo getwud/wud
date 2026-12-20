@@ -58,6 +58,7 @@ import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
     wudVersionSource,
     workloadVersion,
@@ -1109,38 +1110,28 @@ export class Kubernetes extends Watcher {
                 }
             }
             result.digest = remoteDigest.digest;
-            result.created = remoteDigest.created;
+            result.created = remoteDigest.created ?? result.created;
             if (remoteDigest.indexDigest) {
                 result.indexDigest = remoteDigest.indexDigest;
             }
 
             let installedDigest = remoteDigest;
             if (remoteDigest.version === 2) {
-                if (
-                    remoteDigest.indexDigest &&
-                    container.image.digest.repo === remoteDigest.indexDigest
-                ) {
-                    container.image.digest.value = remoteDigest.digest;
-                } else if (
-                    container.image.digest.repo === remoteDigest.digest
-                ) {
-                    container.image.digest.value = remoteDigest.digest;
-                } else {
-                    try {
-                        const digestV2 =
-                            await registryProvider.getImageManifestDigest(
-                                imageToGetDigestFrom,
-                                container.image.digest.repo,
-                                selectVersion,
-                            );
-                        installedDigest = digestV2;
-                        container.image.digest.value =
-                            digestV2?.digest || container.image.digest.repo;
-                    } catch {
-                        container.image.digest.value =
-                            container.image.digest.repo;
-                    }
+                const localResolution = await resolveLocalManifestDigest(
+                    registryProvider,
+                    container,
+                    imageToGetDigestFrom,
+                    remoteDigest,
+                    result,
+                    candidateTag,
+                    logContainer,
+                    selectVersion,
+                );
+                if (!localResolution.resolved) {
+                    return result;
                 }
+                installedDigest =
+                    localResolution.installedDigest ?? remoteDigest;
             } else {
                 container.image.digest.value = container.image.digest.repo;
             }
