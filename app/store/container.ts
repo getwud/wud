@@ -60,6 +60,9 @@ function buildContainerFromRows(
         snoozedVersion: containerRow.snoozedVersion ?? undefined,
         snoozedUntil: containerRow.snoozedUntil ?? undefined,
         delay: containerRow.delay ?? undefined,
+        delayPatch: containerRow.delayPatch ?? undefined,
+        delayMinor: containerRow.delayMinor ?? undefined,
+        delayMajor: containerRow.delayMajor ?? undefined,
         delayFrom: containerRow.delayFrom ?? undefined,
         updatedAt: normalizeSqliteTimestamp(containerRow.updatedAt),
     };
@@ -180,6 +183,9 @@ export function completeContainerShapeForApi(container: Container): Container {
         snoozedVersion: container.snoozedVersion ?? undefined,
         snoozedUntil: container.snoozedUntil ?? undefined,
         delay: container.delay ?? undefined,
+        delayPatch: container.delayPatch ?? undefined,
+        delayMinor: container.delayMinor ?? undefined,
+        delayMajor: container.delayMajor ?? undefined,
         delayFrom: container.delayFrom ?? undefined,
     };
 
@@ -294,6 +300,9 @@ export function insertContainer(container: any): Container {
             snoozedVersion: containerToSave.snoozedVersion,
             snoozedUntil: containerToSave.snoozedUntil,
             delay: containerToSave.delay,
+            delayPatch: containerToSave.delayPatch,
+            delayMinor: containerToSave.delayMinor,
+            delayMajor: containerToSave.delayMajor,
             delayFrom: containerToSave.delayFrom,
         })
         .run();
@@ -389,6 +398,9 @@ export function updateContainer(
             snoozedVersion: containerToReturn.snoozedVersion,
             snoozedUntil: containerToReturn.snoozedUntil,
             delay: containerToReturn.delay,
+            delayPatch: containerToReturn.delayPatch,
+            delayMinor: containerToReturn.delayMinor,
+            delayMajor: containerToReturn.delayMajor,
             delayFrom: containerToReturn.delayFrom,
             updatedAt: sql`CURRENT_TIMESTAMP`,
         })
@@ -422,6 +434,9 @@ export function updateContainer(
                         ? containerToReturn.snoozedUntil
                         : sql`snoozed_until`,
                 delay: containerToReturn.delay ?? clearedLabelValue,
+                delayPatch: containerToReturn.delayPatch ?? null,
+                delayMinor: containerToReturn.delayMinor ?? null,
+                delayMajor: containerToReturn.delayMajor ?? null,
                 delayFrom: containerToReturn.delayFrom ?? clearedLabelValue,
                 updatedAt: sql`CURRENT_TIMESTAMP`,
             },

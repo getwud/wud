@@ -142,6 +142,47 @@ WUD must be able to reach the Nomad HTTP API (default port `4646`):
     supported="Path to client private key file">
     Path to client private key file for mTLS authentication
   </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_NOMAD_{name}_DELAY"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `30s`, `10m`, `24h`, `3d`, `1w`)">
+    Cool-down period before considering an update available for discovered Nomad tasks
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_NOMAD_{name}_DELAYPATCH"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `6h`, `1d`)">
+    Cool-down period specifically for SemVer **patch** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_NOMAD_{name}_DELAYMINOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `12h`, `3d`, `1w`)">
+    Cool-down period specifically for SemVer **minor** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_NOMAD_{name}_DELAYMAJOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `24h`, `7d`, `14d`)">
+    Cool-down period specifically for SemVer **major** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_NOMAD_{name}_DELAYFROM"
+    type="string"
+    required={false}
+    defaultValue="created"
+    supported="`created`, `detected`">
+    Start of the cool-down period: image creation date (`created`) or first detection by WUD (`detected`)
+  </ConfigOption>
 </ConfigList>
 
 ---

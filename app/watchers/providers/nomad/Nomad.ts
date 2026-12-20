@@ -46,6 +46,18 @@ import {
     wudTriggerExcludeCanonical,
     wudStack,
     wudStackCanonical,
+    wudWatchDelay,
+    wudWatchDelayCanonical,
+    wudTagDelay,
+    wudTagDelayCanonical,
+    wudWatchDelayPatch,
+    wudWatchDelayPatchCanonical,
+    wudWatchDelayMinor,
+    wudWatchDelayMinorCanonical,
+    wudWatchDelayMajor,
+    wudWatchDelayMajorCanonical,
+    wudWatchDelayFrom,
+    wudWatchDelayFromCanonical,
     getMetaValue,
 } from './annotation';
 import * as storeContainer from '../../../store/container';
@@ -67,7 +79,7 @@ import {
     isNonContainerArtifactError,
 } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher from '../../Watcher';
+import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
@@ -91,6 +103,11 @@ export interface NomadWatcherConfiguration extends ComponentConfiguration {
     certfile?: string;
     keyfile?: string;
     drivers: string[];
+    delay?: string;
+    delaypatch?: string;
+    delayminor?: string;
+    delaymajor?: string;
+    delayfrom?: string;
 }
 
 export interface NomadJobSummary {
@@ -308,6 +325,8 @@ export class Nomad extends Watcher {
                 .array()
                 .items(this.joi.string())
                 .default(['docker', 'podman']),
+
+            ...createDelayConfigurationSchema(this.joi),
         });
     }
 
@@ -651,6 +670,31 @@ export class Nomad extends Watcher {
         const stack =
             getMeta(wudStack, wudStackCanonical) ??
             (namespace !== 'default' ? namespace : job.Name);
+        const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
+            this.resolveContainerDelays(
+                {
+                    delay:
+                        getMeta(wudWatchDelay, wudWatchDelayCanonical) ||
+                        getMeta(wudTagDelay, wudTagDelayCanonical),
+                    delayPatch: getMeta(
+                        wudWatchDelayPatch,
+                        wudWatchDelayPatchCanonical,
+                    ),
+                    delayMinor: getMeta(
+                        wudWatchDelayMinor,
+                        wudWatchDelayMinorCanonical,
+                    ),
+                    delayMajor: getMeta(
+                        wudWatchDelayMajor,
+                        wudWatchDelayMajorCanonical,
+                    ),
+                    delayFrom: getMeta(
+                        wudWatchDelayFrom,
+                        wudWatchDelayFromCanonical,
+                    ),
+                },
+                this.configuration,
+            );
 
         const containerId = buildContainerId(
             namespace,
@@ -734,6 +778,26 @@ export class Nomad extends Watcher {
                     containerInStore.image.digest.watch = watchDigest;
                     isUpdated = true;
                 }
+                if (containerInStore.delay !== delay) {
+                    containerInStore.delay = delay;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayPatch !== delayPatch) {
+                    containerInStore.delayPatch = delayPatch;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayMinor !== delayMinor) {
+                    containerInStore.delayMinor = delayMinor;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayMajor !== delayMajor) {
+                    containerInStore.delayMajor = delayMajor;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayFrom !== delayFrom) {
+                    containerInStore.delayFrom = delayFrom;
+                    isUpdated = true;
+                }
 
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
@@ -804,6 +868,11 @@ export class Nomad extends Watcher {
             documentationUrl,
             triggerInclude,
             triggerExclude,
+            delay,
+            delayPatch,
+            delayMinor,
+            delayMajor,
+            delayFrom,
             image: {
                 id: imageName,
                 registry: {
@@ -1183,12 +1252,14 @@ export class Nomad extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            // Evaluate the stored container: the store carries state the
+            // watcher does not compute, such as the first detection time.
             const isUpdateAvailable = Boolean(
-                containerWithResult.updateAvailable,
+                containerReport.container.updateAvailable,
             );
             const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
                 containerInDb,
-                containerWithResult,
+                containerReport.container,
             );
             const resultChanged = Boolean(
                 containerInDb.resultChanged &&

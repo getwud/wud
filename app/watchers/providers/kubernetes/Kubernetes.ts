@@ -35,6 +35,12 @@ import {
     KEY_TRIGGER_INCLUDE,
     KEY_TRIGGER_EXCLUDE,
     KEY_STACK,
+    KEY_WATCH_DELAY,
+    KEY_TAG_DELAY,
+    KEY_WATCH_DELAY_PATCH,
+    KEY_WATCH_DELAY_MINOR,
+    KEY_WATCH_DELAY_MAJOR,
+    KEY_WATCH_DELAY_FROM,
 } from './annotation';
 import * as storeContainer from '../../../store/container';
 import {
@@ -56,7 +62,7 @@ import {
 } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher from '../../Watcher';
+import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
@@ -79,6 +85,11 @@ export interface KubernetesWatcherConfiguration extends ComponentConfiguration {
     watchdigestdefault?: boolean;
     watchatstart: boolean;
     workloadtypes: WorkloadKind[];
+    delay?: string;
+    delaypatch?: string;
+    delayminor?: string;
+    delaymajor?: string;
+    delayfrom?: string;
 }
 
 /** Internal representation of a K8s workload before WUD mapping. */
@@ -309,6 +320,8 @@ export class Kubernetes extends Watcher {
                         ),
                 )
                 .default(['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob']),
+
+            ...createDelayConfigurationSchema(this.joi),
         });
     }
 
@@ -762,6 +775,19 @@ export class Kubernetes extends Watcher {
         const triggerInclude = getAnnotation(KEY_TRIGGER_INCLUDE);
         const triggerExclude = getAnnotation(KEY_TRIGGER_EXCLUDE);
         const stack = getAnnotation(KEY_STACK) ?? workload.namespace;
+        const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
+            this.resolveContainerDelays(
+                {
+                    delay:
+                        getAnnotation(KEY_WATCH_DELAY) ||
+                        getAnnotation(KEY_TAG_DELAY),
+                    delayPatch: getAnnotation(KEY_WATCH_DELAY_PATCH),
+                    delayMinor: getAnnotation(KEY_WATCH_DELAY_MINOR),
+                    delayMajor: getAnnotation(KEY_WATCH_DELAY_MAJOR),
+                    delayFrom: getAnnotation(KEY_WATCH_DELAY_FROM),
+                },
+                this.configuration,
+            );
 
         const containerId = buildContainerId(
             workload.namespace,
@@ -858,6 +884,26 @@ export class Kubernetes extends Watcher {
                     containerInStore.image.digest.watch = watchDigest;
                     isUpdated = true;
                 }
+                if (containerInStore.delay !== delay) {
+                    containerInStore.delay = delay;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayPatch !== delayPatch) {
+                    containerInStore.delayPatch = delayPatch;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayMinor !== delayMinor) {
+                    containerInStore.delayMinor = delayMinor;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayMajor !== delayMajor) {
+                    containerInStore.delayMajor = delayMajor;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayFrom !== delayFrom) {
+                    containerInStore.delayFrom = delayFrom;
+                    isUpdated = true;
+                }
 
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
@@ -935,6 +981,11 @@ export class Kubernetes extends Watcher {
             documentationUrl,
             triggerInclude,
             triggerExclude,
+            delay,
+            delayPatch,
+            delayMinor,
+            delayMajor,
+            delayFrom,
             image: {
                 id: imageId,
                 registry: {
@@ -1360,12 +1411,14 @@ export class Kubernetes extends Watcher {
         } else {
             containerReport.container =
                 storeContainer.updateContainer(containerWithResult);
+            // Evaluate the stored container: the store carries state the
+            // watcher does not compute, such as the first detection time.
             const isUpdateAvailable = Boolean(
-                containerWithResult.updateAvailable,
+                containerReport.container.updateAvailable,
             );
             const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
                 containerInDb,
-                containerWithResult,
+                containerReport.container,
             );
             const resultChanged = Boolean(
                 containerInDb.resultChanged &&

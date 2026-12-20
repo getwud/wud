@@ -35,6 +35,9 @@ export const KEY_TRIGGER_EXCLUDE = 'trigger.exclude';
 export const KEY_STACK = 'stack';
 export const KEY_WATCH_DELAY = 'watch.delay';
 export const KEY_TAG_DELAY = 'tag.delay';
+export const KEY_WATCH_DELAY_PATCH = 'watch.delay.patch';
+export const KEY_WATCH_DELAY_MINOR = 'watch.delay.minor';
+export const KEY_WATCH_DELAY_MAJOR = 'watch.delay.major';
 export const KEY_WATCH_DELAY_FROM = 'watch.delay.from';
 
 // Backward compatibility constants
@@ -82,6 +85,12 @@ export const wudStackCanonical = 'getwud.app/stack';
 
 export const wudWatchDelay = 'wud.watch.delay';
 export const wudTagDelay = 'wud.tag.delay';
+export const wudWatchDelayPatch = 'wud.watch.delay.patch';
+export const wudWatchDelayPatchCanonical = 'getwud.app/watch.delay.patch';
+export const wudWatchDelayMinor = 'wud.watch.delay.minor';
+export const wudWatchDelayMinorCanonical = 'getwud.app/watch.delay.minor';
+export const wudWatchDelayMajor = 'wud.watch.delay.major';
+export const wudWatchDelayMajorCanonical = 'getwud.app/watch.delay.major';
 
 /**
  * Get a label value by checking all supported prefixes.

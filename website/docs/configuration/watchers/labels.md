@@ -182,8 +182,8 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     name="watch.delay"
     required={false}
     type="string"
-    supported="Duration string (e.g. `30s`, `10m`, `24h`, `3d`, `1w`)">
-    Cool-down period before considering an update available for this container (can also be specified as `tag.delay`)
+    supported="Duration string (e.g. `0s`, `30s`, `10m`, `24h`, `3d`, `1w`)">
+    Cool-down period before considering an update available for this container (can also be specified as `tag.delay`). Setting `watch.delay` on a workload overrides watcher-level `DELAYPATCH`, `DELAYMINOR`, and `DELAYMAJOR` defaults unless specific per-kind labels are also set on the workload.
   </ConfigOption>
 
   <ConfigOption
@@ -191,8 +191,32 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     defaultValue="created"
-    supported="`created`, `detected` (Docker and Swarm watchers)">
-    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`)
+    supported="`created`, `detected`">
+    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`). Applies to `watch.delay`, `watch.delay.patch`, `watch.delay.minor`, and `watch.delay.major`.
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.major"
+    required={false}
+    type="string"
+    supported="Duration string (e.g. `0s`, `24h`, `7d`, `14d`)">
+    Cool-down period specifically for SemVer **major** updates (falls back to `watch.delay` when unset; use `0s` to explicitly disable cool-down)
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.minor"
+    required={false}
+    type="string"
+    supported="Duration string (e.g. `0s`, `12h`, `3d`, `1w`)">
+    Cool-down period specifically for SemVer **minor** updates (falls back to `watch.delay` when unset; use `0s` to explicitly disable cool-down)
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.patch"
+    required={false}
+    type="string"
+    supported="Duration string (e.g. `0s`, `6h`, `1d`)">
+    Cool-down period specifically for SemVer **patch** updates (falls back to `watch.delay` when unset; use `0s` to explicitly disable cool-down)
   </ConfigOption>
 
   <ConfigOption

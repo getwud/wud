@@ -26,6 +26,9 @@ import {
     wudStack,
     wudWatchDelay,
     wudTagDelay,
+    wudWatchDelayPatch,
+    wudWatchDelayMinor,
+    wudWatchDelayMajor,
     wudWatchDelayFrom,
 } from './label';
 import {
@@ -76,7 +79,11 @@ import Registry, {
     isNonContainerArtifactError,
 } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher, { ReconcileOptions, ContainerReport } from '../../Watcher';
+import Watcher, {
+    ReconcileOptions,
+    ContainerReport,
+    createDelayConfigurationSchema,
+} from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import { ComponentConfiguration } from '../../../registry/Component';
@@ -133,6 +140,9 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     watchevents: boolean;
     watchatstart: boolean;
     delay?: string;
+    delaypatch?: string;
+    delayminor?: string;
+    delaymajor?: string;
     delayfrom?: string;
     exclude?: string;
     include?: string;
@@ -680,13 +690,21 @@ export class Docker extends Watcher {
             labels[dockerComposeProject] ||
             labels['com.docker.compose.project'] ||
             undefined;
-        container.delay =
-            labels[wudWatchDelay] ||
-            labels[wudTagDelay] ||
-            this.configuration.delay;
-        container.delayFrom = this.resolveDelayFrom(
-            labels[wudWatchDelayFrom] || this.configuration.delayfrom,
+        const delays = this.resolveContainerDelays(
+            {
+                delay: labels[wudWatchDelay] || labels[wudTagDelay],
+                delayPatch: labels[wudWatchDelayPatch],
+                delayMinor: labels[wudWatchDelayMinor],
+                delayMajor: labels[wudWatchDelayMajor],
+                delayFrom: labels[wudWatchDelayFrom],
+            },
+            this.configuration,
         );
+        container.delay = delays.delay;
+        container.delayPatch = delays.delayPatch;
+        container.delayMinor = delays.delayMinor;
+        container.delayMajor = delays.delayMajor;
+        container.delayFrom = delays.delayFrom;
         if (container.result) {
             delete container.result.changelogUrl;
         }
@@ -877,12 +895,7 @@ export class Docker extends Watcher {
             }),
             watchevents: this.joi.boolean().default(true),
             watchatstart: this.joi.boolean().default(true),
-            delay: this.joi.string().optional(),
-            delayfrom: this.joi
-                .string()
-                .lowercase()
-                .valid('created', 'detected')
-                .optional(),
+            ...createDelayConfigurationSchema(this.joi),
             exclude: this.joi.string().optional(),
             include: this.joi.string().optional(),
         });
@@ -1622,10 +1635,23 @@ export class Docker extends Watcher {
             sanitizedLabels[dockerComposeProject] ||
             sanitizedLabels['com.docker.compose.project'] ||
             undefined;
-        containerFound.delay =
-            sanitizedLabels[wudWatchDelay] ||
-            sanitizedLabels[wudTagDelay] ||
-            this.configuration.delay;
+        const delays = this.resolveContainerDelays(
+            {
+                delay:
+                    sanitizedLabels[wudWatchDelay] ||
+                    sanitizedLabels[wudTagDelay],
+                delayPatch: sanitizedLabels[wudWatchDelayPatch],
+                delayMinor: sanitizedLabels[wudWatchDelayMinor],
+                delayMajor: sanitizedLabels[wudWatchDelayMajor],
+                delayFrom: sanitizedLabels[wudWatchDelayFrom],
+            },
+            this.configuration,
+        );
+        containerFound.delay = delays.delay;
+        containerFound.delayPatch = delays.delayPatch;
+        containerFound.delayMinor = delays.delayMinor;
+        containerFound.delayMajor = delays.delayMajor;
+        containerFound.delayFrom = delays.delayFrom;
         containerFound.changelogUrl = undefined;
         containerFound.upstreamUrl = undefined;
         containerFound.documentationUrl = undefined;
@@ -2859,13 +2885,19 @@ export class Docker extends Watcher {
             containerLabels[dockerComposeProject] ||
             containerLabels['com.docker.compose.project'] ||
             undefined;
-        const delay =
-            containerLabels[wudWatchDelay] ||
-            containerLabels[wudTagDelay] ||
-            this.configuration.delay;
-        const delayFrom = this.resolveDelayFrom(
-            containerLabels[wudWatchDelayFrom] || this.configuration.delayfrom,
-        );
+        const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
+            this.resolveContainerDelays(
+                {
+                    delay:
+                        containerLabels[wudWatchDelay] ||
+                        containerLabels[wudTagDelay],
+                    delayPatch: containerLabels[wudWatchDelayPatch],
+                    delayMinor: containerLabels[wudWatchDelayMinor],
+                    delayMajor: containerLabels[wudWatchDelayMajor],
+                    delayFrom: containerLabels[wudWatchDelayFrom],
+                },
+                this.configuration,
+            );
 
         // Is container already in store? just return it :)
         // One-shot mode: never read from the store (not initialized).
@@ -2979,6 +3011,18 @@ export class Docker extends Watcher {
                         containerInStore.delay = delay;
                         isUpdated = true;
                     }
+                    if (containerInStore.delayPatch !== delayPatch) {
+                        containerInStore.delayPatch = delayPatch;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delayMinor !== delayMinor) {
+                        containerInStore.delayMinor = delayMinor;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delayMajor !== delayMajor) {
+                        containerInStore.delayMajor = delayMajor;
+                        isUpdated = true;
+                    }
                 } else {
                     if (stack && !containerInStore.stack) {
                         containerInStore.stack = stack;
@@ -2986,6 +3030,27 @@ export class Docker extends Watcher {
                     }
                     if (delay && containerInStore.delay !== delay) {
                         containerInStore.delay = delay;
+                        isUpdated = true;
+                    }
+                    if (
+                        delayPatch !== undefined &&
+                        containerInStore.delayPatch !== delayPatch
+                    ) {
+                        containerInStore.delayPatch = delayPatch;
+                        isUpdated = true;
+                    }
+                    if (
+                        delayMinor !== undefined &&
+                        containerInStore.delayMinor !== delayMinor
+                    ) {
+                        containerInStore.delayMinor = delayMinor;
+                        isUpdated = true;
+                    }
+                    if (
+                        delayMajor !== undefined &&
+                        containerInStore.delayMajor !== delayMajor
+                    ) {
+                        containerInStore.delayMajor = delayMajor;
                         isUpdated = true;
                     }
                 }
@@ -3200,6 +3265,18 @@ export class Docker extends Watcher {
                         containerInStore.delay = delay;
                         isUpdated = true;
                     }
+                    if (containerInStore.delayPatch !== delayPatch) {
+                        containerInStore.delayPatch = delayPatch;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delayMinor !== delayMinor) {
+                        containerInStore.delayMinor = delayMinor;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delayMajor !== delayMajor) {
+                        containerInStore.delayMajor = delayMajor;
+                        isUpdated = true;
+                    }
                 } else {
                     if (stack && containerInStore.stack !== stack) {
                         containerInStore.stack = stack;
@@ -3207,6 +3284,27 @@ export class Docker extends Watcher {
                     }
                     if (delay && containerInStore.delay !== delay) {
                         containerInStore.delay = delay;
+                        isUpdated = true;
+                    }
+                    if (
+                        delayPatch !== undefined &&
+                        containerInStore.delayPatch !== delayPatch
+                    ) {
+                        containerInStore.delayPatch = delayPatch;
+                        isUpdated = true;
+                    }
+                    if (
+                        delayMinor !== undefined &&
+                        containerInStore.delayMinor !== delayMinor
+                    ) {
+                        containerInStore.delayMinor = delayMinor;
+                        isUpdated = true;
+                    }
+                    if (
+                        delayMajor !== undefined &&
+                        containerInStore.delayMajor !== delayMajor
+                    ) {
+                        containerInStore.delayMajor = delayMajor;
                         isUpdated = true;
                     }
                 }
@@ -3462,6 +3560,9 @@ export class Docker extends Watcher {
             watcher: this.name,
             stack,
             delay,
+            delayPatch,
+            delayMinor,
+            delayMajor,
             delayFrom,
             ...resolveContainerTagFilters(
                 configuredFilters,
