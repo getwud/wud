@@ -10,4 +10,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 ---
 
 - 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image
+- 🐛 [TRIGGER] Automatically remove the `wud-self-update` helper container after a successful self-update and prune the superseded WUD image when `prune` is enabled (fixes #1671)
 - 🐛 [WATCHER] Prevent false digest updates after a temporary failure to resolve the local manifest in Docker, Swarm, Kubernetes, and Nomad.
