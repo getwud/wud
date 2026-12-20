@@ -2701,6 +2701,35 @@ test('trigger should delegate to a helper container when selfupdate is enabled',
     selfSpy.mockRestore();
 });
 
+test('trigger should label self-update helper with wud.selfupdate.prune=true when prune is enabled', async () => {
+    const { dockerApi, createContainer } = buildSelfUpdateDockerApi();
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: { socket: '/var/run/docker.sock' },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = {
+        ...configurationValid,
+        selfupdate: true,
+        prune: true,
+    };
+
+    await expect(docker.trigger(selfContainer)).resolves.toBeUndefined();
+
+    expect(createContainer).toHaveBeenCalledTimes(1);
+    const helperSpec = createContainer.mock.calls[0][0];
+    expect(helperSpec.Labels).toEqual({
+        'wud.watch': 'false',
+        'wud.selfupdate.prune': 'true',
+    });
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
 test('trigger should refuse to self-update when watcher has neither host nor socket', async () => {
     const { dockerApi } = buildSelfUpdateDockerApi();
     const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
