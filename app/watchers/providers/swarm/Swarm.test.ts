@@ -1825,4 +1825,92 @@ describe('Swarm Watcher - Version Lookup & Watch Cycle', () => {
             expect(report.changed).toBe(false);
         });
     });
+
+    describe('Per-SemVer-kind cool-down delays (#1667)', () => {
+        let watcher: Swarm;
+        let mockDocker: any;
+
+        beforeEach(async () => {
+            jest.clearAllMocks();
+            mockDocker = {
+                listServices: jest.fn().mockResolvedValue([]),
+                listNodes: jest.fn().mockResolvedValue([]),
+                info: jest.fn().mockResolvedValue({ Architecture: 'amd64' }),
+            };
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                undefined,
+            );
+            (storeContainer.getContainers as jest.Mock).mockReturnValue([]);
+            watcher = new Swarm();
+            await watcher.register('watcher', 'swarm', 'test', {
+                delay: '1d',
+                delaypatch: '6h',
+                delayminor: '2d',
+                delaymajor: '7d',
+                delayfrom: 'detected',
+            });
+            watcher.docker = mockDocker;
+        });
+
+        test('validates delaypatch/delayminor/delaymajor in Swarm Joi schema', () => {
+            const schema = watcher.getConfigurationSchema();
+            expect(
+                schema.validate({
+                    delay: '1d',
+                    delaypatch: '0s',
+                    delayminor: '2d',
+                    delaymajor: '7d',
+                    delayfrom: 'detected',
+                }).error,
+            ).toBeUndefined();
+            expect(
+                schema.validate({ delaymajor: 'invalid' }).error,
+            ).toBeDefined();
+        });
+
+        test('maps per-kind delay labels and watcher defaults, and updates on store-hit', async () => {
+            const serviceSpec = (labels: Record<string, string>) => ({
+                Spec: {
+                    Name: 'web',
+                    Labels: labels,
+                    TaskTemplate: {
+                        ContainerSpec: {
+                            Image: 'nginx:1.27.0',
+                            Labels: {},
+                        },
+                    },
+                },
+            });
+
+            mockDocker.listServices.mockResolvedValue([
+                serviceSpec({
+                    'getwud.app/watch.delay.patch': '0s',
+                    'getwud.app/watch.delay.major': '14d',
+                }),
+            ]);
+
+            const [created] = await watcher.getContainers();
+            expect(created.delay).toBe('1d');
+            expect(created.delayPatch).toBe('0s');
+            expect(created.delayMinor).toBe('2d');
+            expect(created.delayMajor).toBe('14d');
+            expect(created.delayFrom).toBe('detected');
+
+            // Store-hit update: service sets generic watch.delay=12h (overrides watcher per-kind defaults)
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(created);
+            (storeContainer.updateContainer as jest.Mock).mockClear();
+            mockDocker.listServices.mockResolvedValue([
+                serviceSpec({
+                    'wud.watch.delay': '12h',
+                }),
+            ]);
+
+            const [updated] = await watcher.getContainers();
+            expect(updated.delay).toBe('12h');
+            expect(updated.delayPatch).toBeUndefined();
+            expect(updated.delayMinor).toBeUndefined();
+            expect(updated.delayMajor).toBeUndefined();
+            expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
+        });
+    });
 });

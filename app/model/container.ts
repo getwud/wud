@@ -207,6 +207,9 @@ export interface Container {
     upstreamUrl?: string;
     stack?: string;
     delay?: string;
+    delayPatch?: string;
+    delayMinor?: string;
+    delayMajor?: string;
     /** Start of the cool-down: image creation date (default) or first detection. */
     delayFrom?: ContainerDelayFrom;
     isCoolingDown?: boolean;
@@ -315,6 +318,9 @@ const schema = joi.object({
     upstreamUrl: httpUriSchema.optional().allow(''),
     stack: joi.string().allow('').optional(),
     delay: joi.string().allow('', null).optional(),
+    delayPatch: joi.string().allow('', null).optional(),
+    delayMinor: joi.string().allow('', null).optional(),
+    delayMajor: joi.string().allow('', null).optional(),
     delayFrom: joi
         .string()
         .lowercase()
@@ -1043,7 +1049,7 @@ function isCandidateUpdateAvailable(container: Container): boolean {
 
     // Compare digests if we have them
     if (
-        container.image.digest.watch &&
+        container.image.digest?.watch &&
         container.image.digest.value !== undefined &&
         container.result.digest !== undefined
     ) {
@@ -1129,6 +1135,158 @@ function getCooldownStart(container: Container): number | undefined {
 }
 
 /**
+ * Compute the candidate update kind independently of `container.updateAvailable`
+ * so cooldown evaluation can inspect `semverDiff` without triggering recursion.
+ */
+function computeCandidateUpdateKind(container: Container): ContainerUpdateKind {
+    const updateKind: ContainerUpdateKind = {
+        kind: 'unknown',
+        localValue: undefined,
+        remoteValue: undefined,
+        semverDiff: undefined,
+    };
+    if (container.image === undefined || container.result === undefined) {
+        return updateKind;
+    }
+
+    if (
+        container.result.tag !== undefined &&
+        container.result.tag !== null &&
+        container.result.tag !== '' &&
+        getBaselineTag(container) !== container.result.tag
+    ) {
+        updateKind.kind = 'tag';
+        let semverDiffWud: ContainerUpdateKind['semverDiff'] = 'unknown';
+        const isSemver = container.image.tag?.semver;
+        if (isSemver) {
+            const semverDiff = diffSemver(
+                transformTag(
+                    container.transformTags,
+                    getBaselineTag(container),
+                    container,
+                ),
+                transformTag(
+                    container.transformTags,
+                    container.result.tag,
+                    container,
+                ),
+            );
+            switch (semverDiff) {
+                case 'major':
+                case 'premajor':
+                    semverDiffWud = 'major';
+                    break;
+                case 'minor':
+                case 'preminor':
+                    semverDiffWud = 'minor';
+                    break;
+                case 'patch':
+                case 'prepatch':
+                    semverDiffWud = 'patch';
+                    break;
+                case 'prerelease':
+                    semverDiffWud = 'prerelease';
+                    break;
+                default:
+                    semverDiffWud = 'unknown';
+            }
+        }
+        updateKind.localValue = container.image.tag.value;
+        updateKind.remoteValue = container.result.tag;
+        updateKind.semverDiff = semverDiffWud;
+    } else if (
+        container.image.digest &&
+        container.image.digest.value !== container.result.digest
+    ) {
+        updateKind.kind = 'digest';
+        updateKind.localValue = container.image.digest.value;
+        updateKind.remoteValue = container.result.digest;
+        if (
+            container.image.version !== undefined &&
+            container.image.version !== null &&
+            container.image.version !== '' &&
+            container.result.version !== undefined &&
+            container.result.version !== null &&
+            container.result.version !== ''
+        ) {
+            try {
+                const v1 = parseSemver(container.image.version);
+                const v2 = parseSemver(container.result.version);
+                if (!v1 || !v2) {
+                    updateKind.semverDiff = 'unknown';
+                } else {
+                    const rawDiff = diffSemver(
+                        container.image.version,
+                        container.result.version,
+                    );
+                    if (rawDiff) {
+                        switch (rawDiff) {
+                            case 'major':
+                            case 'premajor':
+                                updateKind.semverDiff = 'major';
+                                break;
+                            case 'minor':
+                            case 'preminor':
+                                updateKind.semverDiff = 'minor';
+                                break;
+                            case 'patch':
+                            case 'prepatch':
+                                updateKind.semverDiff = 'patch';
+                                break;
+                            case 'prerelease':
+                                updateKind.semverDiff = 'prerelease';
+                                break;
+                            default:
+                                updateKind.semverDiff = 'unknown';
+                        }
+                    } else if (semver.eq(v1, v2)) {
+                        updateKind.semverDiff = 'rebuild';
+                    } else {
+                        updateKind.semverDiff = 'unknown';
+                    }
+                }
+            } catch {
+                updateKind.semverDiff = 'unknown';
+            }
+        }
+    }
+
+    return updateKind;
+}
+
+/**
+ * Resolve the effective cool-down delay in milliseconds for a container based on
+ * the candidate update's SemVer diff (`patch`, `minor`, `major`), falling back to
+ * the generic `delay` when no specific delay applies or is configured.
+ * Note: an explicit `0s` returns `0` (not `undefined`) and does NOT fall back.
+ */
+export function resolveEffectiveDelayMs(
+    container: Container,
+): number | undefined {
+    if (isCandidateUpdateAvailable(container)) {
+        const { semverDiff } = computeCandidateUpdateKind(container);
+        let specificMs: number | undefined;
+        switch (semverDiff) {
+            case 'patch':
+                specificMs = parseDurationMs(container.delayPatch);
+                break;
+            case 'minor':
+                specificMs = parseDurationMs(container.delayMinor);
+                break;
+            case 'major':
+                specificMs = parseDurationMs(container.delayMajor);
+                break;
+            default:
+                specificMs = undefined;
+        }
+        if (specificMs !== undefined) {
+            return specificMs;
+        }
+    }
+    return parseDurationMs(container.delay);
+}
+
+/**
  * Computed function to check whether there is an update.
  * @param container
  * @returns {boolean}
@@ -1137,11 +1295,11 @@ function addUpdateAvailableProperty(container: Container) {
     Object.defineProperty(container, 'coolingDownUntil', {
         enumerable: true,
         get(this: Container) {
-            if (!this.delay || !this.result) {
+            if (!this.result) {
                 return undefined;
             }
-            const delayMs = parseDurationMs(this.delay);
-            if (delayMs === undefined) {
+            const delayMs = resolveEffectiveDelayMs(this);
+            if (delayMs === undefined || delayMs <= 0) {
                 return undefined;
             }
             const start = getCooldownStart(this);
@@ -1251,132 +1409,19 @@ function addUpdateKindProperty(container: Container) {
     Object.defineProperty(container, 'updateKind', {
         enumerable: true,
         get(this: Container) {
-            const updateKind: ContainerUpdateKind = {
-                kind: 'unknown',
-                localValue: undefined,
-                remoteValue: undefined,
-                semverDiff: undefined,
-            };
             if (
-                container.image === undefined ||
-                container.result === undefined
+                this.image === undefined ||
+                this.result === undefined ||
+                !this.updateAvailable
             ) {
-                return updateKind;
+                return {
+                    kind: 'unknown',
+                    localValue: undefined,
+                    remoteValue: undefined,
+                    semverDiff: undefined,
+                };
             }
-            if (!container.updateAvailable) {
-                return updateKind;
-            }
-
-            if (
-                container.image !== undefined &&
-                container.result !== undefined &&
-                container.updateAvailable
-            ) {
-                if (
-                    container.result.tag !== undefined &&
-                    container.result.tag !== null &&
-                    container.result.tag !== '' &&
-                    getBaselineTag(container) !== container.result.tag
-                ) {
-                    updateKind.kind = 'tag';
-                    let semverDiffWud: ContainerUpdateKind['semverDiff'] =
-                        'unknown';
-                    const isSemver = container.image.tag.semver;
-                    if (isSemver) {
-                        const semverDiff = diffSemver(
-                            transformTag(
-                                container.transformTags,
-                                getBaselineTag(container),
-                                container,
-                            ),
-                            transformTag(
-                                container.transformTags,
-                                container.result.tag,
-                                container,
-                            ),
-                        );
-                        switch (semverDiff) {
-                            case 'major':
-                            case 'premajor':
-                                semverDiffWud = 'major';
-                                break;
-                            case 'minor':
-                            case 'preminor':
-                                semverDiffWud = 'minor';
-                                break;
-                            case 'patch':
-                            case 'prepatch':
-                                semverDiffWud = 'patch';
-                                break;
-                            case 'prerelease':
-                                semverDiffWud = 'prerelease';
-                                break;
-                            default:
-                                semverDiffWud = 'unknown';
-                        }
-                    }
-                    updateKind.localValue = container.image.tag.value;
-                    updateKind.remoteValue = container.result.tag;
-                    updateKind.semverDiff = semverDiffWud;
-                } else if (
-                    container.image.digest &&
-                    container.image.digest.value !== container.result.digest
-                ) {
-                    updateKind.kind = 'digest';
-                    updateKind.localValue = container.image.digest.value;
-                    updateKind.remoteValue = container.result.digest;
-                    if (
-                        container.image.version !== undefined &&
-                        container.image.version !== null &&
-                        container.image.version !== '' &&
-                        container.result.version !== undefined &&
-                        container.result.version !== null &&
-                        container.result.version !== ''
-                    ) {
-                        try {
-                            const v1 = parseSemver(container.image.version);
-                            const v2 = parseSemver(container.result.version);
-                            if (!v1 || !v2) {
-                                updateKind.semverDiff = 'unknown';
-                            } else {
-                                const rawDiff = diffSemver(
-                                    container.image.version,
-                                    container.result.version,
-                                );
-                                if (rawDiff) {
-                                    switch (rawDiff) {
-                                        case 'major':
-                                        case 'premajor':
-                                            updateKind.semverDiff = 'major';
-                                            break;
-                                        case 'minor':
-                                        case 'preminor':
-                                            updateKind.semverDiff = 'minor';
-                                            break;
-                                        case 'patch':
-                                        case 'prepatch':
-                                            updateKind.semverDiff = 'patch';
-                                            break;
-                                        case 'prerelease':
-                                            updateKind.semverDiff =
-                                                'prerelease';
-                                            break;
-                                        default:
-                                            updateKind.semverDiff = 'unknown';
-                                    }
-                                } else if (semver.eq(v1, v2)) {
-                                    updateKind.semverDiff = 'rebuild';
-                                } else {
-                                    updateKind.semverDiff = 'unknown';
-                                }
-                            }
-                        } catch {
-                            updateKind.semverDiff = 'unknown';
-                        }
-                    }
-                }
-            }
-            return updateKind;
+            return computeCandidateUpdateKind(this);
         },
     });
 }

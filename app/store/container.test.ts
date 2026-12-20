@@ -1383,4 +1383,84 @@ describe('Container Store (SQLite)', () => {
             expect(recovered?.linkTemplate).toBeUndefined();
         });
     });
+
+    describe('Per-SemVer-kind cool-down delays persistence (#1667)', () => {
+        test('migration 0011_container_delay_semver is applied and adds delay_patch/minor/major columns', () => {
+            const sqlite = getSqlite();
+            const applied = sqlite
+                .prepare('SELECT id, name FROM __wud_migrations WHERE id = 11')
+                .get();
+            expect(applied).toEqual({
+                id: 11,
+                name: '0011_container_delay_semver',
+            });
+
+            const columns = sqlite
+                .prepare('PRAGMA table_info(containers)')
+                .all() as { name: string }[];
+            const columnNames = columns.map((c) => c.name);
+            expect(columnNames).toEqual(
+                expect.arrayContaining([
+                    'delay_patch',
+                    'delay_minor',
+                    'delay_major',
+                ]),
+            );
+        });
+
+        test('insertContainer, getContainer, updateContainer, and clearing round-trip delayPatch/delayMinor/delayMajor', () => {
+            const withDelays = {
+                ...sampleContainer,
+                id: 'container-semver-delays',
+                delay: '1d',
+                delayPatch: '0s',
+                delayMinor: '3d',
+                delayMajor: '7d',
+            };
+            container.insertContainer(withDelays);
+
+            const fetched = container.getContainer('container-semver-delays');
+            expect(fetched?.delay).toBe('1d');
+            expect(fetched?.delayPatch).toBe('0s');
+            expect(fetched?.delayMinor).toBe('3d');
+            expect(fetched?.delayMajor).toBe('7d');
+
+            // Update values
+            container.updateContainer({
+                ...withDelays,
+                delayPatch: '6h',
+                delayMinor: '2d',
+                delayMajor: '14d',
+            });
+            const updated = container.getContainer('container-semver-delays');
+            expect(updated?.delayPatch).toBe('6h');
+            expect(updated?.delayMinor).toBe('2d');
+            expect(updated?.delayMajor).toBe('14d');
+
+            // Clear values (undefined -> NULL in SQLite)
+            container.updateContainer({
+                ...sampleContainer,
+                id: 'container-semver-delays',
+                delay: '1d',
+            });
+            const cleared = container.getContainer('container-semver-delays');
+            expect(cleared?.delayPatch).toBeUndefined();
+            expect(cleared?.delayMinor).toBeUndefined();
+            expect(cleared?.delayMajor).toBeUndefined();
+        });
+
+        test('completeContainerShapeForApi preserves delayPatch, delayMinor, delayMajor', () => {
+            const validated = container.completeContainerShapeForApi({
+                ...sampleContainer,
+                delay: '1d',
+                delayPatch: '0s',
+                delayMinor: '2d',
+                delayMajor: '7d',
+            } as any);
+            expect(validated.delay).toBe('1d');
+            expect(validated.delayPatch).toBe('0s');
+            expect(validated.delayMinor).toBe('2d');
+            expect(validated.delayMajor).toBe('7d');
+        });
+    });
 });

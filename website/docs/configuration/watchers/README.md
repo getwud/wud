@@ -97,7 +97,31 @@ To customize how WUD monitors specific containers or workloads (opt-in/opt-out, 
     required={false}
     defaultValue="created"
     supported="`created`, `detected`">
-    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`). Docker watcher only; can be overridden per container (or Swarm service) with the `wud.watch.delay.from` label.
+    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`). Applies to `DELAY`, `DELAYPATCH`, `DELAYMINOR`, and `DELAYMAJOR`; can be overridden per workload with `watch.delay.from`.
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_DELAYMAJOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `24h`, `7d`, `14d`)">
+    Cool-down period specifically for SemVer **major** updates (falls back to `DELAY` when unset; use `0s` to explicitly disable cool-down for major updates)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_DELAYMINOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `12h`, `3d`, `1w`)">
+    Cool-down period specifically for SemVer **minor** updates (falls back to `DELAY` when unset; use `0s` to explicitly disable cool-down for minor updates)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_DELAYPATCH"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `6h`, `1d`)">
+    Cool-down period specifically for SemVer **patch** updates (falls back to `DELAY` when unset; use `0s` to explicitly disable cool-down for patch updates)
   </ConfigOption>
 
   <ConfigOption

@@ -85,6 +85,13 @@ export const wudWatchDelay = 'wud.watch.delay';
 export const wudTagDelay = 'wud.tag.delay';
 
 /**
+ * Optional per-SemVer-kind cool-down delays before update is considered available.
+ */
+export const wudWatchDelayPatch = 'wud.watch.delay.patch';
+export const wudWatchDelayMinor = 'wud.watch.delay.minor';
+export const wudWatchDelayMajor = 'wud.watch.delay.major';
+
+/**
  * Start of the cool-down delay: image creation date or first detection
  * by WUD (created | detected).
  */

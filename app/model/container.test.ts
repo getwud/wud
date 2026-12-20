@@ -3059,4 +3059,312 @@ describe('HTTP(S) URI scheme restriction across container links', () => {
         expect(validated.link).toBeUndefined();
         expect(validated.result?.link).toBeUndefined();
     });
+
+    describe('Per-SemVer-kind cool-down delays (#1667)', () => {
+        const makeContainer = (overrides: Record<string, any> = {}) => {
+            const {
+                image: imageOverrides,
+                result: resultOverrides,
+                ...rest
+            } = overrides;
+            return container.validate({
+                id: 'semver-delay-1',
+                name: 'app',
+                watcher: 'local',
+                image: {
+                    id: 'img-1',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io',
+                    },
+                    name: 'org/app',
+                    tag: { value: '1.2.3', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                    ...imageOverrides,
+                },
+                result: {
+                    tag: '1.2.4',
+                    created: new Date(
+                        Date.now() - 2 * 24 * 3600 * 1000,
+                    ).toISOString(), // 2 days ago
+                    ...resultOverrides,
+                },
+                ...rest,
+            });
+        };
+
+        test('applies delayPatch, delayMinor, and delayMajor according to SemVer diff', () => {
+            const now = Date.now();
+            const twoDaysAgo = new Date(
+                now - 2 * 24 * 3600 * 1000,
+            ).toISOString();
+            const delays = {
+                delay: '12h',
+                delayPatch: '1d',
+                delayMinor: '3d',
+                delayMajor: '7d',
+            };
+
+            // Patch (1.2.3 -> 1.2.4): 1d delay, created 2d ago => expired
+            const patchC = makeContainer({
+                ...delays,
+                result: { tag: '1.2.4', created: twoDaysAgo },
+            });
+            expect(container.resolveEffectiveDelayMs(patchC)).toBe(
+                24 * 3600 * 1000,
+            );
+            expect(patchC.isCoolingDown).toBe(false);
+            expect(patchC.updateAvailable).toBe(true);
+            expect(patchC.updateKind.semverDiff).toBe('patch');
+
+            // Minor (1.2.3 -> 1.3.0): 3d delay, created 2d ago => still cooling down
+            const minorC = makeContainer({
+                ...delays,
+                result: { tag: '1.3.0', created: twoDaysAgo },
+            });
+            expect(container.resolveEffectiveDelayMs(minorC)).toBe(
+                3 * 24 * 3600 * 1000,
+            );
+            expect(minorC.isCoolingDown).toBe(true);
+            expect(minorC.updateAvailable).toBe(false);
+            // updateKind must remain unknown while cooling down (no infinite recursion)
+            expect(minorC.updateKind).toEqual({
+                kind: 'unknown',
+                localValue: undefined,
+                remoteValue: undefined,
+                semverDiff: undefined,
+            });
+
+            // Major (1.2.3 -> 2.0.0): 7d delay, created 2d ago => still cooling down
+            const majorC = makeContainer({
+                ...delays,
+                result: { tag: '2.0.0', created: twoDaysAgo },
+            });
+            expect(container.resolveEffectiveDelayMs(majorC)).toBe(
+                7 * 24 * 3600 * 1000,
+            );
+            expect(majorC.isCoolingDown).toBe(true);
+            expect(majorC.updateAvailable).toBe(false);
+            expect(majorC.coolingDownUntil).toBe(
+                new Date(twoDaysAgo).getTime() + 7 * 24 * 3600 * 1000,
+            );
+        });
+
+        test('maps prepatch/preminor/premajor to patch/minor/major and falls back to delay for prerelease', () => {
+            const delays = {
+                delay: '12h',
+                delayPatch: '1d',
+                delayMinor: '3d',
+                delayMajor: '7d',
+            };
+
+            const prepatch = makeContainer({
+                ...delays,
+                result: { tag: '1.2.4-rc.1' },
+            });
+            expect(container.resolveEffectiveDelayMs(prepatch)).toBe(
+                24 * 3600 * 1000,
+            );
+
+            const preminor = makeContainer({
+                ...delays,
+                result: { tag: '1.3.0-rc.1' },
+            });
+            expect(container.resolveEffectiveDelayMs(preminor)).toBe(
+                3 * 24 * 3600 * 1000,
+            );
+
+            const premajor = makeContainer({
+                ...delays,
+                result: { tag: '2.0.0-alpha.1' },
+            });
+            expect(container.resolveEffectiveDelayMs(premajor)).toBe(
+                7 * 24 * 3600 * 1000,
+            );
+
+            const prerelease = makeContainer({
+                ...delays,
+                image: { tag: { value: '1.2.3-rc.1', semver: true } },
+                result: { tag: '1.2.3-rc.2' },
+            });
+            expect(container.resolveEffectiveDelayMs(prerelease)).toBe(
+                12 * 3600 * 1000,
+            );
+        });
+
+        test('falls back to generic delay when specific per-kind delay is unset', () => {
+            const c = makeContainer({
+                delay: '3d',
+                delayMajor: '7d',
+                result: { tag: '1.2.4' }, // patch, delayPatch unset
+            });
+            expect(container.resolveEffectiveDelayMs(c)).toBe(
+                3 * 24 * 3600 * 1000,
+            );
+            expect(c.isCoolingDown).toBe(true);
+            expect(c.updateAvailable).toBe(false);
+        });
+
+        test('works without generic delay when only per-kind delay is set', () => {
+            const c = makeContainer({
+                delayMajor: '7d',
+                result: { tag: '2.0.0' },
+            });
+            expect(container.resolveEffectiveDelayMs(c)).toBe(
+                7 * 24 * 3600 * 1000,
+            );
+            expect(c.isCoolingDown).toBe(true);
+            expect(c.updateAvailable).toBe(false);
+
+            const patchNoDelay = makeContainer({
+                delayMajor: '7d',
+                result: { tag: '1.2.4' },
+            });
+            expect(
+                container.resolveEffectiveDelayMs(patchNoDelay),
+            ).toBeUndefined();
+            expect(patchNoDelay.isCoolingDown).toBe(false);
+            expect(patchNoDelay.updateAvailable).toBe(true);
+        });
+
+        test('explicit 0s disables cooldown and does NOT fall back to generic delay (including delayFrom=detected)', () => {
+            const justNow = new Date().toISOString();
+            const c = makeContainer({
+                delay: '7d',
+                delayPatch: '0s',
+                delayFrom: 'detected',
+                result: {
+                    tag: '1.2.4',
+                    created: justNow,
+                    detectedAt: justNow,
+                },
+            });
+            expect(container.resolveEffectiveDelayMs(c)).toBe(0);
+            expect(c.coolingDownUntil).toBeUndefined();
+            expect(c.isCoolingDown).toBe(false);
+            expect(c.updateAvailable).toBe(true);
+            expect(c.updateKind.semverDiff).toBe('patch');
+        });
+
+        test('falls back to generic delay for non-SemVer tags and digest updates without OCI version', () => {
+            const nonSemver = makeContainer({
+                delay: '5d',
+                delayPatch: '1h',
+                image: { tag: { value: 'latest', semver: false } },
+                result: { tag: 'stable' },
+            });
+            expect(container.resolveEffectiveDelayMs(nonSemver)).toBe(
+                5 * 24 * 3600 * 1000,
+            );
+
+            const digestNoVersion = makeContainer({
+                delay: '5d',
+                delayPatch: '1h',
+                image: {
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: true, value: 'sha256:aaa' },
+                },
+                result: { tag: 'latest', digest: 'sha256:bbb' },
+            });
+            expect(container.resolveEffectiveDelayMs(digestNoVersion)).toBe(
+                5 * 24 * 3600 * 1000,
+            );
+        });
+
+        test('uses per-kind delay for digest updates with OCI SemVer versions and falls back on rebuild', () => {
+            const digestPatch = makeContainer({
+                delay: '5d',
+                delayPatch: '6h',
+                delayMajor: '14d',
+                image: {
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: true, value: 'sha256:aaa' },
+                    version: '1.2.3',
+                },
+                result: {
+                    tag: 'latest',
+                    digest: 'sha256:bbb',
+                    version: '1.2.4',
+                },
+            });
+            expect(container.resolveEffectiveDelayMs(digestPatch)).toBe(
+                6 * 3600 * 1000,
+            );
+
+            const digestRebuild = makeContainer({
+                delay: '5d',
+                delayPatch: '6h',
+                image: {
+                    tag: { value: 'latest', semver: false },
+                    digest: { watch: true, value: 'sha256:aaa' },
+                    version: '1.2.3',
+                },
+                result: {
+                    tag: 'latest',
+                    digest: 'sha256:bbb',
+                    version: '1.2.3',
+                },
+            });
+            expect(container.resolveEffectiveDelayMs(digestRebuild)).toBe(
+                5 * 24 * 3600 * 1000,
+            );
+        });
+
+        test('supports delayFrom=detected, overrideCooldown, and hasTransitionedOutOfCooldown', () => {
+            const now = Date.now();
+            const detected12hAgo = new Date(
+                now - 12 * 3600 * 1000,
+            ).toISOString();
+            const created10dAgo = new Date(
+                now - 10 * 24 * 3600 * 1000,
+            ).toISOString();
+
+            const cooling = makeContainer({
+                delayMajor: '2d',
+                delayFrom: 'detected',
+                result: {
+                    tag: '2.0.0',
+                    created: created10dAgo,
+                    detectedAt: detected12hAgo,
+                },
+            });
+            expect(cooling.isCoolingDown).toBe(true);
+            expect(cooling.updateAvailable).toBe(false);
+
+            const overridden = makeContainer({
+                delayMajor: '2d',
+                delayFrom: 'detected',
+                overrideCooldown: true,
+                result: {
+                    tag: '2.0.0',
+                    created: created10dAgo,
+                    detectedAt: detected12hAgo,
+                },
+            });
+            expect(overridden.isCoolingDown).toBe(true);
+            expect(overridden.updateAvailable).toBe(true);
+
+            // Transition out of cooldown
+            const created3dAgo = new Date(
+                now - 3 * 24 * 3600 * 1000,
+            ).toISOString();
+            const checked2dAgo = new Date(
+                now - 2 * 24 * 3600 * 1000,
+            ).toISOString();
+            const inDb = makeContainer({
+                delayMinor: '2d',
+                result: { tag: '1.3.0', created: created3dAgo },
+                checkedAt: checked2dAgo,
+            });
+            const fresh = makeContainer({
+                delayMinor: '2d',
+                result: { tag: '1.3.0', created: created3dAgo },
+            });
+            expect(container.hasTransitionedOutOfCooldown(inDb, fresh)).toBe(
+                true,
+            );
+        });
+    });
 });

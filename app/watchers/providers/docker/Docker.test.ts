@@ -9912,4 +9912,171 @@ describe('Docker Watcher', () => {
             );
         });
     });
+
+    describe('Per-SemVer-kind cool-down delays (#1667)', () => {
+        test('validates delaypatch/delayminor/delaymajor in Joi configuration schema', () => {
+            const schema = docker.getConfigurationSchema();
+            const valid = schema.validate({
+                delay: '1d',
+                delaypatch: '0s',
+                delayminor: '3d',
+                delaymajor: '7d',
+                delayfrom: 'detected',
+            });
+            expect(valid.error).toBeUndefined();
+            expect(valid.value.delaypatch).toBe('0s');
+            expect(valid.value.delayminor).toBe('3d');
+            expect(valid.value.delaymajor).toBe('7d');
+
+            const invalidPatch = schema.validate({ delaypatch: 'not-a-delay' });
+            expect(invalidPatch.error).toBeDefined();
+            const invalidMinor = schema.validate({ delayminor: 'abc' });
+            expect(invalidMinor.error).toBeDefined();
+            const invalidMajor = schema.validate({ delaymajor: '-5d' });
+            expect(invalidMajor.error).toBeDefined();
+        });
+
+        test('resolves container delay precedence matrix and ignores invalid labels with warning', () => {
+            const warnSpy = jest.spyOn(docker.log, 'warn');
+            const watcherConfig = {
+                delay: '1d',
+                delaypatch: '6h',
+                delayminor: '3d',
+                delaymajor: '7d',
+                delayfrom: 'created',
+            };
+
+            // 1. Inherit all watcher defaults when no labels are set
+            expect(docker.resolveContainerDelays({}, watcherConfig)).toEqual({
+                delay: '1d',
+                delayPatch: '6h',
+                delayMinor: '3d',
+                delayMajor: '7d',
+                delayFrom: 'created',
+            });
+
+            // 2. Container watch.delay overrides watcher per-kind defaults
+            expect(
+                docker.resolveContainerDelays({ delay: '24h' }, watcherConfig),
+            ).toEqual({
+                delay: '24h',
+                delayPatch: undefined,
+                delayMinor: undefined,
+                delayMajor: undefined,
+                delayFrom: 'created',
+            });
+
+            // 3. Container specific per-kind label wins over container watch.delay
+            expect(
+                docker.resolveContainerDelays(
+                    { delay: '24h', delayMajor: '14d', delayPatch: '0s' },
+                    watcherConfig,
+                ),
+            ).toEqual({
+                delay: '24h',
+                delayPatch: '0s',
+                delayMinor: undefined,
+                delayMajor: '14d',
+                delayFrom: 'created',
+            });
+
+            // 4. Container per-kind label alone merges with other watcher per-kind defaults
+            expect(
+                docker.resolveContainerDelays(
+                    { delayPatch: '0s', delayFrom: 'detected' },
+                    watcherConfig,
+                ),
+            ).toEqual({
+                delay: '1d',
+                delayPatch: '0s',
+                delayMinor: '3d',
+                delayMajor: '7d',
+                delayFrom: 'detected',
+            });
+
+            // 5. Invalid label values are ignored with a warning
+            expect(
+                docker.resolveContainerDelays(
+                    { delay: 'bogus', delayMajor: 'invalid' },
+                    watcherConfig,
+                ),
+            ).toEqual({
+                delay: '1d',
+                delayPatch: '6h',
+                delayMinor: '3d',
+                delayMajor: '7d',
+                delayFrom: 'created',
+            });
+            expect(warnSpy).toHaveBeenCalledTimes(2);
+        });
+
+        test('extracts and updates delayPatch/delayMinor/delayMajor on addImageDetailsToContainer (creation and store-hit)', async () => {
+            await docker.register('watcher', 'docker', 'test', {
+                delay: '1d',
+                delaypatch: '6h',
+                delayminor: '3d',
+                delaymajor: '7d',
+            });
+            const containerModule = await import('../../../model/container');
+            (containerModule.validate as jest.Mock).mockImplementation(
+                (c) => c,
+            );
+            const rawContainer = {
+                Id: 'semver-delay-c1',
+                Names: ['/app'],
+                Image: 'nginx:1.2.3',
+                ImageID: 'sha256:1234',
+                State: 'running',
+                Labels: {
+                    'wud.watch': 'true',
+                    'wud.watch.delay.patch': '0s',
+                    'wud.watch.delay.major': '14d',
+                },
+            };
+            storeContainer.getContainer.mockReturnValue(undefined);
+            mockImage.inspect.mockResolvedValue({
+                Id: 'sha256:1234',
+                Architecture: 'amd64',
+                Os: 'linux',
+                Created: '2026-01-01T00:00:00Z',
+                RepoDigests: [],
+                Config: { Labels: {} },
+            });
+
+            const created = await docker.addImageDetailsToContainer(
+                rawContainer,
+                { sanitizedLabels: rawContainer.Labels },
+            );
+            expect(created.delay).toBe('1d');
+            expect(created.delayPatch).toBe('0s');
+            expect(created.delayMinor).toBe('3d');
+            expect(created.delayMajor).toBe('14d');
+
+            // Store-hit update: container adds wud.watch.delay=12h (overrides watcher per-kind defaults)
+            const stored = { ...created };
+            storeContainer.getContainer.mockReturnValue(stored);
+            storeContainer.updateContainer.mockClear();
+
+            const updated = await docker.addImageDetailsToContainer(
+                {
+                    ...rawContainer,
+                    Labels: {
+                        'wud.watch': 'true',
+                        'wud.watch.delay': '12h',
+                    },
+                },
+                {
+                    sanitizedLabels: {
+                        'wud.watch': 'true',
+                        'wud.watch.delay': '12h',
+                    },
+                },
+            );
+            expect(updated.delay).toBe('12h');
+            expect(updated.delayPatch).toBeUndefined();
+            expect(updated.delayMinor).toBeUndefined();
+            expect(updated.delayMajor).toBeUndefined();
+            expect(storeContainer.updateContainer).toHaveBeenCalled();
+        });
+    });
 });
