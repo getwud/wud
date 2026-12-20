@@ -1,5 +1,12 @@
 import { Container, ContainerImage, ContainerResult } from '../model/container';
 import { Registry, RegistryManifest } from '../registries/Registry';
+import {
+    isImageVersion,
+    isVersionSource,
+    wudVersionSource,
+} from '../model/versionSource';
+import { isDigest, matchesPlatform } from '../registries/imageManifest';
+import { isOneshot } from '../runtime/mode';
 import * as storeContainer from '../store/container';
 
 export async function resolveAndCacheImageConfig(
@@ -11,35 +18,87 @@ export async function resolveAndCacheImageConfig(
     result: ContainerResult,
     isMatchCached: (prev: ContainerResult) => boolean,
     logContainer?: { debug?: (msg: any) => void },
+    target?: RegistryManifest['versionTarget'],
 ): Promise<void> {
-    const previousResult = storeContainer.getContainer(container.id)?.result;
-    if (previousResult && isMatchCached(previousResult)) {
-        if (result.created === undefined) {
-            result.created = previousResult.created;
-        }
-        if (!result.version && previousResult.version) {
+    const source = container.labels?.[wudVersionSource];
+    const previous =
+        source !== undefined && isOneshot()
+            ? undefined
+            : storeContainer.getContainer(container.id);
+    const previousResult = previous?.result;
+    const previousTarget = previous?.image?.upstream ?? previous?.image;
+    const sameSource = source === previous?.labels?.[wudVersionSource];
+    if (
+        source === undefined &&
+        sameSource &&
+        previousResult &&
+        isMatchCached(previousResult)
+    ) {
+        result.created ??= previousResult.created;
+        if (!result.version && previousResult.version)
             result.version = previousResult.version;
-        }
         return;
     }
+    if (
+        (source !== undefined || !sameSource) &&
+        previousResult &&
+        isDigest(manifestDigest) &&
+        previousResult.digest === manifestDigest &&
+        previousTarget?.name === image.name &&
+        previousTarget.registry.url === image.registry.url &&
+        previousTarget.registry.name === image.registry.name &&
+        matchesPlatform(image, previous.image)
+    ) {
+        // Keep the same build's cooldown across selector changes and failed lookups.
+        // Its date alone is not proof of a missing setting.
+        result.created ??= previousResult.created;
+        if (
+            target &&
+            !target.createdOnly &&
+            sameSource &&
+            isVersionSource(source) &&
+            isImageVersion(previousResult.version)
+        ) {
+            result.version = previousResult.version;
+            return;
+        }
+    }
 
-    if (typeof registryProvider.getImageConfig !== 'function') {
+    if (
+        typeof registryProvider.getImageConfig !== 'function' ||
+        (source !== undefined && !target) ||
+        (source !== undefined &&
+            (!isVersionSource(source) || target.createdOnly) &&
+            result.created !== undefined)
+    ) {
         return;
     }
 
     try {
-        const remoteConfig = await registryProvider.getImageConfig(
-            image,
-            manifestDigest,
-            configDigest,
-        );
+        const remoteConfig =
+            source === undefined
+                ? await registryProvider.getImageConfig(
+                      image,
+                      manifestDigest,
+                      configDigest,
+                  )
+                : await registryProvider.getImageConfig(
+                      image,
+                      manifestDigest,
+                      configDigest,
+                      { source, target },
+                  );
         result.created = remoteConfig.created ?? result.created;
         if (!result.version && remoteConfig.version) {
             result.version = remoteConfig.version;
         }
     } catch (e: any) {
         if (logContainer && typeof logContainer.debug === 'function') {
-            logContainer.debug(`Cannot get remote image config (${e.message})`);
+            logContainer.debug(
+                source === undefined
+                    ? `Cannot get remote image config (${e.message})`
+                    : 'Cannot verify remote image config',
+            );
         }
     }
 }
@@ -69,8 +128,11 @@ export async function resolveCandidateConfig(
         result.created = candidateRemoteDigest.created;
     }
 
+    const selectVersion = container.labels?.[wudVersionSource] !== undefined;
     if (
-        result.created !== undefined ||
+        (selectVersion
+            ? container.image.digest.watch && container.image.digest.repo
+            : result.created !== undefined) ||
         candidateRemoteDigest?.version === 1 ||
         !candidateRemoteDigest?.digest
     ) {
@@ -98,6 +160,7 @@ export async function resolveCandidateConfig(
                 (prev.tag === candidateTag && prev.created !== undefined),
             ),
         logContainer,
+        candidateRemoteDigest.versionTarget,
     );
 }
 
@@ -106,6 +169,7 @@ export interface ResolveDigestConfigOptions {
     container: Container;
     imageToGetDigestFrom: ContainerImage;
     remoteDigest?: RegistryManifest;
+    installedDigest?: RegistryManifest;
     result: ContainerResult;
     logContainer?: { debug?: (msg: any) => void };
 }
@@ -122,12 +186,21 @@ export async function resolveDigestConfig(
         logContainer,
     } = options;
 
-    if (
-        remoteDigest?.version === 1 ||
-        result.digest === undefined ||
-        container.image.digest?.value === result.digest
-    ) {
-        return;
+    const { image } = container;
+    const source = container.labels?.[wudVersionSource];
+    const installed = options.installedDigest;
+    if (remoteDigest?.version === 1 || result.digest === undefined) return;
+    if (image.digest?.value === result.digest) {
+        if (source === undefined) return;
+        if (
+            (!installed || remoteDigest?.versionTarget?.createdOnly) &&
+            result.tag === image.tag.value
+        ) {
+            if (remoteDigest?.versionTarget?.config?.digest === image.id) {
+                result.version = image.version;
+            }
+            return;
+        }
     }
 
     await resolveAndCacheImageConfig(
@@ -139,5 +212,32 @@ export async function resolveDigestConfig(
         result,
         (prev) => prev.digest === result.digest,
         logContainer,
+        remoteDigest?.versionTarget,
     );
+
+    // Orchestrators lack Docker image inspection. Only use their pinned platform manifest.
+    if (
+        isVersionSource(source) &&
+        isDigest(image.digest.repo) &&
+        installed?.digest === image.digest.repo &&
+        installed.versionTarget?.config
+    ) {
+        if (installed.digest === result.digest) {
+            image.version = result.version;
+        } else if (!isImageVersion(image.version)) {
+            const local: ContainerResult = {};
+            await resolveAndCacheImageConfig(
+                registryProvider,
+                container,
+                image,
+                installed.digest,
+                installed.configDigest,
+                local,
+                () => false,
+                logContainer,
+                installed.versionTarget,
+            );
+            image.version = local.version;
+        }
+    }
 }

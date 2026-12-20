@@ -69,6 +69,10 @@ import {
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import {
+    wudVersionSource,
+    workloadVersion,
+} from '../../../model/versionSource';
 import Component, { ComponentConfiguration } from '../../../registry/Component';
 
 // ─── Types & constants ────────────────────────────────────────────────────────
@@ -620,6 +624,7 @@ export class Nomad extends Watcher {
             getMetaValue(mergedMeta, base, canonical, task.Name);
 
         const includeTags = getMeta(wudTagInclude, wudTagIncludeCanonical);
+        const source = getMeta(wudVersionSource, 'getwud.app/version.source');
         const excludeTags = getMeta(wudTagExclude, wudTagExcludeCanonical);
         const transformTags = getMeta(
             wudTagTransform,
@@ -656,7 +661,10 @@ export class Nomad extends Watcher {
         const containerInStore = storeContainer.getContainer(containerId);
         const imageChanged =
             containerInStore !== undefined &&
-            isTaskImageChanged(containerInStore, imageName);
+            (isTaskImageChanged(containerInStore, imageName) ||
+                containerInStore.labels?.[wudVersionSource] !== source ||
+                (source !== undefined &&
+                    containerInStore.image.architecture !== architecture));
         if (imageChanged && this.log && typeof this.log.info === 'function') {
             this.log.info(
                 `Container ${containerId} image changed, re-evaluating container`,
@@ -810,17 +818,20 @@ export class Nomad extends Watcher {
                 },
                 architecture,
                 os: 'linux',
-                version:
-                    typeof mergedMeta?.['org.opencontainers.image.version'] ===
-                        'string' &&
-                    mergedMeta['org.opencontainers.image.version'].trim() !== ''
-                        ? mergedMeta['org.opencontainers.image.version'].trim()
-                        : undefined,
+                version: workloadVersion(source, mergedMeta),
             },
-            labels: mergedMeta,
+            labels:
+                source === undefined
+                    ? mergedMeta
+                    : { ...mergedMeta, [wudVersionSource]: source },
             snoozedVersion: containerInStore?.snoozedVersion,
             snoozedUntil: containerInStore?.snoozedUntil,
-            result: containerInStore?.result ?? { tag: tagName },
+            result:
+                imageChanged &&
+                (source !== undefined ||
+                    containerInStore.labels?.[wudVersionSource] !== undefined)
+                    ? { tag: tagName }
+                    : (containerInStore?.result ?? { tag: tagName }),
             updateAvailable: false,
             updateKind: { kind: 'unknown' },
         } as Container);
@@ -876,12 +887,17 @@ export class Nomad extends Watcher {
             logContainer,
         );
 
+        const selectVersion =
+            container.labels?.[wudVersionSource] !== undefined
+                ? 'single-platform'
+                : false;
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
             await resolveCandidateTag(
                 registryProvider,
                 container.image,
                 tagsCandidates,
                 logContainer,
+                selectVersion,
             );
 
         // Keep the best candidate per semver kind (major / minor / patch)
@@ -930,6 +946,8 @@ export class Nomad extends Watcher {
                     remoteDigest =
                         await registryProvider.getImageManifestDigest(
                             imageToGetDigestFrom,
+                            undefined,
+                            selectVersion,
                         );
                 } catch (e: any) {
                     if (isNonContainerArtifactError(e)) {
@@ -947,6 +965,7 @@ export class Nomad extends Watcher {
                 result.indexDigest = remoteDigest.indexDigest;
             }
 
+            let installedDigest = remoteDigest;
             if (remoteDigest.version === 2) {
                 if (
                     remoteDigest.indexDigest &&
@@ -963,7 +982,9 @@ export class Nomad extends Watcher {
                             await registryProvider.getImageManifestDigest(
                                 imageToGetDigestFrom,
                                 container.image.digest.repo,
+                                selectVersion,
                             );
+                        installedDigest = digestV2;
                         container.image.digest.value =
                             digestV2?.digest || container.image.digest.repo;
                     } catch {
@@ -980,6 +1001,7 @@ export class Nomad extends Watcher {
                 container,
                 imageToGetDigestFrom,
                 remoteDigest,
+                installedDigest,
                 result,
                 logContainer,
             });

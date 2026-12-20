@@ -60,6 +60,10 @@ import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher from '../../Watcher';
 import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import {
+    wudVersionSource,
+    workloadVersion,
+} from '../../../model/versionSource';
 import { ComponentConfiguration } from '../../../registry/Component';
 
 export interface SwarmWatcherConfiguration extends ComponentConfiguration {
@@ -388,6 +392,8 @@ export class Swarm extends Watcher {
             );
 
             const includeTags = getLabelValue(mergedLabels, KEY_TAG_INCLUDE);
+            const source = getLabelValue(mergedLabels, wudVersionSource);
+            if (source !== undefined) mergedLabels[wudVersionSource] = source;
             const excludeTags = getLabelValue(mergedLabels, KEY_TAG_EXCLUDE);
             const transformTags = getLabelValue(
                 mergedLabels,
@@ -455,7 +461,14 @@ export class Swarm extends Watcher {
                 : storeContainer.getContainer(containerId);
             const imageChanged =
                 containerInStore !== undefined &&
-                isServiceImageChanged(containerInStore, fullImageSpec, tagName);
+                (isServiceImageChanged(
+                    containerInStore,
+                    fullImageSpec,
+                    tagName,
+                ) ||
+                    containerInStore.labels?.[wudVersionSource] !== source ||
+                    (source !== undefined &&
+                        containerInStore.image.architecture !== architecture));
             if (
                 imageChanged &&
                 this.log &&
@@ -562,18 +575,9 @@ export class Swarm extends Watcher {
                         containerInStore.image.tag.semver = isSemver;
                         isUpdated = true;
                     }
-                    const ociVersion =
-                        typeof mergedLabels?.[
-                            'org.opencontainers.image.version'
-                        ] === 'string' &&
-                        mergedLabels[
-                            'org.opencontainers.image.version'
-                        ].trim() !== ''
-                            ? mergedLabels[
-                                  'org.opencontainers.image.version'
-                              ].trim()
-                            : undefined;
+                    const ociVersion = workloadVersion(source, mergedLabels);
                     if (
+                        source === undefined &&
                         containerInStore.image &&
                         containerInStore.image.version !== ociVersion
                     ) {
@@ -664,23 +668,19 @@ export class Swarm extends Watcher {
                     },
                     architecture,
                     os: 'linux',
-                    version:
-                        typeof mergedLabels?.[
-                            'org.opencontainers.image.version'
-                        ] === 'string' &&
-                        mergedLabels[
-                            'org.opencontainers.image.version'
-                        ].trim() !== ''
-                            ? mergedLabels[
-                                  'org.opencontainers.image.version'
-                              ].trim()
-                            : undefined,
+                    version: workloadVersion(source, mergedLabels),
                 },
                 labels: mergedLabels,
                 stack: stack || undefined,
                 snoozedVersion: containerInStore?.snoozedVersion,
                 snoozedUntil: containerInStore?.snoozedUntil,
-                result: containerInStore?.result ?? { tag: tagName },
+                result:
+                    imageChanged &&
+                    (source !== undefined ||
+                        containerInStore.labels?.[wudVersionSource] !==
+                            undefined)
+                        ? { tag: tagName }
+                        : (containerInStore?.result ?? { tag: tagName }),
                 updateAvailable: false,
                 updateKind: { kind: 'unknown' },
             };
@@ -771,12 +771,17 @@ export class Swarm extends Watcher {
             logContainer,
         );
 
+        const selectVersion =
+            container.labels?.[wudVersionSource] !== undefined
+                ? 'single-platform'
+                : false;
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
             await resolveCandidateTag(
                 registryProvider,
                 container.image,
                 tagsCandidates,
                 logContainer,
+                selectVersion,
             );
 
         // Keep the best candidate per semver kind (major / minor / patch)
@@ -825,6 +830,8 @@ export class Swarm extends Watcher {
                     remoteDigest =
                         await registryProvider.getImageManifestDigest(
                             imageToGetDigestFrom,
+                            undefined,
+                            selectVersion,
                         );
                 } catch (e: any) {
                     if (isNonContainerArtifactError(e)) {
@@ -842,6 +849,7 @@ export class Swarm extends Watcher {
                 result.indexDigest = remoteDigest.indexDigest;
             }
 
+            let installedDigest = remoteDigest;
             if (remoteDigest.version === 2) {
                 if (
                     remoteDigest.indexDigest &&
@@ -858,7 +866,9 @@ export class Swarm extends Watcher {
                             await registryProvider.getImageManifestDigest(
                                 imageToGetDigestFrom,
                                 container.image.digest.repo,
+                                selectVersion,
                             );
+                        installedDigest = digestV2;
                         container.image.digest.value =
                             digestV2?.digest || container.image.digest.repo;
                     } catch {
@@ -875,6 +885,7 @@ export class Swarm extends Watcher {
                 container,
                 imageToGetDigestFrom,
                 remoteDigest,
+                installedDigest,
                 result,
                 logContainer,
             });

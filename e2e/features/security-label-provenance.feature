@@ -18,6 +18,16 @@ Feature: Docker image label provenance and hook execution hardening
     And the security WUD container wud_sec_e2e_watchon_baked should preserve label com.example.safe with value keep-me
     And the security WUD container wud_sec_e2e_watchon_baked should have no wud.* labels
 
+  Scenario Outline: Image versions from <source> ignore runtime overrides
+    Given the isolated security E2E sandbox is running
+    When I query the security WUD containers API
+    Then the security WUD container <container> should have an available update to 2.0.0
+    And the security WUD container <container> should have image version <installed> and result version <candidate>
+    Examples:
+      | source                    | container                      | installed | candidate |
+      | env:APP_VERSION           | wud_sec_e2e_watchon_crosshook  | 4.8.1     | 4.8.2     |
+      | label:com.example.version | wud_sec_e2e_watchon_wudtarget  | 7.3.0     | 7.4.0     |
+
   Scenario: Image-baked exec hooks are never executed on update and are not promoted on recreate
     Given the isolated security E2E sandbox is running
     When I trigger Docker update sec for security WUD container wud_sec_e2e_watchon_baked

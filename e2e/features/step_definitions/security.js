@@ -320,13 +320,15 @@ async function ensureSecuritySandbox() {
             ].join('\n'),
         );
 
-        // Build and push clean v1 and v2 images for operator-set hook tests.
+        // Use versions distinct from tags and runtime overrides on the same image pair.
         buildImageFromInlineDockerfile(
             CLEAN_V1_IMAGE,
             [
                 'FROM alpine:latest',
                 'ENV SEC_VERSION=1.0.0',
+                'ENV APP_VERSION=4.8.1',
                 'LABEL com.example.app="clean"',
+                'LABEL com.example.version="7.3.0"',
             ].join('\n'),
         );
         buildImageFromInlineDockerfile(
@@ -334,7 +336,9 @@ async function ensureSecuritySandbox() {
             [
                 'FROM alpine:latest',
                 'ENV SEC_VERSION=2.0.0',
+                'ENV APP_VERSION=4.8.2',
                 'LABEL com.example.app="clean"',
+                'LABEL com.example.version="7.4.0"',
             ].join('\n'),
         );
 
@@ -414,6 +418,10 @@ async function ensureSecuritySandbox() {
             '-d',
             '--name',
             WATCHON_CROSSHOOK_CONTAINER,
+            '-l',
+            'wud.version.source=env:APP_VERSION',
+            '-e',
+            'APP_VERSION=9.9.9',
             '-v',
             `${STATE_VOLUME}:/hook-state`,
             '-l',
@@ -436,6 +444,10 @@ async function ensureSecuritySandbox() {
             '-d',
             '--name',
             WATCHON_WUDTARGET_CONTAINER,
+            '-l',
+            'wud.version.source=label:com.example.version',
+            '-l',
+            'com.example.version=9.9.9',
             '-l',
             'wud.hook.1.phase=pre',
             '-l',
@@ -617,6 +629,16 @@ Then(
             expectedTag,
             `Expected "${containerName}" result.tag to be "${expectedTag}", got "${container.result && container.result.tag}"`,
         );
+    },
+);
+
+Then(
+    /^the security WUD container (\S+) should have image version (\S+) and result version (\S+)$/,
+    function thenSecurityContainerVersions(containerName, installed, candidate) {
+        const container = this.securityContainers.find((item) => item.name === containerName);
+        assert.ok(container, `Container "${containerName}" not found in security WUD store`);
+        assert.strictEqual(container.image.version, installed);
+        assert.strictEqual(container.result.version, candidate);
     },
 );
 

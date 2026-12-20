@@ -165,6 +165,73 @@ describe('Docker Watcher', () => {
         }
     });
 
+    test.each([
+        ['env:APP_VERSION', '2.3.4'],
+        ['label:app.version', '3.4.5'],
+        ['env:RUNTIME_ONLY', undefined],
+        ['label:legacy', undefined],
+        ['env:', undefined],
+        [undefined, '7.0.0'],
+    ])(
+        'uses static image data for %p even with runtime overrides',
+        async (source, expected) => {
+            await docker.register('watcher', 'docker', 'test', {
+                watchatstart: false,
+            });
+            const id = 'sha256:' + 'a'.repeat(64);
+            const { validate } = await import('../../../model/container');
+            validate.mockImplementation((value) => value);
+            mockImage.inspect.mockResolvedValue({
+                Id: id,
+                Architecture: 'amd64',
+                Os: 'linux',
+                Config: {
+                    Labels: {
+                        'app.version': '3.4.5',
+                        'org.opencontainers.image.version': '7.0.0',
+                    },
+                    Env: ['APP_VERSION=2.3.4', 'OTHER=private'],
+                },
+                ContainerConfig: { Labels: { legacy: '6.0.0' } },
+            });
+            const running = {
+                Id: 'db',
+                Names: ['/db'],
+                Image: 'nginx:1.0.0',
+                ImageID: id,
+                State: 'running',
+                Config: {
+                    Image: 'nginx:1.0.0',
+                    Env: ['APP_VERSION=9.9.9', 'RUNTIME_ONLY=1.2.3'],
+                    Labels: {
+                        'app.version': '8.0.0',
+                        ...(source === undefined
+                            ? {}
+                            : { 'wud.version.source': source }),
+                    },
+                },
+            };
+            const result = await docker.addImageDetailsToContainer(running);
+            expect(result.image.version).toBe(expected);
+            expect(JSON.stringify(result)).not.toContain('private');
+            if (source === 'env:APP_VERSION') {
+                storeContainer.getContainer.mockReturnValue(result);
+                running.Config.Labels['wud.version.source'] =
+                    'env:RUNTIME_ONLY';
+                expect(
+                    (await docker.addImageDetailsToContainer(running)).image
+                        .version,
+                ).toBeUndefined();
+                running.ImageID = 'sha256:' + 'b'.repeat(64);
+                running.Config.Labels['wud.version.source'] = source;
+                expect(
+                    (await docker.addImageDetailsToContainer(running)).image
+                        .version,
+                ).toBeUndefined();
+            }
+        },
+    );
+
     describe('Central digest watching', () => {
         test.each([
             { 'Service-A': { watchdigest: true }, db: { watchdigest: false } },
@@ -9640,6 +9707,56 @@ describe('Docker Watcher', () => {
             expect(res.upstreamUrl).toBeUndefined();
             expect(res.documentationUrl).toBeUndefined();
             expect(res.displayIcon).toBe('mdi:docker');
+        });
+
+        test('startup and event sanitization clear stale versions before re-reading the pinned image', async () => {
+            await docker.register('watcher', 'docker', 'test', {
+                watchbydefault: true,
+                watchatstart: false,
+            });
+            const stored = {
+                id: 'db',
+                name: 'db',
+                watcher: 'test',
+                labels: { 'wud.version.source': 'env:APP_VERSION' },
+                image: { id: bakedImgSha, version: '9.0' },
+                result: { tag: 'latest', version: '8.0' },
+            };
+            const inspection = {
+                Id: stored.id,
+                Image: bakedImgSha,
+                Name: '/db',
+                State: { Status: 'running' },
+                Config: { Labels: stored.labels, Env: ['APP_VERSION=4.0'] },
+            };
+            storeContainer.getContainers.mockReturnValue([stored]);
+            storeContainer.getContainer.mockReturnValue(stored);
+            mockDockerApi.getContainer.mockReturnValue({
+                inspect: jest.fn().mockResolvedValue(inspection),
+            });
+            mockImage.inspect.mockResolvedValue({
+                Id: bakedImgSha,
+                Config: {
+                    Labels: { 'org.opencontainers.image.version': '9.0' },
+                    Env: ['APP_VERSION=2.0'],
+                },
+            });
+            await docker.sanitizeStoredContainers();
+            expect(stored.image.version).toBe('2.0');
+            expect(stored.result.version).toBeUndefined();
+
+            stored.result.version = '3.0';
+            inspection.Config.Labels = {};
+            await docker.onDockerEvent(
+                Buffer.from(
+                    JSON.stringify({
+                        Action: 'rename',
+                        Actor: { ID: stored.id, Attributes: { name: 'db' } },
+                    }),
+                ),
+            );
+            expect(stored.image.version).toBe('9.0');
+            expect(stored.result.version).toBeUndefined();
         });
 
         test('sanitizeStoredContainers sweeps poisoned SQLite rows on watchatstart=false startup', async () => {
