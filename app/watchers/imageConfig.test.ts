@@ -31,6 +31,161 @@ describe('imageConfig watcher helper', () => {
         (storeContainer.getContainer as jest.Mock).mockReturnValue(undefined);
     });
 
+    describe('explicit image version source', () => {
+        const source = 'env:APP_VERSION';
+        const digest = 'sha256:' + 'a'.repeat(64);
+        const local = 'sha256:' + 'b'.repeat(64);
+        const target = {
+            config: {
+                digest: local,
+                mediaType: 'application/vnd.oci.image.config.v1+json',
+            },
+        };
+        const remote = { digest, version: 2, versionTarget: target };
+        const candidate = async () => {
+            const result: { version?: string; created?: string } = {};
+            await resolveCandidateConfig({
+                registryProvider: mockRegistry,
+                container: mockContainer,
+                candidateTag: 'next',
+                candidateRemoteDigest: remote,
+                result,
+            });
+            return result;
+        };
+        beforeEach(() => {
+            mockContainer.labels = { 'wud.version.source': source };
+            Object.assign(mockContainer.image, {
+                os: 'linux',
+                architecture: 'amd64',
+                registry: { name: 'hub', url: 'https://registry.example/v2' },
+            });
+            mockRegistry.getImageConfig.mockResolvedValue({ version: '2.0' });
+        });
+
+        test.each([
+            ['same selection', {}, source, digest, false],
+            ['different source', {}, 'label:build', digest, true],
+            ['same tag, different digest', {}, source, local, true],
+            ['tag only', {}, source, undefined, true],
+            ['another repository', { name: 'other' }, source, digest, true],
+            [
+                'another registry',
+                { registry: { name: 'hub', url: 'https://other.example' } },
+                source,
+                digest,
+                true,
+            ],
+            [
+                'another architecture',
+                { architecture: 'arm64' },
+                source,
+                digest,
+                true,
+            ],
+            ['another variant', { variant: 'v8' }, source, digest, true],
+        ] as const)(
+            'cache key includes image identity: %s',
+            async (_, changes, previousSource, previousDigest, refetch) => {
+                (storeContainer.getContainer as jest.Mock).mockReturnValue({
+                    labels: { 'wud.version.source': previousSource },
+                    image: { ...mockContainer.image, ...changes },
+                    result: {
+                        tag: 'next',
+                        digest: previousDigest,
+                        version: '1.0',
+                        created: '2026-01-01',
+                    },
+                });
+                expect((await candidate()).version).toBe(
+                    refetch ? '2.0' : '1.0',
+                );
+                expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(
+                    refetch ? 1 : 0,
+                );
+            },
+        );
+
+        test('a build date alone does not prove a missing key after a failed lookup', async () => {
+            const previous = {
+                ...mockContainer,
+                result: { tag: 'next', digest, created: '2026-01-01' },
+            };
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                previous,
+            );
+            mockRegistry.getImageConfig.mockResolvedValueOnce({});
+            expect(await candidate()).toEqual({ created: '2026-01-01' });
+            expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(1);
+            delete mockContainer.labels;
+            mockRegistry.getImageConfig.mockRejectedValueOnce(
+                new Error('timeout'),
+            );
+            expect(await candidate()).toEqual({ created: '2026-01-01' });
+            expect((await candidate()).version).toBe('2.0');
+        });
+
+        test('combine tag and digest lookup, resolve a pinned installed image only once', async () => {
+            mockContainer.image.digest = {
+                watch: true,
+                repo: local,
+                value: local,
+            };
+            const result = { tag: 'next', digest };
+            await candidate();
+            expect(mockRegistry.getImageConfig).not.toHaveBeenCalled();
+            mockRegistry.getImageConfig
+                .mockResolvedValueOnce({ version: '2.1.0' })
+                .mockResolvedValueOnce({ version: '2.0.0' });
+            const check = () =>
+                resolveDigestConfig({
+                    registryProvider: mockRegistry,
+                    container: mockContainer,
+                    imageToGetDigestFrom: mockContainer.image,
+                    remoteDigest: remote,
+                    installedDigest: { ...remote, digest: local },
+                    result,
+                });
+            await check();
+            expect(result).toHaveProperty('version', '2.1.0');
+            expect(mockContainer.image.version).toBe('2.0.0');
+            expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(2);
+            (storeContainer.getContainer as jest.Mock).mockReturnValue({
+                ...mockContainer,
+                result,
+            });
+            await check();
+            expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(2);
+        });
+
+        test('matching Docker config uses local image metadata, same pinned platform needs just one blob', async () => {
+            mockContainer.image.digest = {
+                watch: true,
+                repo: digest,
+                value: digest,
+            };
+            mockContainer.image.id = local;
+            mockContainer.image.version = '1.0.0';
+            const result = { tag: mockContainer.image.tag.value, digest };
+            const options = {
+                registryProvider: mockRegistry,
+                container: mockContainer,
+                imageToGetDigestFrom: mockContainer.image,
+                remoteDigest: remote,
+            };
+            await resolveDigestConfig({ ...options, result });
+            expect(result).toHaveProperty('version', '1.0.0');
+            expect(mockRegistry.getImageConfig).not.toHaveBeenCalled();
+            await resolveDigestConfig({
+                ...options,
+                result: { digest },
+                installedDigest: remote,
+            });
+            expect(mockContainer.image.version).toBe('2.0');
+            expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('resolveAndCacheImageConfig', () => {
         test('should reuse cached created and version without calling registry', async () => {
             (storeContainer.getContainer as jest.Mock).mockReturnValue({

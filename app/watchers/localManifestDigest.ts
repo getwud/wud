@@ -10,6 +10,11 @@ import type { RegistryManifest } from '../registries/Registry';
 import { isOneshot } from '../runtime/mode';
 import { getContainer } from '../store/container';
 
+export interface LocalManifestDigestResult {
+    resolved: boolean;
+    installedDigest?: RegistryManifest;
+}
+
 export async function resolveLocalManifestDigest(
     registry: Registry,
     container: Container,
@@ -18,15 +23,20 @@ export async function resolveLocalManifestDigest(
     result: ContainerResult,
     candidateTag: string | undefined,
     log: Logger,
-): Promise<boolean> {
+    selectVersion: boolean | 'single-platform' = false,
+): Promise<LocalManifestDigestResult> {
     const { repo } = container.image.digest;
     if (repo === remote?.indexDigest || repo === remote?.digest) {
         container.image.digest.value = remote?.digest;
-        return true;
+        return { resolved: true, installedDigest: remote };
     }
 
     try {
-        const local = await registry.getImageManifestDigest(image, repo);
+        const local = await registry.getImageManifestDigest(
+            image,
+            repo,
+            selectVersion,
+        );
         if (local?.version === 1) {
             throw new Error(
                 'incompatible manifest schema (local v1, remote v2)',
@@ -36,7 +46,7 @@ export async function resolveLocalManifestDigest(
             throw new Error('missing platform manifest digest');
         }
         container.image.digest.value = local.digest;
-        return true;
+        return { resolved: true, installedDigest: local };
     } catch (error: unknown) {
         // Preserve the fallback for a missing immutable manifest, not for a
         // 404 during authentication or while resolving one of its child manifests.
@@ -48,7 +58,7 @@ export async function resolveLocalManifestDigest(
                 `${image.registry.url}/${image.name}/manifests/${repo}`
         ) {
             container.image.digest.value = repo;
-            return true;
+            return { resolved: true, installedDigest: remote };
         }
 
         delete container.image.digest.value;
@@ -78,6 +88,6 @@ export async function resolveLocalManifestDigest(
             delete result.indexDigest;
             delete result.created;
         }
-        return false;
+        return { resolved: false };
     }
 }

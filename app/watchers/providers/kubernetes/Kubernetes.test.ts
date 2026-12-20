@@ -1606,6 +1606,40 @@ describe('Kubernetes Watcher', () => {
             expect(report.changed).toBe(false);
         });
 
+        test('per-container source changes invalidate cached Kubernetes versions without reading annotations as image settings', async () => {
+            const annotations = {
+                'getwud.app/version.source': 'label:build',
+                'wud/version.source.nginx': 'env:VERSION',
+                'app.kubernetes.io/version': '4.0',
+                build: '3.0',
+            };
+            const map = () =>
+                kubernetes.mapWorkloadContainerToWudContainer(
+                    {
+                        kind: 'Deployment',
+                        namespace: 'default',
+                        name: 'web',
+                        annotations,
+                    },
+                    { name: 'nginx', image: 'nginx:1.27' },
+                    'amd64',
+                );
+            const current = await map();
+            expect(current.labels['wud.version.source']).toBe('env:VERSION');
+            expect(current.image.version).toBeUndefined();
+            expect(annotations).not.toHaveProperty('wud.version.source');
+            current.image.version = '1.0';
+            current.result.version = '2.0';
+            storeContainer.getContainer.mockReturnValue(current);
+            delete annotations['wud/version.source.nginx'];
+            const changed = await map();
+            expect(changed.labels['wud.version.source']).toBe('label:build');
+            expect(changed.image.version).toBeUndefined();
+            expect(changed.result.version).toBeUndefined();
+            delete annotations['getwud.app/version.source'];
+            expect((await map()).image.version).toBe('4.0');
+        });
+
         test('should update container watcher in store when watcher name changed in mapWorkloadContainerToWudContainer', async () => {
             const existing = {
                 id: 'k8s_default_Deployment_web_nginx',

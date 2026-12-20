@@ -9,6 +9,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 ---
 
-## Bug Fixes
-
+- 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image
 - 🐛 [WATCHER] Prevent false digest updates after a temporary failure to resolve the local manifest in Docker, Swarm, Kubernetes, and Nomad.

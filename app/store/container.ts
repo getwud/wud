@@ -4,6 +4,7 @@ import logger from '../log';
 import * as schema from './db/schema';
 import { getDb } from './db';
 import { Container, validate as validateContainer } from '../model/container';
+import { wudVersionSource } from '../model/versionSource';
 import {
     emitContainerAdded,
     emitContainerUpdated,
@@ -361,6 +362,11 @@ export function updateContainer(
     // Listeners keyed by name (MQTT topics) need the old one to clean up after a rename.
     const previousContainer = getContainer(containerToReturn.id);
     const clearedLabelValue = options?.refreshLabels ? null : undefined;
+    const clearedVersion =
+        containerToReturn.labels?.[wudVersionSource] !== undefined ||
+        previousContainer?.labels?.[wudVersionSource] !== undefined
+            ? null
+            : undefined;
 
     // 1. Update or upsert container record
     db.insert(schema.containers)
@@ -406,7 +412,7 @@ export function updateContainer(
                     containerToReturn.triggerInclude ?? clearedLabelValue,
                 triggerExclude:
                     containerToReturn.triggerExclude ?? clearedLabelValue,
-                labels: containerToReturn.labels,
+                labels: containerToReturn.labels ?? clearedVersion,
                 snoozedVersion:
                     containerToReturn.snoozedVersion !== undefined
                         ? containerToReturn.snoozedVersion
@@ -454,12 +460,13 @@ export function updateContainer(
                     tagSemver: containerToReturn.image.tag.semver,
                     digestWatch: containerToReturn.image.digest.watch,
                     digestValue: containerToReturn.image.digest.value ?? null,
-                    digestRepo: containerToReturn.image.digest.repo,
+                    digestRepo:
+                        containerToReturn.image.digest.repo ?? clearedVersion,
                     architecture: containerToReturn.image.architecture,
                     os: containerToReturn.image.os,
-                    variant: containerToReturn.image.variant,
+                    variant: containerToReturn.image.variant ?? clearedVersion,
                     created: containerToReturn.image.created,
-                    version: containerToReturn.image.version,
+                    version: containerToReturn.image.version ?? clearedVersion,
                     // null (not undefined) so a removed declaration is cleared
                     upstream: containerToReturn.image.upstream ?? null,
                 },
@@ -537,14 +544,17 @@ export function updateContainer(
                     checkedAt: sql`CURRENT_TIMESTAMP`,
                     detectedAt: containerToReturn.result?.detectedAt,
                     created: containerToReturn.result?.created,
-                    version: containerToReturn.result?.version,
+                    version:
+                        containerToReturn.result?.version ?? clearedVersion,
                     candidates: containerToReturn.result?.candidates ?? null,
                     preloaded: preloadedToPersist,
                     updateAvailable: containerToReturn.updateAvailable,
                     updateKind: containerToReturn.updateKind?.kind,
                     localValue: containerToReturn.updateKind?.localValue,
                     remoteValue: containerToReturn.updateKind?.remoteValue,
-                    semverDiff: containerToReturn.updateKind?.semverDiff,
+                    semverDiff:
+                        containerToReturn.updateKind?.semverDiff ??
+                        clearedVersion,
                 })
                 .where(eq(schema.containerResultsHistory.id, latestHistory.id))
                 .run();

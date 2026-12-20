@@ -45,12 +45,17 @@ import {
 import {
     ImageLabelCache,
     getImmutableImageRef,
+    isImmutableSha256Ref,
     hasSensitiveLabels,
     resolveSanitizedLabels,
 } from './labelSanitizer';
 export { getTagCandidates } from './tagFilters';
 export { getLookupContainer } from './upstream';
 import * as storeContainer from '../../../store/container';
+import {
+    getImageVersion,
+    wudVersionSource,
+} from '../../../model/versionSource';
 import { isOneshot } from '../../../runtime/mode';
 import {
     validate as validateContainer,
@@ -93,6 +98,22 @@ export const EVENTS_JITTER_MS = 1000;
 export const DESTROYED_CONTAINERS_TTL_MS = 10 * 60 * 1000;
 export const DESTROYED_CONTAINERS_MAX_SIZE = 1000;
 export const MAX_DOCKER_EVENT_BYTES = 1024 * 1024;
+
+function imageVersion(
+    image: Dockerode.ImageInspectInfo,
+    ref: string,
+    source?: string,
+): string | undefined {
+    if (source !== undefined) {
+        return isImmutableSha256Ref(ref) && ref === image.Id
+            ? getImageVersion(source, image.Config)
+            : undefined;
+    }
+    const raw =
+        image.Config?.Labels?.['org.opencontainers.image.version'] ||
+        image.ContainerConfig?.Labels?.['org.opencontainers.image.version'];
+    return typeof raw === 'string' ? raw.trim() || undefined : undefined;
+}
 
 export interface DockerWatcherConfiguration extends ComponentConfiguration {
     socket: string;
@@ -618,10 +639,16 @@ export class Docker extends Watcher {
         return filtersChanged || resultChanged;
     }
 
-    private applyContainerLabels(
+    private async applyContainerLabels(
         container: Container,
         labels: Record<string, string>,
-    ): void {
+    ): Promise<void> {
+        if (container.labels?.[wudVersionSource] !== labels[wudVersionSource]) {
+            await this.refreshStoredVersion(
+                container,
+                labels[wudVersionSource],
+            );
+        }
         const oldLinks = [
             container.documentationUrl,
             container.upstreamUrl,
@@ -737,7 +764,7 @@ export class Docker extends Watcher {
                     ));
             const renamed = name !== latestContainer.name;
             if (labelsChanged) {
-                this.applyContainerLabels(
+                await this.applyContainerLabels(
                     latestContainer,
                     sanitizedActiveLabels,
                 );
@@ -1527,13 +1554,41 @@ export class Docker extends Watcher {
                 continue;
             }
 
-            if (!areLabelsEqual(stored.labels, sanitized.labels)) {
+            const labelsChanged = !areLabelsEqual(
+                stored.labels,
+                sanitized.labels,
+            );
+            const source = sanitized.labels[wudVersionSource];
+            const recheck =
+                source !== undefined ||
+                stored.labels?.[wudVersionSource] !== undefined;
+            if (recheck) {
+                // Older stores may have kept an unrecognized selector alongside default OCI values.
+                await this.refreshStoredVersion(stored, source);
+            }
+            if (labelsChanged) {
                 this.applySanitizedLabelsToStoredContainer(
                     stored,
                     sanitized.labels,
                 );
+            }
+            if (labelsChanged || recheck) {
                 storeContainer.updateContainer(stored);
             }
+        }
+    }
+
+    private async refreshStoredVersion(container: Container, source?: string) {
+        if (container.result) delete container.result.version;
+        const id = container.image.id;
+        delete container.image.version;
+        if (!isImmutableSha256Ref(id)) return;
+        try {
+            const image = await this.dockerApi.getImage(id).inspect();
+            if (image.Id === id)
+                container.image.version = imageVersion(image, id, source);
+        } catch {
+            this.log.debug('Cannot verify stored image version');
         }
     }
 
@@ -1990,7 +2045,7 @@ export class Docker extends Watcher {
                                     inspectLabels,
                                 ));
                         if (labelsChanged) {
-                            this.applyContainerLabels(
+                            await this.applyContainerLabels(
                                 containerFound,
                                 inspectLabels,
                             );
@@ -2463,6 +2518,8 @@ export class Docker extends Watcher {
         // (locally built derivative); otherwise the container's own image.
         const lookupContainer = getLookupContainer(container);
         const lookupImage = lookupContainer.image;
+        const selectVersion =
+            container.labels?.[wudVersionSource] !== undefined;
         const registryProvider = getRegistry(lookupImage.registry.name);
         // "No update" means the lookup baseline tag (the upstream tag when one
         // is tracked), so that it compares equal to the local baseline.
@@ -2539,6 +2596,7 @@ export class Docker extends Watcher {
                         lookupImage,
                         tagsCandidates,
                         logContainer,
+                        selectVersion,
                     );
                     candidateTag = resolution.tag;
                     candidateRemoteDigest = resolution.remoteDigest;
@@ -2614,6 +2672,8 @@ export class Docker extends Watcher {
                         remoteDigest =
                             await registryProvider.getImageManifestDigest(
                                 imageToGetDigestFrom,
+                                undefined,
+                                selectVersion,
                             );
                     } catch (e: any) {
                         if (isNonContainerArtifactError(e)) {
@@ -2648,17 +2708,16 @@ export class Docker extends Watcher {
                 }
 
                 if (remoteDigest?.version !== 1) {
-                    if (
-                        !(await resolveLocalManifestDigest(
-                            registryProvider,
-                            container,
-                            imageToGetDigestFrom,
-                            remoteDigest,
-                            result,
-                            candidateTag,
-                            logContainer,
-                        ))
-                    ) {
+                    const localResolution = await resolveLocalManifestDigest(
+                        registryProvider,
+                        container,
+                        imageToGetDigestFrom,
+                        remoteDigest,
+                        result,
+                        candidateTag,
+                        logContainer,
+                    );
+                    if (!localResolution.resolved) {
                         return result;
                     }
                 } else {
@@ -2794,6 +2853,7 @@ export class Docker extends Watcher {
         }
         const effectiveTransformTags =
             transformTags ?? containerLabels[wudTagTransform];
+        const source = containerLabels[wudVersionSource];
         const stack =
             containerLabels[wudStack] ||
             containerLabels[dockerComposeProject] ||
@@ -2871,6 +2931,14 @@ export class Docker extends Watcher {
                         `Container ${containerInStore.id} upstream registry (${storeUpstreamRegistryName}) is no longer registered, re-evaluating container`,
                     );
                 }
+            } else if (
+                labelsProvided &&
+                (source !== containerInStore.labels?.[wudVersionSource] ||
+                    (source !== undefined &&
+                        getImmutableImageRef(container) !==
+                            containerInStore.image.id))
+            ) {
+                discardStoredResult = true;
             } else if (upstreamChanged) {
                 discardStoredResult = true;
                 if (this.log && typeof this.log.info === 'function') {
@@ -2999,7 +3067,7 @@ export class Docker extends Watcher {
                         )),
                 );
                 if (refreshLabels) {
-                    this.applyContainerLabels(
+                    await this.applyContainerLabels(
                         containerInStore,
                         containerLabels,
                     );
@@ -3235,13 +3303,7 @@ export class Docker extends Watcher {
         const variant = image.Variant;
         const created = image.Created;
         const imageId = image.Id;
-        const rawVersion =
-            image.Config?.Labels?.['org.opencontainers.image.version'] ||
-            image.ContainerConfig?.Labels?.['org.opencontainers.image.version'];
-        const version =
-            typeof rawVersion === 'string' && rawVersion.trim() !== ''
-                ? rawVersion.trim()
-                : undefined;
+        const version = imageVersion(image, imageRefToInspect, source);
 
         // Parse image to get registry, organization...
         let imageNameToParse = container.Config?.Image || container.Image;

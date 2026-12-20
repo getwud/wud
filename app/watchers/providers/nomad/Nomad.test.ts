@@ -489,6 +489,35 @@ describe('Nomad Watcher - Discovery & Workload Mapping', () => {
         expect(containers[0].image.digest.watch).toBe(true);
     });
 
+    test('Nomad uses per-task version sources and keeps floating installed tags unresolved', async () => {
+        const mergedMeta = {
+            'getwud.app/version.source': 'label:build',
+            'wud.version.source.api': 'env:VERSION',
+            'org.opencontainers.image.version': '8.0',
+            build: '7.0',
+        };
+        const map = () =>
+            watcher.mapNomadTaskToWudContainer({
+                job: { Name: 'example' },
+                group: { Name: 'web' },
+                task: { Name: 'api' },
+                namespace: 'default',
+                imageName: 'nginx:1.27.0',
+                architecture: 'amd64',
+                mergedMeta,
+            });
+        const current = await map();
+        expect(current.labels['wud.version.source']).toBe('env:VERSION');
+        expect(current.image.version).toBeUndefined();
+        storeContainer.getContainer.mockReturnValue(current);
+        delete mergedMeta['wud.version.source.api'];
+        const changed = await map();
+        expect(changed.labels['wud.version.source']).toBe('label:build');
+        expect(changed.image.version).toBeUndefined();
+        delete mergedMeta['getwud.app/version.source'];
+        expect((await map()).image.version).toBe('8.0');
+    });
+
     test('getContainers should respect wud.watch=false override', async () => {
         mockClient.get.mockImplementation((url: string) => {
             if (url === '/v1/nodes') return Promise.resolve({ data: [] });
