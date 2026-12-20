@@ -1180,8 +1180,9 @@ components:
                         version:
                             type: string
                             description: |
-                                The local image's `org.opencontainers.image.version` label, when it
-                                carries one.
+                                The installed image version when available. An explicit
+                                `wud.version.source` selects a static image label or environment
+                                setting and leaves the version unset if it cannot be verified.
                         upstream:
                             type: object
                             description: |
@@ -1247,7 +1248,7 @@ components:
                                 ]
                             description: |
                                 The SemVer difference between local and target versions. When an update is
-                                detected by digest and both images expose OCI version metadata, semverDiff
+                                detected by digest and both images have versions, semverDiff
                                 is computed from their versions (or 'rebuild' when versions are equal).
                 result:
                     type: object
@@ -1289,8 +1290,9 @@ components:
                         version:
                             type: string
                             description: |
-                                The remote image's `org.opencontainers.image.version` label, when it
-                                carries one. Images whose label is a floating value such as `latest` or
+                                The remote image version from the selected `wud.version.source` or,
+                                by default, the `org.opencontainers.image.version` label. Without a
+                                selector, images whose label is a floating value such as `latest` or
                                 `nightly` report that value verbatim, so compare `created` against the
                                 local `image.created` in that case.
                         detectedAt:

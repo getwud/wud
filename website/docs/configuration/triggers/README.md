@@ -187,7 +187,7 @@ In addition to provider-specific settings, all triggers support the following co
 - **`patch`**: Executes the trigger only for `patch` semver updates.
 
 :::tip[SemVer Evaluation for Digest Updates]
-When both the local image and remote image expose OCI version metadata (`org.opencontainers.image.version`), digest updates are also evaluated against SemVer thresholds. Equal versions detected by digest are classified as `rebuild` updates (matching `all`, `major`, `minor`, and `patch` thresholds, while excluded by `*-only` thresholds).
+When both the current image and the update candidate have parseable versions, WUD evaluates digest updates against SemVer thresholds. Versions can come from OCI metadata (`org.opencontainers.image.version`) or a configured [image version source](../watchers/labels.md#image-version-source). Equal versions detected by digest are classified as `rebuild` updates (matching `all`, `major`, `minor`, and `patch` thresholds, while excluded by `*-only` thresholds).
 :::
 
 ---

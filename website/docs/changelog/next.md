@@ -8,3 +8,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 > Changes below are merged on `main` and will be included in the upcoming release.
 
 ---
+
+- 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image

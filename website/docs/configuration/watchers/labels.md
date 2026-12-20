@@ -161,6 +161,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="version.source"
+    type="string"
+    required={false}
+    defaultValue="Unset"
+    supported="label:<key> or env:<key>">
+    Choose an [image version source](#image-version-source) for the current image and update candidate
+  </ConfigOption>
+
+  <ConfigOption
     name="watch"
     required={false}
     type="boolean"
@@ -203,6 +212,46 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     Custom stack or project name for grouping (defaults to Compose project, K8s namespace, or Nomad namespace)
   </ConfigOption>
 </ConfigList>
+
+---
+
+## Image Version Source
+
+If a publisher uses a moving tag such as `stable` and builds the image with `ENV APP_VERSION=2.4.1`, set `wud.version.source` on the watched service to read that version.
+
+```yaml title="compose.yaml"
+services:
+  web:
+    image: example/web:stable
+    labels:
+      wud.watch.digest: "true"
+      wud.version.source: "env:APP_VERSION"
+```
+
+For an image built with `LABEL com.example.version="2.4.1"`, use `wud.version.source: "label:com.example.version"` instead. Choose only public version fields. WUD can expose the value through its API and notifications. Runtime environment variables and container label overrides never supply the version.
+
+WUD reads the same key independently for the current image (`image.version`) and the update candidate (`result.version`). The selector does not enable [digest watching](#5-enable-digest-watching) or change `updateAvailable`. A digest change still counts as an update even if both versions are equal.
+
+| Watcher | Where to set the selector | How WUD identifies the current image |
+| :--- | :--- | :--- |
+| Docker / Compose | Container label `wud.version.source` | Inspects the image by immutable ID and reads its `Config`. [Image label provenance](#image-label-provenance-docker--podman) applies. |
+| Kubernetes | Workload annotation `getwud.app/version.source.web` for container `web` | Requires a pullable digest from the requested repository in the Pod's `imageID`. |
+| Nomad | Task `meta` key `getwud.app/version.source` | Requires a digest pinned in the task image reference. |
+| Docker Swarm | Service label `getwud.app/version.source` under `deploy.labels` | Requires a digest pinned in the service image reference. |
+
+Kubernetes, Nomad and Swarm require [digest watching](#5-enable-digest-watching) to resolve the current version. For pinned SemVer images, set `getwud.app/watch.digest: "true"` on the Kubernetes workload or `"getwud.app/watch.digest" = "true"` in Nomad job or group metadata. This applies across the workload. These watchers can ignore a container or task suffix on `watch.digest` during the registry check.
+
+### Platform and registry checks
+
+WUD verifies the SHA-256 digests of the manifest and image configuration. Docker can resolve a multi-platform candidate if exactly one entry matches the image's operating system, architecture and variant. Kubernetes, Nomad and Swarm require a direct single-platform manifest for each version. A cluster's default architecture cannot identify the running platform. For an index, these watchers still check for updates and can read the creation date, but leave the corresponding version unset.
+
+After the usual manifest lookup, an uncached candidate needs one configuration request, plus one child manifest request for an index. A distinct, pinned current image on Kubernetes, Nomad or Swarm can require one more configuration request. WUD reuses a verified version for the same source, registry, repository, platform and digest. A missing key or failed lookup can be retried on later scans even if WUD already has the creation date.
+
+### Selector and version rules
+
+- The selector is case-sensitive and at most 128 characters, including the prefix. Use `env:<key>` with a key matching `[A-Za-z_][A-Za-z0-9_]*` or `label:<key>` with a key matching `[A-Za-z0-9_][A-Za-z0-9_.-]*`.
+- The value must be a single version of up to 64 characters with two to four numeric parts, optionally prefixed by `v`. Prerelease and build suffixes can contain letters and digits separated by dots or hyphens, as in `v2.4.1-rc.1+build.7`.
+- Omit the selector to keep the watcher's usual version discovery. Once set, it takes precedence over `org.opencontainers.image.version` and other defaults. A blank or invalid selector, missing key, duplicate environment entry, invalid value or unverified image leaves the affected version unset. WUD never guesses from a tag or another key.
 
 ---
 

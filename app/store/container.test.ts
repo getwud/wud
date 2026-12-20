@@ -2,6 +2,8 @@ import * as container from './container';
 import * as event from '../event';
 import { initDatabase, closeDatabase, getSqlite } from './db';
 import { migrations } from './db/migrations';
+import Registry from '../registries/Registry';
+import { resolveCandidateConfig } from '../watchers/imageConfig';
 
 jest.mock('../event');
 
@@ -87,6 +89,88 @@ describe('Container Store (SQLite)', () => {
         expect(history.length).toBe(2);
         expect(history[0].tag).toBe('1.2.0');
         expect(history[1].tag).toBe('1.1.0');
+    });
+
+    test('clear selected versions on an unchanged digest when the selector changes or is removed', () => {
+        const original = {
+            ...sampleContainer,
+            labels: { 'wud.version.source': 'env:VERSION' },
+            image: {
+                ...sampleContainer.image,
+                version: '1.0.0',
+                digest: { watch: true, value: 'old' },
+            },
+            result: { tag: '1.0.0', digest: 'new', version: '1.1.0' },
+        };
+        container.insertContainer(original);
+        expect(container.getContainer(original.id).updateKind.semverDiff).toBe(
+            'minor',
+        );
+        for (const labels of [
+            { 'wud.version.source': 'label:missing' },
+            undefined,
+        ]) {
+            container.updateContainer({
+                ...original,
+                labels,
+                image: { ...original.image, version: undefined },
+                result: { ...original.result, version: undefined },
+            });
+            const stored = container.getContainer(original.id);
+            expect(stored.image.version).toBeUndefined();
+            expect(stored.result.version).toBeUndefined();
+            expect(stored.labels).toEqual(labels);
+            expect(stored.updateAvailable).toBe(true);
+            expect(stored.updateKind.semverDiff).toBeUndefined();
+            expect(container.getContainerHistory(original.id)).toHaveLength(1);
+        }
+    });
+
+    test('retry an unchanged digest after a source change and a failed config lookup', async () => {
+        const digest = 'sha256:' + 'a'.repeat(64);
+        const old = container.insertContainer({
+            ...sampleContainer,
+            labels: { 'wud.version.source': 'env:OLD' },
+            result: {
+                tag: '1.1.0',
+                digest,
+                version: '1.1.0',
+                created: '2026-01-01T00:00:00.000Z',
+            },
+        });
+        const provider = new Registry();
+        const lookup = jest
+            .spyOn(provider, 'getImageConfig')
+            .mockRejectedValueOnce(new Error('timeout'))
+            .mockResolvedValueOnce({ version: '2.0.0' });
+        const check = async () => {
+            const current = container.getContainer(old.id);
+            current.labels = { 'wud.version.source': 'label:build' };
+            current.result = { tag: '1.1.0', digest };
+            await resolveCandidateConfig({
+                registryProvider: provider,
+                container: current,
+                candidateTag: current.result.tag,
+                candidateRemoteDigest: {
+                    digest,
+                    versionTarget: {
+                        config: {
+                            mediaType:
+                                'application/vnd.oci.image.config.v1+json',
+                            digest,
+                        },
+                    },
+                },
+                result: current.result,
+            });
+            container.updateContainer(current);
+            return container.getContainer(old.id);
+        };
+        const missed = await check();
+        expect(missed.result.version).toBeUndefined();
+        expect(missed.result.created).toEqual(old.result.created);
+        expect((await check()).result.version).toBe('2.0.0');
+        expect(lookup).toHaveBeenCalledTimes(2);
     });
 
     test('updateContainer should clear persisted tag filters', () => {

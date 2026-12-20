@@ -3,6 +3,18 @@ import log from '../log';
 import Component, { ComponentConfiguration } from '../registry/Component';
 import { getSummaryTags } from '../prometheus/registry';
 import { Container, ContainerImage } from '../model/container';
+import { getImageVersion } from '../model/versionSource';
+import {
+    CONFIG_LIMIT,
+    MANIFEST_LIMIT,
+    Descriptor,
+    VersionTarget,
+    imageConfigDescriptor,
+    matchesPlatform,
+    parseRegistryJson,
+    readRegistryJson,
+    versionTarget,
+} from './imageManifest';
 import { groupCandidatesByKind, UpdateCandidates } from '../tag';
 import { getVersion } from '../configuration';
 import { applyProxyConfig, maskProxy } from '../http/proxy';
@@ -30,6 +42,8 @@ export interface RegistryManifest {
      * Absent for a multi-arch index, whose child manifest was not fetched.
      */
     configDigest?: string;
+    /** Verified config or child descriptor for an explicit version source. */
+    versionTarget?: VersionTarget;
 }
 
 export interface RegistryImageConfig {
@@ -42,8 +56,12 @@ export interface RegistryImageConfig {
  */
 export interface RegistryConfigBlobResponse {
     created?: string;
+    os?: string;
+    architecture?: string;
+    variant?: string;
     config?: {
         Labels?: Record<string, string>;
+        Env?: string[];
     };
 }
 
@@ -69,22 +87,18 @@ export function isNonContainerArtifactError(error: unknown): boolean {
 
 export interface RegistryManifestResponse {
     schemaVersion: number;
+    subject?: unknown;
     mediaType?: string;
     artifactType?: string;
-    manifests?: {
-        digest: string;
-        mediaType: string;
+    manifests?: (Descriptor & {
         artifactType?: string;
         platform?: {
             architecture: string;
             os: string;
             variant?: string;
         };
-    }[];
-    config?: {
-        digest: string;
-        mediaType: string;
-    };
+    })[];
+    config?: Descriptor;
     layers?: {
         digest?: string;
         mediaType?: string;
@@ -191,6 +205,7 @@ export async function resolveCandidateTag(
         warn?: (msg: string) => void;
         debug?: (msg: string) => void;
     },
+    selectVersion: boolean | 'single-platform' = false,
 ): Promise<CandidateTagResolution> {
     for (const candidateTag of tagsCandidates) {
         if (typeof registryProvider.getImageManifestDigest !== 'function') {
@@ -204,8 +219,11 @@ export async function resolveCandidateTag(
             },
         };
         try {
-            const remoteDigest =
-                await registryProvider.getImageManifestDigest(candidateImage);
+            const remoteDigest = await registryProvider.getImageManifestDigest(
+                candidateImage,
+                undefined,
+                selectVersion,
+            );
             return { tag: candidateTag, remoteDigest };
         } catch (e: any) {
             if (isNonContainerArtifactError(e)) {
@@ -785,7 +803,9 @@ export class Registry extends Component {
     async getImageManifestDigest(
         image: ContainerImage,
         digest?: string,
+        selectVersion: boolean | 'single-platform' = false,
     ): Promise<RegistryManifest> {
+        if (selectVersion && digest) assertValidOciDigest(digest);
         const tagOrDigest = digest || image.tag.value;
         let manifestDigestFound;
         let manifestMediaType;
@@ -801,15 +821,24 @@ export class Registry extends Component {
                 Accept: 'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
             },
             resolveWithFullResponse: true,
+            ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
         });
-        const responseManifests: RegistryManifestResponse =
-            response && response.data ? response.data : response;
+        const responseManifests: RegistryManifestResponse = selectVersion
+            ? readRegistryJson(response.data, MANIFEST_LIMIT)
+            : response && response.data
+              ? response.data
+              : response;
         const rootContentDigest =
             response && response.headers
                 ? response.headers['docker-content-digest']
                 : undefined;
         if (responseManifests) {
-            log.debug(`Found manifests [${JSON.stringify(responseManifests)}]`);
+            // Legacy history can carry the complete image environment.
+            if (!selectVersion && responseManifests.schemaVersion !== 1) {
+                log.debug(
+                    `Found manifests [${JSON.stringify(responseManifests)}]`,
+                );
+            }
             if (isNonContainerArtifact(responseManifests)) {
                 this.log.debug(
                     `${this.getId()} - Manifest for ${image.name}:${tagOrDigest} is a non-container OCI artifact`,
@@ -939,9 +968,10 @@ export class Registry extends Component {
                 }
             } else if (responseManifests.schemaVersion === 1) {
                 log.debug('Manifests found with schemaVersion = 1');
-                const v1Compat = JSON.parse(
-                    responseManifests.history[0].v1Compatibility,
-                );
+                const v1Compat = parseRegistryJson<{
+                    config?: { Image?: string };
+                    created?: string;
+                }>(responseManifests.history[0].v1Compatibility);
                 const manifestFound = {
                     digest: v1Compat.config ? v1Compat.config.Image : undefined,
                     created: v1Compat.created,
@@ -967,6 +997,7 @@ export class Registry extends Component {
                     await this.callRegistry<RegistryManifestResponse>({
                         image,
                         method: 'head',
+                        ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
                         url: `${image.registry.url}/${image.name}/manifests/${manifestDigestFound}`,
                         headers: {
                             Accept: manifestMediaType,
@@ -986,6 +1017,28 @@ export class Registry extends Component {
                         ? { configDigest: configDigestFound }
                         : {}),
                 };
+                if (selectVersion) {
+                    manifestFound.versionTarget = versionTarget(
+                        image,
+                        response.data,
+                        {
+                            ...responseManifests,
+                            mediaType:
+                                responseManifests.mediaType ||
+                                getHeaderContentType(response.headers),
+                        },
+                        resolvedDigest,
+                        rootContentDigest,
+                        digest,
+                    );
+                    // A cluster's default architecture does not establish the running platform.
+                    if (
+                        selectVersion === 'single-platform' &&
+                        manifestFound.versionTarget?.child
+                    ) {
+                        manifestFound.versionTarget.createdOnly = true;
+                    }
+                }
                 log.debug(
                     `Manifest found with [digest=${manifestFound.digest}, indexDigest=${manifestFound.indexDigest}, version=${manifestFound.version}]`,
                 );
@@ -1028,23 +1081,50 @@ export class Registry extends Component {
         image: ContainerImage,
         manifestDigest: string,
         knownConfigDigest?: string,
+        selection?: { source: string; target?: VersionTarget },
     ): Promise<RegistryImageConfig> {
         this.log.debug(
             `${this.getId()} - Get ${image.name}@${manifestDigest} image config`,
         );
 
-        let configDigest = knownConfigDigest;
+        let descriptor = selection?.target?.config;
+        const child = selection?.target?.child;
+        if (selection && !descriptor && !child) return {};
+        let configDigest = selection ? descriptor?.digest : knownConfigDigest;
         if (!configDigest) {
             assertValidOciDigest(manifestDigest);
             // Addressing a manifest by its own digest never yields an index,
             // so only the single-platform manifest types are accepted here.
-            const manifest = await this.callRegistry<RegistryManifestResponse>({
+            const data = await this.callRegistry<
+                RegistryManifestResponse | Buffer
+            >({
                 image,
                 url: `${image.registry.url}/${image.name}/manifests/${manifestDigest}`,
+                ...(child ? { rawLimit: MANIFEST_LIMIT } : {}),
                 headers: {
                     Accept: 'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
                 },
             });
+            const manifest = Buffer.isBuffer(data)
+                ? readRegistryJson<RegistryManifestResponse>(
+                      data,
+                      MANIFEST_LIMIT,
+                      child,
+                  )
+                : data;
+            if (child) {
+                if (manifest && !manifest.mediaType)
+                    manifest.mediaType = child.mediaType;
+                descriptor = imageConfigDescriptor(manifest);
+                if (
+                    !Buffer.isBuffer(data) ||
+                    !descriptor ||
+                    manifest.mediaType !== child.mediaType ||
+                    child.digest !== manifestDigest
+                ) {
+                    return {};
+                }
+            }
             if (manifest && isNonContainerArtifact(manifest)) {
                 throw new UnsupportedArtifactError(
                     `Unsupported artifact: ${image.name}@${manifestDigest} is a non-container OCI artifact`,
@@ -1061,10 +1141,34 @@ export class Registry extends Component {
 
         assertValidOciDigest(configDigest);
 
-        const configBlob = await this.callRegistry<RegistryConfigBlobResponse>({
+        const data = await this.callRegistry<
+            RegistryConfigBlobResponse | Buffer
+        >({
             image,
             url: `${image.registry.url}/${image.name}/blobs/${configDigest}`,
+            ...(selection ? { rawLimit: CONFIG_LIMIT } : {}),
         });
+        if (selection) {
+            if (!Buffer.isBuffer(data)) return {};
+            const blob = readRegistryJson<RegistryConfigBlobResponse>(
+                data,
+                CONFIG_LIMIT,
+                descriptor,
+            );
+            return {
+                created:
+                    typeof blob?.created === 'string' &&
+                    Number.isFinite(Date.parse(blob.created))
+                        ? new Date(blob.created).toISOString()
+                        : undefined,
+                version:
+                    !selection.target.createdOnly &&
+                    matchesPlatform(image, blob)
+                        ? getImageVersion(selection.source, blob.config)
+                        : undefined,
+            };
+        }
+        const configBlob = data as RegistryConfigBlobResponse;
 
         const rawVersion =
             configBlob?.config?.Labels?.['org.opencontainers.image.version'];
@@ -1089,6 +1193,7 @@ export class Registry extends Component {
         url: string;
         method?: Method;
         headers?: any;
+        rawLimit?: number;
         resolveWithFullResponse: true;
     }): Promise<AxiosResponse<T>>;
 
@@ -1097,6 +1202,7 @@ export class Registry extends Component {
         url: string;
         method?: Method;
         headers?: any;
+        rawLimit?: number;
         resolveWithFullResponse?: false;
     }): Promise<T>;
 
@@ -1107,12 +1213,14 @@ export class Registry extends Component {
         headers = {
             Accept: 'application/json',
         },
+        rawLimit,
         resolveWithFullResponse = false,
     }: {
         image: ContainerImage;
         url: string;
         method?: Method;
         headers?: any;
+        rawLimit?: number;
         resolveWithFullResponse?: boolean;
     }): Promise<T | AxiosResponse<T>> {
         if (image?.registry?.url) {
@@ -1142,7 +1250,10 @@ export class Registry extends Component {
                     'User-Agent': getUserAgent(),
                     ...(headers || {}),
                 },
-                responseType: 'json',
+                responseType: rawLimit ? 'arraybuffer' : 'json',
+                ...(rawLimit
+                    ? { maxContentLength: rawLimit, timeout: 12000 }
+                    : {}),
             },
             this.configuration?.proxy,
         );
@@ -1165,11 +1276,15 @@ export class Registry extends Component {
                 });
                 return resolveWithFullResponse ? response : response.data;
             } catch (error: any) {
+                // Axios errors can contain the raw config and authorization headers.
+                const failure = rawLimit
+                    ? new Error('Registry image metadata unavailable')
+                    : error;
                 if (
                     error?.response?.status !== 429 ||
                     retry >= MAX_RATE_LIMIT_RETRIES
                 ) {
-                    throw error;
+                    throw failure;
                 }
 
                 const retryAfter = this.getRetryAfterMs(error);
@@ -1180,7 +1295,7 @@ export class Registry extends Component {
                     this.log.warn(
                         `Registry rate limited; Retry-After exceeds ${MAX_RETRY_AFTER_MS}ms, deferring until the next check`,
                     );
-                    throw error;
+                    throw failure;
                 }
 
                 const delay = retryAfter ?? this.getRateLimitBackoffMs(retry);

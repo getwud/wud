@@ -525,6 +525,39 @@ describe('Swarm Watcher - Service Discovery & Mapping', () => {
         );
     });
 
+    test('Swarm keeps verified versions across scans and drops them on a source change', async () => {
+        const Labels = {
+            'getwud.app/version.source': 'label:build',
+            'org.opencontainers.image.version': '9.0',
+            build: '8.0',
+        };
+        mockDocker.listServices.mockResolvedValue([
+            {
+                Spec: {
+                    Name: 'web',
+                    Labels,
+                    TaskTemplate: {
+                        ContainerSpec: {
+                            Image: 'nginx:1.0.0@sha256:' + 'a'.repeat(64),
+                        },
+                    },
+                },
+            },
+        ]);
+        const [current] = await watcher.getContainers();
+        expect(current.labels['wud.version.source']).toBe('label:build');
+        expect(current.image.version).toBeUndefined();
+        current.image.version = '1.0';
+        storeContainer.getContainer.mockReturnValue(current);
+        expect((await watcher.getContainers())[0].image.version).toBe('1.0');
+        Labels['getwud.app/version.source'] = 'env:VERSION';
+        expect(
+            (await watcher.getContainers())[0].image.version,
+        ).toBeUndefined();
+        delete Labels['getwud.app/version.source'];
+        expect((await watcher.getContainers())[0].image.version).toBe('9.0');
+    });
+
     test('should update and clear delayFrom on a stored service when the label changes', async () => {
         const service = (labels: Record<string, string>) => [
             {
