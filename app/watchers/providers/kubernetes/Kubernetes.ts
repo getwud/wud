@@ -1098,6 +1098,7 @@ export class Kubernetes extends Watcher {
                             imageToGetDigestFrom,
                             undefined,
                             selectVersion,
+                            { compareInstalled: !candidateTag },
                         );
                 } catch (e: any) {
                     if (isNonContainerArtifactError(e)) {

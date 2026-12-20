@@ -7,6 +7,7 @@ import type {
 } from '../model/container';
 import type Registry from '../registries/Registry';
 import type { RegistryManifest } from '../registries/Registry';
+import { isDigest } from '../registries/imageManifest';
 import { isOneshot } from '../runtime/mode';
 import { getContainer } from '../store/container';
 
@@ -29,6 +30,19 @@ export async function resolveLocalManifestDigest(
     if (!repo) {
         return { resolved: false };
     }
+    const installedMatch = remote?.installedManifestMatch;
+    // Keep the installed version lookup for orchestrators with a verified
+    // SHA-256 reference when the remote identity cannot supply a descriptor.
+    const needsInstalledVersion =
+        selectVersion === 'single-platform' &&
+        isDigest(repo) &&
+        installedMatch &&
+        remote.digest !== repo &&
+        !remote.versionTarget?.config;
+    if (installedMatch && !needsInstalledVersion) {
+        container.image.digest.value = remote.digest ?? repo;
+        return { resolved: true, installedDigest: remote };
+    }
     if (repo === remote?.indexDigest || repo === remote?.digest) {
         container.image.digest.value = remote?.digest;
         return { resolved: true, installedDigest: remote };
@@ -48,9 +62,20 @@ export async function resolveLocalManifestDigest(
         if (!local?.digest) {
             throw new Error('missing platform manifest digest');
         }
-        container.image.digest.value = local.digest;
+        // An immutable direct manifest may be served at its requested address
+        // while HEAD publishes another verified digest for comparison.
+        container.image.digest.value = installedMatch
+            ? (remote.digest ?? repo)
+            : (local.comparisonDigest ?? local.digest);
         return { resolved: true, installedDigest: local };
     } catch (error: unknown) {
+        // The extra request was only for selected metadata. Digest equality
+        // was already verified by the remote manifest response.
+        if (installedMatch) {
+            log.debug('Cannot verify installed image manifest metadata');
+            container.image.digest.value = remote.digest ?? repo;
+            return { resolved: true, installedDigest: remote };
+        }
         // Preserve the fallback for a missing immutable manifest, not for a
         // 404 during authentication or while resolving one of its child manifests.
         if (

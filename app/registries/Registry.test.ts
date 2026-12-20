@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { createHash } from 'node:crypto';
 import axios from 'axios';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
@@ -181,117 +182,107 @@ test('getImageManifestDigest should return digest for application/vnd.docker.dis
 test('getImageManifestDigest should return the manifest digest (not the config digest) for a single-platform application/vnd.docker.distribution.manifest.v2+json response', async () => {
     const registryMocked = new Registry();
     registryMocked.log = log;
-    const urlsCalled: string[] = [];
-    registryMocked.callRegistry = (options) => {
-        urlsCalled.push(options.url);
-        if (
-            options.headers.Accept ===
-            'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json'
-        ) {
-            // Realistic single-platform manifest: config.mediaType is a *config*
-            // media type, never the manifest's own media type.
-            return {
-                schemaVersion: 2,
-                mediaType:
-                    'application/vnd.docker.distribution.manifest.v2+json',
-                config: {
-                    digest: 'config_digest',
-                    mediaType: 'application/vnd.docker.container.image.v1+json',
-                },
-            };
-        }
-        if (
-            options.headers.Accept ===
-            'application/vnd.docker.distribution.manifest.v2+json'
-        ) {
-            return {
-                headers: {
-                    'docker-content-digest': 'manifest_digest',
-                },
-            };
-        }
-        throw new Error('Boom!');
-    };
+    const body = Buffer.from(
+        JSON.stringify({
+            schemaVersion: 2,
+            mediaType: 'application/vnd.docker.distribution.manifest.v2+json',
+            config: {
+                digest: 'sha256:configDigest',
+                mediaType: 'application/vnd.docker.container.image.v1+json',
+            },
+            layers: [],
+        }),
+    );
+    const digest = 'sha256:' + createHash('sha256').update(body).digest('hex');
+    const callRegistry = jest.fn(({ method }) =>
+        method === 'head'
+            ? { status: 200, headers: { 'docker-content-digest': digest } }
+            : { status: 200, headers: {}, data: body },
+    );
+    registryMocked.callRegistry = callRegistry;
     await expect(
         registryMocked.getImageManifestDigest({
             name: 'image',
             architecture: 'amd64',
             os: 'linux',
-            tag: {
-                value: 'tag',
-            },
-            registry: {
-                url: 'url',
-            },
+            tag: { value: 'tag' },
+            registry: { url: 'url' },
         }),
     ).resolves.toStrictEqual({
         version: 2,
-        digest: 'manifest_digest',
-        // Already known from the manifest just fetched, so resolving the image
-        // config later costs one request instead of two.
-        configDigest: 'config_digest',
+        digest,
+        configDigest: 'sha256:configDigest',
     });
-    // The confirmation request must be made against the reference we already
-    // fetched the manifest by (the tag here), never against the config digest.
-    expect(urlsCalled).toStrictEqual([
-        'url/image/manifests/tag',
-        'url/image/manifests/tag',
-    ]);
+    expect(callRegistry).toHaveBeenCalledTimes(2);
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+            url: 'url/image/manifests/' + 'tag',
+        }),
+    );
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+            method: 'head',
+            url: 'url/image/manifests/tag',
+            headers: {
+                Accept: 'application/vnd.docker.distribution.manifest.v2+json',
+            },
+        }),
+    );
 });
 
 test('getImageManifestDigest should resolve a manifest fetched directly by its own digest to that same digest', async () => {
     const registryMocked = new Registry();
     registryMocked.log = log;
-    const urlsCalled: string[] = [];
-    registryMocked.callRegistry = (options) => {
-        urlsCalled.push(options.url);
-        if (
-            options.headers.Accept ===
-            'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json'
-        ) {
-            return {
-                schemaVersion: 2,
-                mediaType: 'application/vnd.oci.image.manifest.v1+json',
-                config: {
-                    digest: 'config_digest',
-                    mediaType: 'application/vnd.oci.image.config.v1+json',
-                },
-            };
-        }
-        if (
-            options.headers.Accept ===
-            'application/vnd.oci.image.manifest.v1+json'
-        ) {
-            return {
-                headers: {
-                    'docker-content-digest': 'sha256:platformManifestDigest',
-                },
-            };
-        }
-        throw new Error('Boom!');
-    };
-    // This mirrors what Docker.ts does when re-resolving the container's local
-    // RepoDigest: it's already a leaf manifest digest, not a manifest-list digest.
+    const body = Buffer.from(
+        JSON.stringify({
+            schemaVersion: 2,
+            mediaType: 'application/vnd.oci.image.manifest.v1+json',
+            config: {
+                digest: 'sha256:configDigest',
+                mediaType: 'application/vnd.oci.image.config.v1+json',
+            },
+            layers: [],
+        }),
+    );
+    const digest = 'sha256:' + createHash('sha256').update(body).digest('hex');
+    const callRegistry = jest.fn(({ method }) =>
+        method === 'head'
+            ? { status: 200, headers: { 'docker-content-digest': digest } }
+            : { status: 200, headers: {}, data: body },
+    );
+    registryMocked.callRegistry = callRegistry;
     await expect(
         registryMocked.getImageManifestDigest(
             {
                 name: 'image',
-                architecture: 'arm64',
+                architecture: 'amd64',
                 os: 'linux',
                 tag: { value: 'latest' },
                 registry: { url: 'url' },
             },
-            'sha256:platformManifestDigest',
+            digest,
         ),
     ).resolves.toStrictEqual({
         version: 2,
-        digest: 'sha256:platformManifestDigest',
-        configDigest: 'config_digest',
+        digest,
+        configDigest: 'sha256:configDigest',
     });
-    expect(urlsCalled).toStrictEqual([
-        'url/image/manifests/sha256:platformManifestDigest',
-        'url/image/manifests/sha256:platformManifestDigest',
-    ]);
+    expect(callRegistry).toHaveBeenCalledTimes(2);
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+            url: 'url/image/manifests/' + digest,
+        }),
+    );
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+            method: 'head',
+            url: 'url/image/manifests/' + digest,
+        }),
+    );
 });
 
 test('getImageManifestDigest should return both leaf digest and indexDigest for a multi-arch index fetched by tag (fixes #1500)', async () => {
@@ -534,72 +525,31 @@ test('getImageManifestDigest should fallback child manifest mediaType when missi
 test('getImageManifestDigest should resolve single-platform manifest when mediaType is missing in payload body but present in Content-Type header', async () => {
     const registryMocked = new Registry();
     registryMocked.log = log;
-    let headAcceptHeader: string | undefined;
-    registryMocked.callRegistry = (options) => {
-        if (options.method === 'head') {
-            headAcceptHeader = options.headers?.Accept;
-            return {
-                headers: {
-                    'docker-content-digest': 'sha256:singlePlatformDigest',
-                },
-            };
-        }
-        return {
-            headers: {
-                'content-type': 'application/vnd.oci.image.manifest.v1+json',
-            },
-            data: {
-                schemaVersion: 2,
-                // mediaType omitted in body
-                config: {
-                    digest: 'sha256:configDigest',
-                    mediaType: 'application/vnd.oci.image.config.v1+json',
-                },
-                layers: [],
-            },
-        };
-    };
-
-    await expect(
-        registryMocked.getImageManifestDigest({
-            name: 'image',
-            architecture: 'amd64',
-            os: 'linux',
-            tag: { value: 'latest' },
-            registry: { url: 'url' },
-        }),
-    ).resolves.toStrictEqual({
-        version: 2,
-        digest: 'sha256:singlePlatformDigest',
-        configDigest: 'sha256:configDigest',
-    });
-    expect(headAcceptHeader).toBe('application/vnd.oci.image.manifest.v1+json');
-});
-
-test('getImageManifestDigest should resolve single-platform manifest by structural inference when mediaType is missing in payload body and headers', async () => {
-    const registryMocked = new Registry();
-    registryMocked.log = log;
-    let headAcceptHeader: string | undefined;
-    registryMocked.callRegistry = (options) => {
-        if (options.method === 'head') {
-            headAcceptHeader = options.headers?.Accept;
-            return {
-                headers: {
-                    'docker-content-digest': 'sha256:singlePlatformDigest',
-                },
-            };
-        }
-        // Direct object payload with no headers
-        return {
+    const body = Buffer.from(
+        JSON.stringify({
             schemaVersion: 2,
+
             config: {
                 digest: 'sha256:configDigest',
                 mediaType: 'application/vnd.oci.image.config.v1+json',
             },
             layers: [],
-        };
-    };
-
+        }),
+    );
+    const digest = 'sha256:' + createHash('sha256').update(body).digest('hex');
+    const callRegistry = jest.fn(({ method }) =>
+        method === 'head'
+            ? { status: 200, headers: { 'docker-content-digest': digest } }
+            : {
+                  status: 200,
+                  headers: {
+                      'content-type':
+                          'application/vnd.oci.image.manifest.v1+json',
+                  },
+                  data: body,
+              },
+    );
+    registryMocked.callRegistry = callRegistry;
     await expect(
         registryMocked.getImageManifestDigest({
             name: 'image',
@@ -610,10 +560,75 @@ test('getImageManifestDigest should resolve single-platform manifest by structur
         }),
     ).resolves.toStrictEqual({
         version: 2,
-        digest: 'sha256:singlePlatformDigest',
+        digest,
         configDigest: 'sha256:configDigest',
     });
-    expect(headAcceptHeader).toBe('application/vnd.oci.image.manifest.v1+json');
+    expect(callRegistry).toHaveBeenCalledTimes(2);
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+            url: 'url/image/manifests/' + 'latest',
+        }),
+    );
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+            method: 'head',
+            url: 'url/image/manifests/latest',
+            headers: { Accept: 'application/vnd.oci.image.manifest.v1+json' },
+        }),
+    );
+});
+
+test('getImageManifestDigest should resolve single-platform manifest by structural inference when mediaType is missing in payload body and headers', async () => {
+    const registryMocked = new Registry();
+    registryMocked.log = log;
+    const body = Buffer.from(
+        JSON.stringify({
+            schemaVersion: 2,
+
+            config: {
+                digest: 'sha256:configDigest',
+                mediaType: 'application/vnd.oci.image.config.v1+json',
+            },
+            layers: [],
+        }),
+    );
+    const digest = 'sha256:' + createHash('sha256').update(body).digest('hex');
+    const callRegistry = jest.fn(({ method }) =>
+        method === 'head'
+            ? { status: 200, headers: { 'docker-content-digest': digest } }
+            : { status: 200, headers: {}, data: body },
+    );
+    registryMocked.callRegistry = callRegistry;
+    await expect(
+        registryMocked.getImageManifestDigest({
+            name: 'image',
+            architecture: 'amd64',
+            os: 'linux',
+            tag: { value: 'latest' },
+            registry: { url: 'url' },
+        }),
+    ).resolves.toStrictEqual({
+        version: 2,
+        digest,
+        configDigest: 'sha256:configDigest',
+    });
+    expect(callRegistry).toHaveBeenCalledTimes(2);
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+            url: 'url/image/manifests/' + 'latest',
+        }),
+    );
+    expect(callRegistry).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+            method: 'head',
+            url: 'url/image/manifests/latest',
+            headers: { Accept: 'application/vnd.oci.image.manifest.v1+json' },
+        }),
+    );
 });
 
 test('getImageManifestDigest should return digest for application/vnd.docker.container.image.v1+json', async () => {

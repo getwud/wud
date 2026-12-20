@@ -269,6 +269,37 @@ describe('imageConfig watcher helper', () => {
             expect(result.created).toBe('2026-11-08T09:00:00Z');
         });
 
+        test('does not reuse metadata from a different direct manifest under the same tag', async () => {
+            jest.mocked(storeContainer.getContainer).mockReturnValue({
+                result: {
+                    tag: '1.1.0',
+                    digest: 'sha256:old',
+                    created: '2026-01-01T00:00:00Z',
+                    version: '1.1.0',
+                },
+            } as ReturnType<typeof storeContainer.getContainer>);
+            mockRegistry.getImageConfig.mockResolvedValue({
+                created: '2026-02-01T00:00:00Z',
+                version: '1.1.1',
+            });
+            const result = {};
+            await resolveCandidateConfig({
+                registryProvider: mockRegistry,
+                container: mockContainer,
+                candidateTag: '1.1.0',
+                candidateRemoteDigest: {
+                    version: 2,
+                    digest: 'sha256:new',
+                    configDigest: 'sha256:config',
+                },
+                result,
+            });
+            expect(result).toEqual({
+                created: '2026-02-01T00:00:00Z',
+                version: '1.1.1',
+            });
+        });
+
         test('should assign candidateRemoteDigest.created if present', async () => {
             const result: any = {};
             await resolveCandidateConfig({
