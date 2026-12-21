@@ -72,7 +72,7 @@ flowchart LR
 - ⚡ **Registry Webhooks**: [Registry push notifications](website/docs/configuration/registries/webhooks.md), including GitLab Self-Managed, immediately check matching watched images while preserving existing labels and trigger policies.
 - 🔎 **Central Digest Configuration**: [Enable digest watching for selected Docker containers](website/docs/configuration/watchers/README.md#central-digest-configuration) by name with `CONTAINERDIGESTS`, while preserving container label precedence.
 - 🔎 **Central Tag Filters**: [Configure tag filters for selected Docker containers](website/docs/configuration/watchers/README.md#central-tag-filters) by name with `CONTAINERTAGS`.
-- 🏷️ [Choose an image version source](website/docs/configuration/watchers/labels.md#image-version-source) per container with `wud.version.source` when the publisher stores the version in an image label or environment variable.
+- 🏷️ [Choose an image version source](website/docs/configuration/watchers/labels.md#image-version-source) per container with `wud.version.source` to read an image label, a built-in environment variable or a SemVer tag with a matching digest.
 - 🏷️ **SemVer & Tag Filtering**  
   Flexible versioning strategies: target `semver` (major, minor, patch), match custom regular expressions, pin versions, or define include/exclude tag rules.
 - 🖥️ **Interactive Web UI & REST API**  

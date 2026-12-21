@@ -80,7 +80,11 @@ import {
 } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
-import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import {
+    prepareVersionSource,
+    resolveCandidateConfig,
+    resolveDigestConfig,
+} from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
     wudVersionSource,
@@ -910,6 +914,10 @@ export class Nomad extends Watcher {
     // ─── Version lookup & Tag filtering ───────────────────────────────────────
 
     async findNewVersion(container: Container, logContainer: any) {
+        const selectVersion =
+            prepareVersionSource(container) !== undefined
+                ? 'single-platform'
+                : false;
         let registryProvider;
         try {
             registryProvider = getRegistry(container.image.registry.name);
@@ -957,10 +965,6 @@ export class Nomad extends Watcher {
             logContainer,
         );
 
-        const selectVersion =
-            container.labels?.[wudVersionSource] !== undefined
-                ? 'single-platform'
-                : false;
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
             await resolveCandidateTag(
                 registryProvider,

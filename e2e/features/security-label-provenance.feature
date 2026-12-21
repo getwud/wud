@@ -28,6 +28,12 @@ Feature: Docker image label provenance and hook execution hardening
       | env:APP_VERSION           | wud_sec_e2e_watchon_crosshook  | 4.8.1     | 4.8.2     |
       | label:com.example.version | wud_sec_e2e_watchon_wudtarget  | 7.3.0     | 7.4.0     |
 
+  Scenario: SemVer aliases identify a digest update even when only stable is watched
+    Given the isolated security E2E sandbox is running
+    When I query the security WUD containers API
+    Then the security WUD container wud_sec_e2e_watchon_stable should have an available update to stable
+    And the security WUD container wud_sec_e2e_watchon_stable should have image version 1.0.0 and result version 2.0.0
+
   Scenario: Image-baked exec hooks are never executed on update and are not promoted on recreate
     Given the isolated security E2E sandbox is running
     When I trigger Docker update sec for security WUD container wud_sec_e2e_watchon_baked

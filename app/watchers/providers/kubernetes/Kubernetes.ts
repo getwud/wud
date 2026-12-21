@@ -63,7 +63,11 @@ import {
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
-import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import {
+    prepareVersionSource,
+    resolveCandidateConfig,
+    resolveDigestConfig,
+} from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
     wudVersionSource,
@@ -1031,6 +1035,10 @@ export class Kubernetes extends Watcher {
      * Mirrors Docker.findNewVersion().
      */
     async findNewVersion(container: Container, logContainer: any) {
+        const selectVersion =
+            prepareVersionSource(container) !== undefined
+                ? 'single-platform'
+                : false;
         let registryProvider;
         try {
             registryProvider = getRegistry(container.image.registry.name);
@@ -1083,10 +1091,6 @@ export class Kubernetes extends Watcher {
             logContainer,
         );
 
-        const selectVersion =
-            container.labels?.[wudVersionSource] !== undefined
-                ? 'single-platform'
-                : false;
         const currentImage =
             !selectVersion ||
             (container.image.id?.endsWith('@' + container.image.digest.repo) &&
