@@ -188,7 +188,11 @@ export async function resolveCandidateConfig(
         (prev) =>
             Boolean(
                 (prev.digest && prev.digest === candidateRemoteDigest.digest) ||
-                (prev.tag === candidateTag && prev.created !== undefined),
+                // Keep tag-only legacy cache rows, but never reuse metadata
+                // known to belong to a different manifest digest.
+                (!prev.digest &&
+                    prev.tag === candidateTag &&
+                    prev.created !== undefined),
             ),
         logContainer,
         candidateRemoteDigest.versionTarget,

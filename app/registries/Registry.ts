@@ -1,3 +1,4 @@
+import { isArrayBuffer } from 'node:util/types';
 import axios, {
     AxiosRequestConfig,
     Method,
@@ -17,6 +18,7 @@ import {
     VersionTarget,
     imageConfigDescriptor,
     isDigest,
+    matchesManifestDigest,
     matchesPlatform,
     parseRegistryJson,
     readRegistryJson,
@@ -43,6 +45,10 @@ export interface RegistryPushHint {
 }
 
 export interface RegistryManifest {
+    /** Installed-byte comparison proof; never a registry address. */
+    installedManifestMatch?: true;
+    /** Verified HEAD identity for comparison; use digest to address the manifest. */
+    comparisonDigest?: string;
     digest?: string;
     indexDigest?: string;
     version?: number;
@@ -896,12 +902,12 @@ export class Registry extends Component {
         image: ContainerImage,
         digest?: string,
         selectVersion: boolean | 'single-platform' = false,
+        options?: { compareInstalled?: boolean },
     ): Promise<RegistryManifest> {
         if (selectVersion && digest) assertValidOciDigest(digest);
         const tagOrDigest = digest || image.tag.value;
         let manifestDigestFound;
         let manifestMediaType;
-        let configDigestFound;
         this.log.debug(
             `${this.getId()} - Get ${image.name}:${tagOrDigest} manifest`,
         );
@@ -913,24 +919,21 @@ export class Registry extends Component {
                 Accept: MANIFEST_ACCEPT,
             },
             resolveWithFullResponse: true,
+            responseType: 'arraybuffer',
             ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
         });
+        const body = response?.data ?? response;
+        const raw = Buffer.isBuffer(body) ? body : undefined;
         const responseManifests: RegistryManifestResponse = selectVersion
-            ? readRegistryJson(response.data, MANIFEST_LIMIT)
-            : response && response.data
-              ? response.data
-              : response;
+            ? readRegistryJson(body, MANIFEST_LIMIT)
+            : raw
+              ? parseRegistryJson(raw.toString('utf8').replace(/^\uFEFF/, ''))
+              : body;
         const rootContentDigest =
             response && response.headers
                 ? response.headers['docker-content-digest']
                 : undefined;
         if (responseManifests) {
-            // Legacy history can carry the complete image environment.
-            if (!selectVersion && responseManifests.schemaVersion !== 1) {
-                log.debug(
-                    `Found manifests [${JSON.stringify(responseManifests)}]`,
-                );
-            }
             if (isNonContainerArtifact(responseManifests)) {
                 this.log.debug(
                     `${this.getId()} - Manifest for ${image.name}:${tagOrDigest} is a non-container OCI artifact`,
@@ -1043,20 +1046,78 @@ export class Registry extends Component {
                     effectiveMediaType ===
                         'application/vnd.oci.image.manifest.v1+json'
                 ) {
-                    // Single-platform manifest (no list/index) => the reference
-                    // we already fetched it by (tag or digest) *is* the manifest
-                    // identifier. Do not use responseManifests.config.digest here;
-                    // that's the digest of the config blob, not of the manifest,
-                    // and is not a valid value to re-request a manifest with.
-                    log.debug(
-                        `Manifest found with [reference=${tagOrDigest}, mediaType=${effectiveMediaType}]`,
+                    if (response.status !== 200 || !raw) {
+                        throw new Error(
+                            'Direct manifest GET requires HTTP 200 and raw bytes',
+                        );
+                    }
+                    const installedManifestMatch =
+                        !digest &&
+                        image.digest?.watch &&
+                        matchesManifestDigest(raw, image.digest.repo);
+                    const comparisonOnly = Boolean(
+                        installedManifestMatch &&
+                        options?.compareInstalled &&
+                        !selectVersion,
                     );
-                    manifestDigestFound = tagOrDigest;
-                    manifestMediaType = effectiveMediaType;
-                    // This response IS the platform manifest, so its config
-                    // digest is already known; remember it so callers wanting
-                    // the config blob need not re-fetch the manifest.
-                    configDigestFound = responseManifests.config?.digest;
+                    const verifiedGetDigest = matchesManifestDigest(
+                        raw,
+                        rootContentDigest,
+                    )
+                        ? rootContentDigest
+                        : undefined;
+                    const configDigest = responseManifests.config?.digest;
+                    const direct: RegistryManifest = {
+                        version: 2,
+                        ...(configDigest ? { configDigest } : {}),
+                        ...(installedManifestMatch
+                            ? { installedManifestMatch: true }
+                            : {}),
+                    };
+                    // Reuse the installed identity only when the registry advertises
+                    // that exact digest for the verified bytes. Otherwise retain HEAD.
+                    const resolved =
+                        comparisonOnly &&
+                        verifiedGetDigest &&
+                        verifiedGetDigest === image.digest.repo
+                            ? verifiedGetDigest
+                            : await this.resolveDirectManifestDigest(
+                                  image,
+                                  tagOrDigest,
+                                  effectiveMediaType,
+                                  raw,
+                                  digest,
+                                  verifiedGetDigest,
+                                  comparisonOnly,
+                                  Boolean(selectVersion),
+                              );
+                    // An explicit successful GET established this exact route.
+                    // Another digest for the same bytes may not be routable.
+                    if (resolved) {
+                        direct.digest = digest ?? resolved;
+                        if (digest && resolved !== digest) {
+                            direct.comparisonDigest = resolved;
+                        }
+                    }
+                    if (selectVersion && resolved) {
+                        direct.versionTarget = versionTarget(
+                            image,
+                            raw,
+                            {
+                                ...responseManifests,
+                                mediaType:
+                                    responseManifests.mediaType ||
+                                    getHeaderContentType(response.headers),
+                            },
+                            resolved,
+                            rootContentDigest,
+                            digest,
+                        );
+                    }
+                    this.log.debug(
+                        `Direct manifest resolved [digest=${direct.digest ?? 'unavailable'}, version=2]`,
+                    );
+                    return direct;
                 }
             } else if (responseManifests.schemaVersion === 1) {
                 log.debug('Manifests found with schemaVersion = 1');
@@ -1103,11 +1164,6 @@ export class Registry extends Component {
                     digest: resolvedDigest,
                     version: 2,
                     ...(indexDigest ? { indexDigest } : {}),
-                    // Only present when the fetched manifest carried it, i.e.
-                    // not for a multi-arch index.
-                    ...(configDigestFound
-                        ? { configDigest: configDigestFound }
-                        : {}),
                 };
                 if (selectVersion) {
                     manifestFound.versionTarget = versionTarget(
@@ -1156,6 +1212,70 @@ export class Registry extends Component {
         }
         // Empty result...
         throw new Error('Unexpected error; no manifest found');
+    }
+
+    private async resolveDirectManifestDigest(
+        image: ContainerImage,
+        reference: string,
+        mediaType: string,
+        raw: Buffer,
+        requestedDigest: string | undefined,
+        verifiedGetDigest: string | undefined,
+        comparisonOnly: boolean,
+        selectVersion: boolean,
+    ): Promise<string | undefined> {
+        if (requestedDigest && !matchesManifestDigest(raw, requestedDigest)) {
+            throw new Error(
+                'Direct manifest requested digest does not match the GET body',
+            );
+        }
+        const head = await this.callRegistry({
+            image,
+            method: 'head',
+            ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
+            url: `${image.registry.url}/${image.name}/manifests/${reference}`,
+            headers: { Accept: mediaType },
+            resolveWithFullResponse: true,
+        });
+        if (head.status !== 200) {
+            throw new Error('Direct manifest HEAD requires HTTP 200');
+        }
+        const headDigest = head.headers?.['docker-content-digest'];
+        if (!headDigest) {
+            if (requestedDigest) return requestedDigest;
+            if (verifiedGetDigest) {
+                // A verified GET header proves content identity, not that this
+                // registry will serve a follow-up request at that address.
+                const confirmation = await this.callRegistry<Buffer>({
+                    image,
+                    url: `${image.registry.url}/${image.name}/manifests/${verifiedGetDigest}`,
+                    headers: { Accept: mediaType },
+                    responseType: 'arraybuffer',
+                    ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
+                    resolveWithFullResponse: true,
+                });
+                if (
+                    confirmation.status !== 200 ||
+                    !Buffer.isBuffer(confirmation.data) ||
+                    !confirmation.data.equals(raw)
+                ) {
+                    throw new Error(
+                        'Direct manifest fallback digest address does not match the GET body',
+                    );
+                }
+                return verifiedGetDigest;
+            }
+            if (comparisonOnly) return undefined;
+            throw new Error(
+                'Direct manifest has no verifiable digest in GET or HEAD',
+            );
+        }
+        if (!matchesManifestDigest(raw, headDigest)) {
+            throw new Error(
+                'Direct manifest HEAD digest does not match the GET body',
+            );
+        }
+        return headDigest;
     }
 
     /**
@@ -1285,6 +1405,7 @@ export class Registry extends Component {
         url: string;
         method?: Method;
         headers?: any;
+        responseType?: 'json' | 'arraybuffer';
         rawLimit?: number;
         alias?: boolean;
         resolveWithFullResponse: true;
@@ -1295,6 +1416,7 @@ export class Registry extends Component {
         url: string;
         method?: Method;
         headers?: any;
+        responseType?: 'json' | 'arraybuffer';
         rawLimit?: number;
         resolveWithFullResponse?: false;
     }): Promise<T>;
@@ -1306,6 +1428,7 @@ export class Registry extends Component {
         headers = {
             Accept: 'application/json',
         },
+        responseType = 'json',
         rawLimit,
         alias,
         resolveWithFullResponse = false,
@@ -1314,6 +1437,7 @@ export class Registry extends Component {
         url: string;
         method?: Method;
         headers?: any;
+        responseType?: 'json' | 'arraybuffer';
         rawLimit?: number;
         alias?: boolean;
         resolveWithFullResponse?: boolean;
@@ -1345,7 +1469,7 @@ export class Registry extends Component {
                     'User-Agent': getUserAgent(),
                     ...(headers || {}),
                 },
-                responseType: rawLimit ? 'arraybuffer' : 'json',
+                responseType: rawLimit ? 'arraybuffer' : responseType,
                 // Alias lookups have a strict request budget, including redirects and retries.
                 ...(alias
                     ? {
@@ -1377,6 +1501,23 @@ export class Registry extends Component {
                         this.observePrometheusSummaryTags(start);
                     }
                 });
+                // Axios adapters can return an ArrayBuffer or a view instead of a
+                // Node Buffer. Only the view's own byte range is the response.
+                if (axiosOptions.responseType === 'arraybuffer') {
+                    const data = response.data;
+                    if (isArrayBuffer(data)) {
+                        response.data = Buffer.from(data) as T;
+                    } else if (
+                        !Buffer.isBuffer(data) &&
+                        ArrayBuffer.isView(data)
+                    ) {
+                        response.data = Buffer.from(
+                            data.buffer,
+                            data.byteOffset,
+                            data.byteLength,
+                        ) as T;
+                    }
+                }
                 return resolveWithFullResponse ? response : response.data;
             } catch (error: any) {
                 // Axios errors can contain the raw config and authorization headers.

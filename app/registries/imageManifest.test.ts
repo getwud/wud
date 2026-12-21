@@ -75,6 +75,7 @@ function digest(data: Buffer) {
 }
 function response(data: Buffer, hash = digest(data)) {
     request.mockResolvedValueOnce({
+        status: 200,
         data,
         headers: { 'docker-content-digest': hash },
     });
@@ -142,6 +143,7 @@ test('bind the selected setting to GET and HEAD and reuse the single-platform co
 test('use the HTTP manifest type when omitted from the body', async () => {
     const data = json({ ...manifest, mediaType: undefined });
     request.mockResolvedValueOnce({
+        status: 200,
         data,
         headers: {
             'content-type': mediaType,
@@ -224,17 +226,40 @@ test.each([
 test('reject a tag race or changed pinned root without fetching a blob', async () => {
     response(raw);
     response(blob);
-    expect((await candidate()).version).toBeUndefined();
+    await expect(candidate()).rejects.toThrow(/HEAD digest does not match/);
     expect(request).toHaveBeenCalledTimes(2);
+
     response(raw);
-    response(raw);
-    const pinned = await registry.getImageManifestDigest(
-        image,
-        digest(blob),
-        true,
-    );
-    expect(pinned.versionTarget).toBeUndefined();
+    await expect(
+        registry.getImageManifestDigest(image, digest(blob), true),
+    ).rejects.toThrow(/requested digest does not match/);
+    expect(request).toHaveBeenCalledTimes(3);
 });
+
+test.each(['sha256', 'sha512'] as const)(
+    'selected digest comparisons keep the verifiable HEAD route (%s)',
+    async (headAlgorithm) => {
+        const other = headAlgorithm === 'sha256' ? 'sha512' : 'sha256';
+        const hash = (algorithm: 'sha256' | 'sha512') =>
+            algorithm + ':' + createHash(algorithm).update(raw).digest('hex');
+        response(raw, hash(other));
+        response(raw, hash(headAlgorithm));
+        const result = await registry.getImageManifestDigest(
+            { ...image, digest: { watch: true, repo: hash(other) } },
+            undefined,
+            true,
+            { compareInstalled: true },
+        );
+        expect(result).toMatchObject({
+            digest: hash(headAlgorithm),
+            configDigest: descriptor.digest,
+            installedManifestMatch: true,
+        });
+        expect(request).toHaveBeenCalledTimes(2);
+        // Keep the existing stricter SHA256-only versionTarget checks unchanged.
+        expect(result.versionTarget).toBeUndefined();
+    },
+);
 
 test('reject a wrong platform even when all bytes match', async () => {
     const data = json({ ...platform, architecture: 'arm64', config });

@@ -28,8 +28,21 @@ export function isDigest(value: unknown): value is string {
     return typeof value === 'string' && /^sha256:[0-9a-f]{64}$/.test(value);
 }
 
-function sha256(raw: Buffer): string {
-    return 'sha256:' + createHash('sha256').update(raw).digest('hex');
+function contentDigest(raw: Buffer, algorithm: 'sha256' | 'sha512'): string {
+    return algorithm + ':' + createHash(algorithm).update(raw).digest('hex');
+}
+
+/** Content comparison only; do not broaden the descriptor/version-source policy. */
+export function matchesManifestDigest(
+    raw: Buffer,
+    value: unknown,
+): value is string {
+    if (isDigest(value)) return value === contentDigest(raw, 'sha256');
+    return (
+        typeof value === 'string' &&
+        /^sha512:[0-9a-f]{128}$/.test(value) &&
+        value === contentDigest(raw, 'sha512')
+    );
 }
 
 export function readRegistryJson<T>(
@@ -41,7 +54,7 @@ export function readRegistryJson<T>(
         !Buffer.isBuffer(raw) ||
         raw.length > limit ||
         (expected &&
-            (expected.digest !== sha256(raw) ||
+            (expected.digest !== contentDigest(raw, 'sha256') ||
                 (expected.size !== undefined && expected.size !== raw.length)))
     ) {
         throw new Error('Invalid image metadata');
@@ -108,7 +121,7 @@ export function versionTarget(
     root?: string,
     requested?: string,
 ): VersionTarget | undefined {
-    const actual = sha256(raw);
+    const actual = contentDigest(raw, 'sha256');
     if (
         !isDigest(resolved) ||
         (requested && requested !== actual) ||
