@@ -10,6 +10,9 @@ import type { RegistryManifest } from '../registries/Registry';
 import { isDigest } from '../registries/imageManifest';
 import { isOneshot } from '../runtime/mode';
 import { getContainer } from '../store/container';
+import { tagSemverSource, wudVersionSource } from '../model/versionSource';
+import { MissingManifestError } from '../registries/imageManifest';
+import { resolveDigestConfig } from './imageConfig';
 
 export interface LocalManifestDigestResult {
     resolved: boolean;
@@ -79,11 +82,12 @@ export async function resolveLocalManifestDigest(
         // Preserve the fallback for a missing immutable manifest, not for a
         // 404 during authentication or while resolving one of its child manifests.
         if (
-            isAxiosError(error) &&
-            error.response?.status === 404 &&
-            error.config?.method?.toLowerCase() === 'get' &&
-            error.config.url ===
-                `${image.registry.url}/${image.name}/manifests/${repo}`
+            (error instanceof MissingManifestError && error.digest === repo) ||
+            (isAxiosError(error) &&
+                error.response?.status === 404 &&
+                error.config?.method?.toLowerCase() === 'get' &&
+                error.config.url ===
+                    `${image.registry.url}/${image.name}/manifests/${repo}`)
         ) {
             container.image.digest.value = repo;
             return { resolved: true, installedDigest: remote };
@@ -95,6 +99,19 @@ export async function resolveLocalManifestDigest(
         log.warn(message);
         // Keep an independently resolved tag update actionable. The digest
         // failure is logged, but a container error would also block tag triggers.
+        if (
+            candidateTag &&
+            container.labels?.[wudVersionSource] === tagSemverSource
+        ) {
+            await resolveDigestConfig({
+                registryProvider: registry,
+                container,
+                imageToGetDigestFrom: image,
+                remoteDigest: remote,
+                result,
+                logContainer: log,
+            });
+        }
         if (!candidateTag) {
             container.error = { message };
             // Keep an already-detected remote identity, not a local comparison.

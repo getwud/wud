@@ -5,6 +5,13 @@ import type { RegistryManifestResponse } from './Registry';
 export const MANIFEST_LIMIT = 4 * 1024 * 1024;
 export const CONFIG_LIMIT = 2 * 1024 * 1024;
 
+/** Preserve the missing immutable manifest signal without an Axios request or body. */
+export class MissingManifestError extends Error {
+    constructor(readonly digest: string) {
+        super('Registry manifest not found');
+    }
+}
+
 export interface Descriptor {
     digest: string;
     mediaType: string;

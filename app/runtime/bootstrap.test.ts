@@ -1,5 +1,9 @@
 // @ts-nocheck
-import { bootstrap } from './bootstrap';
+import { bootstrap, scheduleSelfUpdateCleanup } from './bootstrap';
+
+jest.mock('../triggers/providers/docker/self', () => ({
+    cleanupSelfUpdateHelper: jest.fn().mockResolvedValue(false),
+}));
 
 jest.mock('../store', () => ({
     store: {
@@ -18,6 +22,7 @@ jest.mock('../prometheus', () => ({
 jest.mock('../registry', () => ({
     init: jest.fn().mockResolvedValue(undefined),
     registerComponents: jest.fn().mockResolvedValue(undefined),
+    getState: jest.fn(() => ({ trigger: {}, watcher: {} })),
 }));
 
 jest.mock('../api', () => ({
@@ -96,5 +101,68 @@ describe('bootstrap', () => {
         expect(prometheus.init).not.toHaveBeenCalled();
         expect(registry.init).not.toHaveBeenCalled();
         expect(api.init).not.toHaveBeenCalled();
+    });
+
+    test('scheduleSelfUpdateCleanup skips cleanup when no trigger has selfupdate enabled', async () => {
+        const registry = await import('../registry');
+        const { cleanupSelfUpdateHelper } =
+            await import('../triggers/providers/docker/self');
+
+        registry.getState.mockReturnValue({
+            trigger: {
+                'docker.local': { configuration: { selfupdate: false } },
+            },
+            watcher: {
+                'docker.local': {
+                    type: 'docker',
+                    dockerApi: {},
+                    log: {},
+                },
+            },
+        });
+
+        const tasks = scheduleSelfUpdateCleanup();
+        expect(tasks).toEqual([]);
+        expect(cleanupSelfUpdateHelper).not.toHaveBeenCalled();
+    });
+
+    test('scheduleSelfUpdateCleanup schedules cleanup on Docker watchers with prune and timeout', async () => {
+        const registry = await import('../registry');
+        const { cleanupSelfUpdateHelper } =
+            await import('../triggers/providers/docker/self');
+
+        const dockerApi = { id: 'mock-docker-api' };
+        const watcherLog = { info: jest.fn() };
+        registry.getState.mockReturnValue({
+            trigger: {
+                'docker.local': {
+                    configuration: {
+                        selfupdate: true,
+                        prune: true,
+                        selfupdatetimeout: 90_000,
+                    },
+                },
+            },
+            watcher: {
+                'docker.local': {
+                    type: 'docker',
+                    dockerApi,
+                    log: watcherLog,
+                },
+                'kubernetes.cluster': {
+                    type: 'kubernetes',
+                    log: watcherLog,
+                },
+            },
+        });
+
+        const tasks = scheduleSelfUpdateCleanup();
+        expect(tasks).toHaveLength(1);
+        await Promise.all(tasks);
+        expect(cleanupSelfUpdateHelper).toHaveBeenCalledWith(
+            dockerApi,
+            watcherLog,
+            { prune: true, maxWaitMs: 120_000 },
+        );
     });
 });

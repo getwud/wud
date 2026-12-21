@@ -87,6 +87,47 @@ subjects:
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAY"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `30s`, `10m`, `24h`, `3d`, `1w`)">
+    Cool-down period before considering an update available for discovered workloads
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYFROM"
+    type="string"
+    required={false}
+    defaultValue="created"
+    supported="`created`, `detected`">
+    Start of the cool-down period: image creation date (`created`) or first detection by WUD (`detected`)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYMAJOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `24h`, `7d`, `14d`)">
+    Cool-down period specifically for SemVer **major** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYMINOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `12h`, `3d`, `1w`)">
+    Cool-down period specifically for SemVer **minor** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYPATCH"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `6h`, `1d`)">
+    Cool-down period specifically for SemVer **patch** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_KUBERNETES_{name}_JITTER"
     type="integer"
     required={false}

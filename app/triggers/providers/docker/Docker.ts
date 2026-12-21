@@ -22,6 +22,7 @@ import {
 import {
     SELF_UPDATE_HELPER_NAME,
     SELF_UPDATE_PAYLOAD_ENV,
+    SELF_UPDATE_PRUNE_LABEL,
     SelfUpdatePayload,
     getSelfContainerId,
     isSelfContainer,
@@ -1423,10 +1424,11 @@ class Docker extends Trigger {
             };
         }
 
-        // A fixed name, plus removing the previous helper first, keeps exactly
-        // one helper container around. It is deliberately not auto-removed: if
-        // a self-update fails, its logs are the only record of what happened,
-        // and WUD is not running to capture them.
+        // A fixed name, plus removing any previous helper first, keeps at most
+        // one helper container around. AutoRemove stays false so that if a
+        // self-update fails, its logs remain available for diagnostics; on
+        // success, the newly started WUD container removes the exited helper
+        // (and prunes the previous image when `prune` is enabled).
         const helperName = SELF_UPDATE_HELPER_NAME;
         try {
             await dockerApi
@@ -1444,7 +1446,12 @@ class Docker extends Trigger {
         const helperCreateOptions: Dockerode.ContainerCreateOptions = {
             name: helperName,
             Image: currentContainerSpec.Image,
-            Labels: { 'wud.watch': 'false' },
+            Labels: {
+                'wud.watch': 'false',
+                ...(this.configuration.prune
+                    ? { [SELF_UPDATE_PRUNE_LABEL]: 'true' }
+                    : {}),
+            },
             Env: [`${SELF_UPDATE_PAYLOAD_ENV}=${JSON.stringify(payload)}`],
             // The helper does not serve HTTP, so the image healthcheck (which
             // curls the API) would only ever mark it unhealthy.

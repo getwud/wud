@@ -1147,11 +1147,20 @@ components:
                 delay:
                     type: string
                     description: Cool-down duration before update is considered available (e.g. 3d, 24h)
+                delayPatch:
+                    type: string
+                    description: Cool-down duration specifically for SemVer patch updates (e.g. 0s, 6h, 1d). Falls back to `delay` when unset.
+                delayMinor:
+                    type: string
+                    description: Cool-down duration specifically for SemVer minor updates (e.g. 24h, 3d). Falls back to `delay` when unset.
+                delayMajor:
+                    type: string
+                    description: Cool-down duration specifically for SemVer major updates (e.g. 7d, 14d). Falls back to `delay` when unset.
                 delayFrom:
                     type: string
                     enum: [created, detected]
                     description: |
-                        Where the cool-down starts (`WUD_WATCHER_{name}_DELAYFROM` / `wud.watch.delay.from`).
+                        Where the cool-down starts (`WUD_WATCHER_{name}_DELAYFROM` / `wud.watch.delay.from`) for `delay`, `delayPatch`, `delayMinor`, and `delayMajor`.
                         `created` (default when unset) uses `result.created`; `detected` uses `result.detectedAt`.
                 isCoolingDown:
                     type: boolean
@@ -1181,8 +1190,9 @@ components:
                             type: string
                             description: |
                                 The installed image version when available. An explicit
-                                `wud.version.source` selects a static image label or environment
-                                setting and leaves the version unset if it cannot be verified.
+                                `wud.version.source` selects a static image label, environment
+                                setting or verified stable SemVer tag alias (`tag:semver`).
+                                The version stays unset if the selection cannot be verified.
                         upstream:
                             type: object
                             description: |

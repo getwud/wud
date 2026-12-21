@@ -34,6 +34,9 @@ import {
     KEY_STACK,
     KEY_WATCH_DELAY,
     KEY_TAG_DELAY,
+    KEY_WATCH_DELAY_PATCH,
+    KEY_WATCH_DELAY_MINOR,
+    KEY_WATCH_DELAY_MAJOR,
     KEY_WATCH_DELAY_FROM,
     getLabelValue,
 } from './label';
@@ -58,8 +61,12 @@ import {
 } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher from '../../Watcher';
-import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
+import {
+    prepareVersionSource,
+    resolveCandidateConfig,
+    resolveDigestConfig,
+} from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
     wudVersionSource,
@@ -80,6 +87,11 @@ export interface SwarmWatcherConfiguration extends ComponentConfiguration {
     watchdigestdefault?: boolean;
     watchatstart: boolean;
     stacks: string[];
+    delay?: string;
+    delaypatch?: string;
+    delayminor?: string;
+    delaymajor?: string;
+    delayfrom?: string;
 }
 
 const START_WATCHER_DELAY_MS = 1000;
@@ -203,6 +215,7 @@ export class Swarm extends Watcher {
                             ),
                     ])
                     .default([]),
+                ...createDelayConfigurationSchema(this.joi),
             })
             .unknown(true);
     }
@@ -418,12 +431,31 @@ export class Swarm extends Watcher {
                 mergedLabels,
                 KEY_TRIGGER_EXCLUDE,
             );
-            const delay =
-                getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
-                getLabelValue(mergedLabels, KEY_TAG_DELAY);
-            const delayFrom = this.resolveDelayFrom(
-                getLabelValue(mergedLabels, KEY_WATCH_DELAY_FROM),
-            );
+            const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
+                this.resolveContainerDelays(
+                    {
+                        delay:
+                            getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
+                            getLabelValue(mergedLabels, KEY_TAG_DELAY),
+                        delayPatch: getLabelValue(
+                            mergedLabels,
+                            KEY_WATCH_DELAY_PATCH,
+                        ),
+                        delayMinor: getLabelValue(
+                            mergedLabels,
+                            KEY_WATCH_DELAY_MINOR,
+                        ),
+                        delayMajor: getLabelValue(
+                            mergedLabels,
+                            KEY_WATCH_DELAY_MAJOR,
+                        ),
+                        delayFrom: getLabelValue(
+                            mergedLabels,
+                            KEY_WATCH_DELAY_FROM,
+                        ),
+                    },
+                    this.configuration,
+                );
 
             const parsedTag = parseSemver(
                 transformTag(transformTags, tagName, serviceName),
@@ -560,6 +592,18 @@ export class Swarm extends Watcher {
                         containerInStore.delay = delay;
                         isUpdated = true;
                     }
+                    if (containerInStore.delayPatch !== delayPatch) {
+                        containerInStore.delayPatch = delayPatch;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delayMinor !== delayMinor) {
+                        containerInStore.delayMinor = delayMinor;
+                        isUpdated = true;
+                    }
+                    if (containerInStore.delayMajor !== delayMajor) {
+                        containerInStore.delayMajor = delayMajor;
+                        isUpdated = true;
+                    }
                     if (containerInStore.delayFrom !== delayFrom) {
                         containerInStore.delayFrom = delayFrom;
                         isUpdated = true;
@@ -650,6 +694,9 @@ export class Swarm extends Watcher {
                 triggerInclude,
                 triggerExclude,
                 delay,
+                delayPatch,
+                delayMinor,
+                delayMajor,
                 delayFrom,
                 image: {
                     id: fullImageSpec,
@@ -724,6 +771,10 @@ export class Swarm extends Watcher {
         container: Container,
         logContainer: any = this.log.child({ container: fullName(container) }),
     ): Promise<any> {
+        const selectVersion =
+            prepareVersionSource(container) !== undefined
+                ? 'single-platform'
+                : false;
         let registryProvider;
         try {
             registryProvider = getRegistry(container.image.registry.name);
@@ -772,10 +823,6 @@ export class Swarm extends Watcher {
             logContainer,
         );
 
-        const selectVersion =
-            container.labels?.[wudVersionSource] !== undefined
-                ? 'single-platform'
-                : false;
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
             await resolveCandidateTag(
                 registryProvider,

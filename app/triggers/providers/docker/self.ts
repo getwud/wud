@@ -19,10 +19,21 @@ export const SELF_CONTAINER_ID_ENV = 'WUD_CONTAINER_ID';
 
 /**
  * Name of the container that performs the swap. Fixed rather than unique, so
- * at most one is ever left behind; the docker trigger removes the previous one
- * before starting a new swap.
+ * at most one is ever left behind; on success, the newly started WUD container
+ * removes it (and prunes the previous image when configured), while on failure
+ * it is kept so its logs remain available for diagnostics.
  */
 export const SELF_UPDATE_HELPER_NAME = 'wud-self-update';
+
+/**
+ * Label set on the helper container when the originating trigger has `prune`
+ * enabled, signaling the replacement WUD container to prune the superseded
+ * image once the helper exits cleanly.
+ */
+export const SELF_UPDATE_PRUNE_LABEL = 'wud.selfupdate.prune';
+
+const DEFAULT_CLEANUP_MAX_WAIT_MS = 150_000;
+const DEFAULT_CLEANUP_POLL_INTERVAL_MS = 5_000;
 
 /** Matches a full container id inside a Docker or Podman mountinfo path. */
 const MOUNTINFO_CONTAINER_ID_PATTERNS = [
@@ -443,4 +454,158 @@ export function readSelfUpdatePayload(
         return undefined;
     }
     return JSON.parse(raw) as SelfUpdatePayload;
+}
+
+export interface CleanupSelfUpdateHelperOptions {
+    /** Whether to also prune the old WUD image after removing the helper container. */
+    prune?: boolean;
+    /** Maximum time to wait for an in-flight helper container to exit (ms). */
+    maxWaitMs?: number;
+    /** Poll interval while waiting for an in-flight helper container to exit (ms). */
+    pollIntervalMs?: number;
+    /** Optional self container id (to avoid attempting to remove the active WUD image). */
+    selfContainerId?: string;
+}
+
+function sleepUnref(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        if (typeof timer.unref === 'function') {
+            timer.unref();
+        }
+    });
+}
+
+function isHelperStillActive(
+    state?: Dockerode.ContainerInspectInfo['State'],
+): boolean {
+    if (!state) {
+        return false;
+    }
+    return (
+        state.Running === true ||
+        state.Status === 'created' ||
+        state.Status === 'restarting'
+    );
+}
+
+/**
+ * Clean up a completed `wud-self-update` helper container after a successful
+ * self-update, and optionally prune the superseded WUD image.
+ *
+ * - If the helper is still running (e.g. waiting for this container's health
+ *   check and finishing the old-container removal/rename), polls until it
+ *   exits or `maxWaitMs` elapses without ever interrupting it.
+ * - If the helper exited with a non-zero status code, leaves it untouched so
+ *   its logs remain available via `docker logs wud-self-update`.
+ * - If the helper exited with status code 0, removes the helper container and
+ *   prunes its image when `prune` is enabled (either via options or via the
+ *   `wud.selfupdate.prune=true` label on the helper).
+ *
+ * @returns true when the helper container was removed, false otherwise.
+ */
+export async function cleanupSelfUpdateHelper(
+    dockerApi: Dockerode,
+    log: Logger,
+    options: CleanupSelfUpdateHelperOptions = {},
+): Promise<boolean> {
+    const helperContainer = dockerApi.getContainer(SELF_UPDATE_HELPER_NAME);
+    const maxWaitMs = options.maxWaitMs ?? DEFAULT_CLEANUP_MAX_WAIT_MS;
+    const pollIntervalMs = Math.max(
+        1,
+        options.pollIntervalMs ?? DEFAULT_CLEANUP_POLL_INTERVAL_MS,
+    );
+
+    let inspect: Dockerode.ContainerInspectInfo;
+    try {
+        inspect = await helperContainer.inspect();
+    } catch {
+        // No helper container present (404) or inaccessible.
+        return false;
+    }
+
+    const deadline = Date.now() + maxWaitMs;
+    while (isHelperStillActive(inspect.State)) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+            log.debug(
+                `Self-update helper ${SELF_UPDATE_HELPER_NAME} is still active after ${maxWaitMs}ms; skipping cleanup`,
+            );
+            return false;
+        }
+        await sleepUnref(Math.min(pollIntervalMs, remainingMs));
+        try {
+            inspect = await helperContainer.inspect();
+        } catch {
+            // Helper was removed externally while waiting.
+            return false;
+        }
+    }
+
+    const exitCode = inspect.State?.ExitCode;
+    if (exitCode !== 0) {
+        log.info(
+            `Keeping ${SELF_UPDATE_HELPER_NAME} container for diagnostics (exit code ${exitCode ?? 'unknown'})`,
+        );
+        return false;
+    }
+
+    const oldImageId = inspect.Image;
+    const shouldPrune =
+        options.prune === true ||
+        inspect.Config?.Labels?.[SELF_UPDATE_PRUNE_LABEL] === 'true';
+
+    try {
+        await helperContainer.remove({ force: true, v: true });
+        log.info(
+            `Removed completed self-update helper container ${SELF_UPDATE_HELPER_NAME}`,
+        );
+    } catch (e: unknown) {
+        log.warn(
+            `Unable to remove completed self-update helper container ${SELF_UPDATE_HELPER_NAME} (${e instanceof Error ? e.message : e})`,
+        );
+        return false;
+    }
+
+    if (shouldPrune && oldImageId) {
+        const selfId =
+            options.selfContainerId ??
+            (await getSelfContainerId(dockerApi, log));
+        if (selfId) {
+            try {
+                const selfInspect = await dockerApi
+                    .getContainer(selfId)
+                    .inspect();
+                if (selfInspect.Image === oldImageId) {
+                    log.debug(
+                        `Skipping prune of self-update image ${oldImageId} because it is in use by the running WUD container`,
+                    );
+                    return true;
+                }
+            } catch {
+                // Best-effort check; Docker will still reject removing an in-use image.
+            }
+        }
+
+        try {
+            await dockerApi.getImage(oldImageId).remove();
+            log.info(`Pruned previous self-update image ${oldImageId}`);
+        } catch (e: unknown) {
+            const statusCode =
+                typeof e === 'object' && e !== null && 'statusCode' in e
+                    ? (e as { statusCode?: number }).statusCode
+                    : undefined;
+            if (statusCode === 404) {
+                log.debug(
+                    `Previous self-update image ${oldImageId} was already removed`,
+                );
+            } else {
+                log.warn(
+                    `Unable to prune previous self-update image ${oldImageId} (${e instanceof Error ? e.message : e})`,
+                );
+            }
+        }
+    }
+
+    return true;
 }

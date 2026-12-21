@@ -1,7 +1,69 @@
+import type Joi from 'joi';
 import Component from '../registry/Component';
-import { Container, parseDelayFrom } from '../model/container';
+import {
+    Container,
+    ContainerDelayFrom,
+    CONTAINER_DELAY_FROM,
+    parseDelayFrom,
+    parseDurationMs,
+} from '../model/container';
 import { isOneshot } from '../runtime/mode';
 import * as event from '../event';
+
+export interface DelayConfiguration {
+    delay?: string;
+    delaypatch?: string;
+    delayminor?: string;
+    delaymajor?: string;
+    delayfrom?: string;
+}
+
+export interface ContainerDelayLabels {
+    delay?: string;
+    delayPatch?: string;
+    delayMinor?: string;
+    delayMajor?: string;
+    delayFrom?: string;
+}
+
+export interface ResolvedContainerDelays {
+    delay?: string;
+    delayPatch?: string;
+    delayMinor?: string;
+    delayMajor?: string;
+    delayFrom?: ContainerDelayFrom;
+}
+
+/**
+ * Shared Joi schema keys for watcher-level cool-down configuration.
+ * `delay` stays permissive for 100% backward compatibility, while the new
+ * per-SemVer-kind options (`delaypatch`, `delayminor`, `delaymajor`) validate
+ * duration strings via `parseDurationMs`.
+ */
+export function createDelayConfigurationSchema(joiInstance: typeof Joi) {
+    const durationSchema = joiInstance
+        .string()
+        .trim()
+        .custom((value: string, helpers: Joi.CustomHelpers) => {
+            if (parseDurationMs(value) === undefined) {
+                return helpers.error('any.invalid');
+            }
+            return value;
+        })
+        .optional();
+
+    return {
+        delay: joiInstance.string().optional(),
+        delaypatch: durationSchema,
+        delayminor: durationSchema,
+        delaymajor: durationSchema,
+        delayfrom: joiInstance
+            .string()
+            .lowercase()
+            .valid(...CONTAINER_DELAY_FROM)
+            .optional(),
+    };
+}
 
 export interface ReconcileOptions {
     /** Previous container ID that was superseded or replaced */
@@ -49,7 +111,7 @@ abstract class Watcher extends Component {
     resolveDelayFrom(value: string | undefined) {
         const delayFrom = parseDelayFrom(value);
         if (value && !delayFrom) {
-            this.log.warn(
+            this.log?.warn(
                 `Ignoring unknown delay.from value "${value}" (expected one of: created, detected)`,
             );
         }
@@ -57,6 +119,78 @@ abstract class Watcher extends Component {
             return undefined;
         }
         return delayFrom;
+    }
+
+    /**
+     * Validate a single duration label value.
+     * Logs a warning and returns undefined when the value is non-empty but cannot be parsed.
+     */
+    resolveDelayValue(
+        rawValue: string | undefined,
+        labelName: string,
+    ): string | undefined {
+        if (rawValue === undefined || rawValue === null) {
+            return undefined;
+        }
+        const trimmed = String(rawValue).trim();
+        if (trimmed === '') {
+            return undefined;
+        }
+        if (parseDurationMs(trimmed) === undefined) {
+            this.log?.warn(
+                `Ignoring invalid ${labelName} value "${rawValue}" (expected duration e.g. 0s, 30m, 24h, 3d, 1w)`,
+            );
+            return undefined;
+        }
+        return trimmed;
+    }
+
+    /**
+     * Resolve effective container delay properties from container labels/annotations
+     * and watcher-level defaults.
+     *
+     * Precedence rules:
+     * - Specific container labels (`delayPatch`, `delayMinor`, `delayMajor`) always win.
+     * - A valid container-level generic delay (`watch.delay` / `tag.delay`) overrides
+     *   watcher-level `delaypatch` / `delayminor` / `delaymajor` so the container is not
+     *   silently overridden by watcher per-kind defaults.
+     * - Otherwise, inherit watcher-level `delay` and any non-overridden `delay{patch,minor,major}`.
+     */
+    resolveContainerDelays(
+        labels: ContainerDelayLabels,
+        config: DelayConfiguration,
+    ): ResolvedContainerDelays {
+        const labelDelay = this.resolveDelayValue(labels.delay, 'watch.delay');
+        const labelDelayPatch = this.resolveDelayValue(
+            labels.delayPatch,
+            'watch.delay.patch',
+        );
+        const labelDelayMinor = this.resolveDelayValue(
+            labels.delayMinor,
+            'watch.delay.minor',
+        );
+        const labelDelayMajor = this.resolveDelayValue(
+            labels.delayMajor,
+            'watch.delay.major',
+        );
+
+        const inheritWatcherPerKind = labelDelay === undefined;
+
+        return {
+            delay: labelDelay ?? config.delay,
+            delayPatch:
+                labelDelayPatch ??
+                (inheritWatcherPerKind ? config.delaypatch : undefined),
+            delayMinor:
+                labelDelayMinor ??
+                (inheritWatcherPerKind ? config.delayminor : undefined),
+            delayMajor:
+                labelDelayMajor ??
+                (inheritWatcherPerKind ? config.delaymajor : undefined),
+            delayFrom: this.resolveDelayFrom(
+                labels.delayFrom || config.delayfrom,
+            ),
+        };
     }
 
     /**

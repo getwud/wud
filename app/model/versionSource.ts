@@ -1,8 +1,10 @@
 import Joi from 'joi';
 
 export const wudVersionSource = 'wud.version.source';
+export const tagSemverSource = 'tag:semver';
 
 const sourceSchema = Joi.string()
+    .allow(tagSemverSource)
     .max(128)
     .pattern(
         /^(?:label:[A-Za-z0-9_][A-Za-z0-9_.-]*|env:[A-Za-z_][A-Za-z0-9_]*)$/,
@@ -36,7 +38,7 @@ export function getImageVersion(
         if (labels && !Array.isArray(labels) && Object.hasOwn(labels, key)) {
             value = labels[key];
         }
-    } else if (Array.isArray(config?.Env)) {
+    } else if (type === 'env' && Array.isArray(config?.Env)) {
         const prefix = key + '=';
         const matches = config.Env.filter(
             (entry) => typeof entry === 'string' && entry.startsWith(prefix),

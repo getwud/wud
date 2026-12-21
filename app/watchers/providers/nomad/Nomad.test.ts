@@ -1789,4 +1789,133 @@ describe('Nomad Watcher - Task Image Change Detection (fixes #1341)', () => {
             expect(report.changed).toBe(false);
         });
     });
+
+    describe('Per-SemVer-kind cool-down delays (#1667)', () => {
+        let watcher: Nomad;
+
+        beforeEach(async () => {
+            jest.clearAllMocks();
+            watcher = new Nomad();
+            await watcher.register('watcher', 'nomad', 'test', {
+                delay: '1d',
+                delaypatch: '6h',
+                delayminor: '2d',
+                delaymajor: '7d',
+                delayfrom: 'created',
+            });
+        });
+
+        test('validates delay* and delayfrom in Nomad Joi schema', () => {
+            const schema = watcher.getConfigurationSchema();
+            expect(
+                schema.validate({
+                    delay: '1d',
+                    delaypatch: '0s',
+                    delayminor: '3d',
+                    delaymajor: '7d',
+                    delayfrom: 'detected',
+                }).error,
+            ).toBeUndefined();
+            expect(schema.validate({ delayminor: 'bad' }).error).toBeDefined();
+        });
+
+        test('cascades Job -> TaskGroup -> Task meta for delay* and updates on store-hit', async () => {
+            const job = {
+                ID: 'webapp',
+                Name: 'webapp',
+                Namespace: 'default',
+                Type: 'service',
+                Status: 'running',
+                Stop: false,
+                Meta: {
+                    'getwud.app/watch.delay.major': '14d',
+                    'getwud.app/watch.delay.from': 'detected',
+                },
+            };
+            const group = {
+                Name: 'web',
+                Meta: {
+                    'wud.watch.delay.patch': '0s',
+                },
+            };
+            const task = {
+                Name: 'nginx',
+                Driver: 'docker',
+                Config: { image: 'nginx:1.27.0' },
+                Meta: {},
+            };
+            const mergedMeta = {
+                ...job.Meta,
+                ...group.Meta,
+                ...task.Meta,
+            };
+
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                undefined,
+            );
+
+            const created = await watcher.mapNomadTaskToWudContainer({
+                job,
+                group,
+                task,
+                namespace: 'default',
+                imageName: 'nginx:1.27.0',
+                mergedMeta,
+                architecture: 'amd64',
+            });
+            expect(created.delay).toBe('1d');
+            expect(created.delayPatch).toBe('0s');
+            expect(created.delayMinor).toBe('2d');
+            expect(created.delayMajor).toBe('14d');
+            expect(created.delayFrom).toBe('detected');
+
+            // Store-hit update: task sets generic watch.delay=12h (overrides watcher per-kind defaults)
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(created);
+            (storeContainer.updateContainer as jest.Mock).mockClear();
+
+            const updated = await watcher.mapNomadTaskToWudContainer({
+                job,
+                group,
+                task,
+                namespace: 'default',
+                imageName: 'nginx:1.27.0',
+                mergedMeta: { 'wud.watch.delay': '12h' },
+                architecture: 'amd64',
+            });
+            expect(updated.delay).toBe('12h');
+            expect(updated.delayPatch).toBeUndefined();
+            expect(updated.delayMinor).toBeUndefined();
+            expect(updated.delayMajor).toBeUndefined();
+            expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
+        });
+
+        test('mapContainerToContainerReport evaluates updateAvailable on stored container (for delayFrom=detected)', () => {
+            const containerInDb = {
+                id: 'nomad-detected',
+                updateAvailable: false,
+                isCoolingDown: true,
+                resultChanged: jest.fn().mockReturnValue(false),
+            } as any;
+            const containerWithResult = {
+                id: 'nomad-detected',
+                updateAvailable: false,
+            } as any;
+            const storedUpdated = {
+                id: 'nomad-detected',
+                updateAvailable: true,
+                isCoolingDown: false,
+            } as any;
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                containerInDb,
+            );
+            (storeContainer.updateContainer as jest.Mock).mockReturnValue(
+                storedUpdated,
+            );
+
+            const report =
+                watcher.mapContainerToContainerReport(containerWithResult);
+            expect(report.container).toBe(storedUpdated);
+            expect(report.changed).toBe(true);
+        });
+    });
 });

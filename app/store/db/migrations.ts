@@ -185,6 +185,15 @@ export const migrations: Migration[] = [
             `UPDATE container_results_history SET detected_at = strftime('%Y-%m-%dT%H:%M:%fZ', checked_at) WHERE detected_at IS NULL AND checked_at IS NOT NULL;`,
         ],
     },
+    {
+        id: 11,
+        name: '0011_container_delay_semver',
+        sql: [
+            `ALTER TABLE containers ADD COLUMN delay_patch TEXT;`,
+            `ALTER TABLE containers ADD COLUMN delay_minor TEXT;`,
+            `ALTER TABLE containers ADD COLUMN delay_major TEXT;`,
+        ],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {
