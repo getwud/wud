@@ -1134,6 +1134,15 @@ function getCooldownStart(container: Container): number | undefined {
     return isNaN(created) ? undefined : created;
 }
 
+// SemVer coercion drops numeric components after the patch number.
+function extraVersionComponents(version: string): string {
+    return tag
+        .extractTagComponents(version)
+        .version.split('.')
+        .slice(3)
+        .join('.');
+}
+
 /**
  * Compute the candidate update kind independently of `container.updateAvailable`
  * so cooldown evaluation can inspect `semverDiff` without triggering recursion.
@@ -1239,7 +1248,11 @@ function computeCandidateUpdateKind(container: Container): ContainerUpdateKind {
                             default:
                                 updateKind.semverDiff = 'unknown';
                         }
-                    } else if (semver.eq(v1, v2)) {
+                    } else if (
+                        semver.eq(v1, v2) &&
+                        extraVersionComponents(container.image.version) ===
+                            extraVersionComponents(container.result.version)
+                    ) {
                         updateKind.semverDiff = 'rebuild';
                     } else {
                         updateKind.semverDiff = 'unknown';

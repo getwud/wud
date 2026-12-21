@@ -1257,9 +1257,9 @@ components:
                                     unknown,
                                 ]
                             description: |
-                                The SemVer difference between local and target versions. When an update is
-                                detected by digest and both images have versions, semverDiff
-                                is computed from their versions (or 'rebuild' when versions are equal).
+                                The SemVer difference between local and target versions. For digest
+                                updates, equal comparable versions report 'rebuild'. A change only
+                                in a fourth numeric component reports 'unknown', as it does for tags.
                 result:
                     type: object
                     description: |
