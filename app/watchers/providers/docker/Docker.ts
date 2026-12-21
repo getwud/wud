@@ -2641,7 +2641,7 @@ export class Docker extends Watcher {
                         logContainer &&
                         typeof logContainer.debug === 'function'
                     ) {
-                        logContainer.debug(e);
+                        logContainer.debug(this.errorForRegistryLog(e));
                     }
                     if (!watchDigest) {
                         throw new Error(
@@ -2723,7 +2723,7 @@ export class Docker extends Watcher {
                             logContainer &&
                             typeof logContainer.debug === 'function'
                         ) {
-                            logContainer.debug(e);
+                            logContainer.debug(this.errorForRegistryLog(e));
                         }
                         throw new Error(
                             `Failed to fetch remote image manifest (${errorDetail})`,

@@ -7,11 +7,10 @@ import type {
 } from '../model/container';
 import type Registry from '../registries/Registry';
 import type { RegistryManifest } from '../registries/Registry';
-import { isDigest } from '../registries/imageManifest';
+import { isDigest, MissingManifestError } from '../registries/imageManifest';
 import { isOneshot } from '../runtime/mode';
 import { getContainer } from '../store/container';
 import { tagSemverSource, wudVersionSource } from '../model/versionSource';
-import { MissingManifestError } from '../registries/imageManifest';
 import { resolveDigestConfig } from './imageConfig';
 
 export interface LocalManifestDigestResult {
@@ -34,10 +33,10 @@ export async function resolveLocalManifestDigest(
         return { resolved: false };
     }
     const installedMatch = remote?.installedManifestMatch;
-    // Keep the installed version lookup for orchestrators with a verified
+    // Keep the installed version lookup for explicit sources with a verified
     // SHA-256 reference when the remote identity cannot supply a descriptor.
     const needsInstalledVersion =
-        selectVersion === 'single-platform' &&
+        selectVersion &&
         isDigest(repo) &&
         installedMatch &&
         remote.digest !== repo &&

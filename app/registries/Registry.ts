@@ -1,3 +1,4 @@
+import { isArrayBuffer } from 'node:util/types';
 import axios, {
     AxiosRequestConfig,
     Method,
@@ -933,12 +934,6 @@ export class Registry extends Component {
                 ? response.headers['docker-content-digest']
                 : undefined;
         if (responseManifests) {
-            // Legacy history can carry the complete image environment.
-            if (!selectVersion && responseManifests.schemaVersion !== 1) {
-                log.debug(
-                    `Found manifests [${JSON.stringify(responseManifests)}]`,
-                );
-            }
             if (isNonContainerArtifact(responseManifests)) {
                 this.log.debug(
                     `${this.getId()} - Manifest for ${image.name}:${tagOrDigest} is a non-container OCI artifact`,
@@ -1079,20 +1074,23 @@ export class Registry extends Component {
                             ? { installedManifestMatch: true }
                             : {}),
                     };
-                    if (comparisonOnly && verifiedGetDigest) {
-                        // A local comparison proof is not necessarily a routable remote address.
-                        return direct;
-                    }
-                    const resolved = await this.resolveDirectManifestDigest(
-                        image,
-                        tagOrDigest,
-                        effectiveMediaType,
-                        raw,
-                        digest,
-                        verifiedGetDigest,
-                        comparisonOnly,
-                        Boolean(selectVersion),
-                    );
+                    // Reuse the installed identity only when the registry advertises
+                    // that exact digest for the verified bytes. Otherwise retain HEAD.
+                    const resolved =
+                        comparisonOnly &&
+                        verifiedGetDigest &&
+                        verifiedGetDigest === image.digest.repo
+                            ? verifiedGetDigest
+                            : await this.resolveDirectManifestDigest(
+                                  image,
+                                  tagOrDigest,
+                                  effectiveMediaType,
+                                  raw,
+                                  digest,
+                                  verifiedGetDigest,
+                                  comparisonOnly,
+                                  Boolean(selectVersion),
+                              );
                     // An explicit successful GET established this exact route.
                     // Another digest for the same bytes may not be routable.
                     if (resolved) {
@@ -1101,7 +1099,7 @@ export class Registry extends Component {
                             direct.comparisonDigest = resolved;
                         }
                     }
-                    if (selectVersion) {
+                    if (selectVersion && resolved) {
                         direct.versionTarget = versionTarget(
                             image,
                             raw,
@@ -1116,6 +1114,9 @@ export class Registry extends Component {
                             digest,
                         );
                     }
+                    this.log.debug(
+                        `Direct manifest resolved [digest=${direct.digest ?? 'unavailable'}, version=2]`,
+                    );
                     return direct;
                 }
             } else if (responseManifests.schemaVersion === 1) {
@@ -1249,7 +1250,8 @@ export class Registry extends Component {
                     image,
                     url: `${image.registry.url}/${image.name}/manifests/${verifiedGetDigest}`,
                     headers: { Accept: mediaType },
-                    rawLimit: MANIFEST_LIMIT,
+                    responseType: 'arraybuffer',
+                    ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
                     resolveWithFullResponse: true,
                 });
                 if (
@@ -1499,6 +1501,23 @@ export class Registry extends Component {
                         this.observePrometheusSummaryTags(start);
                     }
                 });
+                // Axios adapters can return an ArrayBuffer or a view instead of a
+                // Node Buffer. Only the view's own byte range is the response.
+                if (axiosOptions.responseType === 'arraybuffer') {
+                    const data = response.data;
+                    if (isArrayBuffer(data)) {
+                        response.data = Buffer.from(data) as T;
+                    } else if (
+                        !Buffer.isBuffer(data) &&
+                        ArrayBuffer.isView(data)
+                    ) {
+                        response.data = Buffer.from(
+                            data.buffer,
+                            data.byteOffset,
+                            data.byteLength,
+                        ) as T;
+                    }
+                }
                 return resolveWithFullResponse ? response : response.data;
             } catch (error: any) {
                 // Axios errors can contain the raw config and authorization headers.

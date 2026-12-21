@@ -269,6 +269,33 @@ describe('imageConfig watcher helper', () => {
             expect(result.created).toBe('2026-11-08T09:00:00Z');
         });
 
+        test('retains existing tag-only candidate metadata for legacy rows without a digest', async () => {
+            const previous = {
+                tag: '1.1.0',
+                created: '2026-01-01T00:00:00Z',
+                version: '1.1.0',
+            };
+            jest.mocked(storeContainer.getContainer).mockReturnValue({
+                result: previous,
+            } as ReturnType<typeof storeContainer.getContainer>);
+            const result = {};
+            await resolveCandidateConfig({
+                registryProvider: mockRegistry,
+                container: mockContainer,
+                candidateTag: previous.tag,
+                candidateRemoteDigest: {
+                    version: 2,
+                    digest: 'sha256:platform',
+                },
+                result,
+            });
+            expect(result).toEqual({
+                created: previous.created,
+                version: previous.version,
+            });
+            expect(mockRegistry.getImageConfig).not.toHaveBeenCalled();
+        });
+
         test('does not reuse metadata from a different direct manifest under the same tag', async () => {
             jest.mocked(storeContainer.getContainer).mockReturnValue({
                 result: {

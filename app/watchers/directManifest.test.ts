@@ -1,17 +1,18 @@
+import pino from 'pino';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios, { AxiosError, type AxiosRequestConfig } from 'axios';
-import { validate } from '../../../model/container';
-import { getState } from '../../../registry';
-import Hub from '../../../registries/providers/hub/Hub';
-import * as store from '../../../store/container';
-import { closeDatabase, initDatabase } from '../../../store/db';
-import Docker from './Docker';
-import Swarm from '../swarm/Swarm';
-import Nomad from '../nomad/Nomad';
-import Kubernetes from '../kubernetes/Kubernetes';
+import { validate } from '../model/container';
+import { getState } from '../registry';
+import Hub from '../registries/providers/hub/Hub';
+import * as store from '../store/container';
+import { closeDatabase, initDatabase } from '../store/db';
+import Docker from './providers/docker/Docker';
+import Swarm from './providers/swarm/Swarm';
+import Nomad from './providers/nomad/Nomad';
+import Kubernetes from './providers/kubernetes/Kubernetes';
 
 jest.mock('@kubernetes/client-node', () => ({
     KubeConfig: jest.fn(),
@@ -25,10 +26,10 @@ jest.mock('axios', () => ({
     __esModule: true,
     default: jest.fn(),
 }));
-jest.mock('../../../registry', () => ({ getState: jest.fn() }));
-jest.mock('../../../runtime/mode', () => ({ isOneshot: () => false }));
-jest.mock('../../../event');
-jest.mock('../../../prometheus/registry', () => ({
+jest.mock('../registry', () => ({ getState: jest.fn() }));
+jest.mock('../runtime/mode', () => ({ isOneshot: () => false }));
+jest.mock('../event');
+jest.mock('../prometheus/registry', () => ({
     getSummaryTags: () => ({ observe: () => {} }),
 }));
 
@@ -40,17 +41,22 @@ const when = (time: string) => new Date('2026-02-02T' + time + ':00.000Z');
 const hash = (bytes: Buffer, alg = 'sha256') =>
     alg + ':' + createHash(alg).update(bytes).digest('hex');
 
-function manifest(version: string) {
+function manifest(
+    version: string,
+    created = '2026-01-02T00:00:00.000Z',
+    architecture = 'amd64',
+) {
     const config = {
         os: 'linux',
-        architecture: 'amd64',
-        created: '2026-01-02T00:00:00.000Z',
+        architecture,
+        created,
         config: {
             Labels: {
                 'org.opencontainers.image.version': version,
                 'fixture.build': version,
+                'fixture.release': version + '-label',
             },
-            Env: ['APP_VERSION=' + version],
+            Env: ['APP_VERSION=' + version, 'RELEASE=' + version + '-env'],
         },
     };
     const blob = hash(Buffer.from(JSON.stringify(config)));
@@ -77,7 +83,8 @@ function manifest(version: string) {
 
 const installed = manifest('1.0.0');
 const first = manifest('2.0.0');
-const next = manifest('3.0.0');
+const armLeaf = manifest('2.0.0', undefined, 'arm64');
+const next = manifest('3.0.0', '2026-01-03T00:00:00.000Z');
 
 type Scan = 'first' | 'conflict' | '503' | 'next' | 'installed' | 'index';
 type Algorithm = 'sha256' | 'sha512';
@@ -94,6 +101,8 @@ function transport({
     restricted = false,
     corruptConfig = false,
     semver = false,
+    candidateIndex = false,
+    aliasDigests = undefined as Record<string, string> | undefined,
     localManifestStatus = undefined as number | undefined,
     immutableHeadAlgorithm = undefined as Algorithm | undefined,
 } = {}) {
@@ -125,25 +134,43 @@ function transport({
                 throw new Error('Unexpected image request ' + url);
             const resource = url.slice(imagePath.length + 1);
             calls.push(method + ' ' + resource);
+            if (aliasDigests && resource.startsWith('tags/list?')) {
+                return reply({
+                    name: 'library/example',
+                    tags: [...Object.keys(aliasDigests), 'stable'],
+                });
+            }
+            const aliasName = resource.replace(/^manifests\//, '');
+            if (
+                method === 'head' &&
+                aliasDigests &&
+                Object.hasOwn(aliasDigests, aliasName)
+            ) {
+                return reply(undefined, aliasDigests[aliasName]);
+            }
             if (semver && resource.startsWith('tags/list?')) {
                 return reply({ tags: ['1.0.0', '2.0.0'] });
             }
             if (
-                scan === 'index' &&
                 method === 'get' &&
-                resource === 'manifests/stable'
+                ((scan === 'index' && resource === 'manifests/stable') ||
+                    (candidateIndex && resource === 'manifests/2.0.0'))
             ) {
+                const leaf = candidateIndex ? remote : installed;
                 const index = {
                     schemaVersion: 2,
                     mediaType: 'application/vnd.oci.image.index.v1+json',
-                    manifests: [
-                        {
-                            digest: installed.digest,
+                    manifests: (candidateIndex ? [armLeaf, leaf] : [leaf]).map(
+                        (child) => ({
+                            digest: child.digest,
                             mediaType,
-                            size: installed.bytes.length,
-                            platform: { os: 'linux', architecture: 'amd64' },
-                        },
-                    ],
+                            size: child.bytes.length,
+                            platform: {
+                                os: child.config.os,
+                                architecture: child.config.architecture,
+                            },
+                        }),
+                    ),
                 };
                 const raw = Buffer.from(JSON.stringify(index));
                 return reply(
@@ -151,7 +178,7 @@ function transport({
                     hash(raw),
                 );
             }
-            for (const item of [installed, first, next]) {
+            for (const item of [installed, first, next, armLeaf]) {
                 if (method === 'get' && resource === 'blobs/' + item.blob) {
                     const config = corruptConfig ? next.config : item.config;
                     return reply(
@@ -181,7 +208,7 @@ function transport({
                 fail(404);
             const item = target
                 ? remote
-                : [installed, first, next].find(
+                : [installed, first, next, armLeaf].find(
                       (value) =>
                           value.digest === reference ||
                           value.alternate === reference,
@@ -262,7 +289,7 @@ function persisted() {
 beforeEach(async () => {
     jest.resetAllMocks();
     jest.useFakeTimers({ now: when('10:00') });
-    folder = mkdtempSync(join(tmpdir(), 'wud-c2-'));
+    folder = mkdtempSync(join(tmpdir(), 'wud-direct-manifest-'));
     dbPath = join(folder, 'watcher.sqlite');
     initDatabase(dbPath);
     hub = (await new Hub().register('registry', 'hub', 'test', {})) as Hub;
@@ -281,13 +308,45 @@ afterEach(() => {
     jest.useRealTimers();
 });
 
+test.each([Docker, Swarm, Kubernetes, Nomad])(
+    '%p keeps an ordinary registry confirmation failure visible without logging its authorization header',
+    async (Provider) => {
+        const records: string[] = [];
+        const instance = new Provider();
+        instance.name = id;
+        instance.log = pino(
+            { level: 'debug' },
+            {
+                write(line: string) {
+                    records.push(line);
+                },
+            },
+        );
+        // The fixture advertises an alternate GET digest whose URL returns 404.
+        const calls = transport({
+            getAlgorithm: 'sha512',
+            headAlgorithm: 'sha256',
+            headHeaderless: true,
+            restricted: true,
+        });
+        const report = await instance.watchContainer(fixture());
+        expect(calls).toContain('get manifests/' + first.alternate);
+        expect(report.container.error.message).toMatch(/404/);
+        expect(report.container.updateAvailable).toBe(false);
+        // Inspect Pino's serialized output, not just logger method arguments.
+        expect(
+            records.some((line) => line.includes('Bearer fixture-only')),
+        ).toBe(false);
+    },
+);
+
 describe.each([
     ['sha512', 'sha256'],
     ['sha256', 'sha512'],
 ] as const)('GET %s, HEAD %s', (getAlgorithm, headAlgorithm) => {
     const algorithms = { getAlgorithm, headAlgorithm, restricted: true };
 
-    test('installed comparison leaves no remote digest to re-fetch; addressable mode still uses HEAD', async () => {
+    test('a verified GET matching the local digest remains visible; addressable mode still uses HEAD', async () => {
         const input = fixture(digestFor(installed, getAlgorithm));
         const calls = transport({ ...algorithms, scan: 'installed' });
         await watcher.watchContainer(input);
@@ -297,7 +356,7 @@ describe.each([
         expect(saved.image.digest.value).toBe(
             digestFor(installed, getAlgorithm),
         );
-        expect(saved.result?.digest).toBeUndefined();
+        expect(saved.result?.digest).toBe(digestFor(installed, getAlgorithm));
         expect(calls).toEqual(['get manifests/stable']);
 
         const remote = await hub.getImageManifestDigest(input.image);
@@ -434,7 +493,7 @@ describe.each([
 });
 
 test.each([Docker, Swarm, Nomad, Kubernetes])(
-    '%p uses comparison-only signal without a registry address',
+    '%p publishes the installed digest verified by GET without a further registry lookup',
     async (Provider) => {
         const instance = new Provider();
         instance.name = id;
@@ -449,7 +508,7 @@ test.each([Docker, Swarm, Nomad, Kubernetes])(
         );
         expect(report.container.error).toBeUndefined();
         expect(persisted().updateAvailable).toBe(false);
-        expect(persisted().result?.digest).toBeUndefined();
+        expect(persisted().result?.digest).toBe(installed.alternate);
         expect(calls).toEqual(['get manifests/stable']);
     },
 );
@@ -472,7 +531,7 @@ test('both headers absent: exact local proof may finish after HEAD, changed cont
 });
 
 test.each(['conflict', '503'] as const)(
-    '%s keeps stale recommendation in SQLite: existing watcher behavior, not a C2 fix',
+    '%s preserves the last successful recommendation in SQLite during a registry error',
     async (scan) => {
         transport();
         await watcher.watchContainer(fixture());
@@ -636,7 +695,7 @@ test('missing RepoDigest retains the upstream no-digest guard for a mutable tag'
     expect(calls).toEqual([]);
 });
 
-test('Contribution 1 still distinguishes transient local resolution from a missing immutable manifest', async () => {
+test('local immutable manifest lookup distinguishes transient errors from absence (#1666)', async () => {
     const calls = transport({ localManifestStatus: 503 });
     await watcher.watchContainer(fixture());
     let saved = persisted();
@@ -780,5 +839,218 @@ test.each([
             'head manifests/' + installed.digest,
             'get blobs/' + installed.blob,
         ]);
+    },
+);
+
+describe.each([Docker, Swarm, Kubernetes, Nomad])(
+    '%p SemVer candidate cache',
+    (Provider) => {
+        test.each([
+            [undefined, ''],
+            ['label:fixture.release', '-label'],
+            ['env:RELEASE', '-env'],
+        ] as const)(
+            'refreshes build metadata when the platform manifest of a SemVer candidate changes (source %s)',
+            async (source, suffix) => {
+                const instance = new Provider();
+                instance.name = id;
+                const input = fixture();
+                input.image.tag = { value: '1.0.0', semver: true };
+                input.image.digest.watch = false;
+                input.labels = source ? { 'wud.version.source': source } : {};
+                // Cluster watchers cannot infer their deployed platform from an index.
+                // With an explicit selector they may use the date, but not the version.
+                const expectedVersion = (version: string) =>
+                    !source || Provider === Docker
+                        ? version + suffix
+                        : undefined;
+                const index = { semver: true, candidateIndex: true };
+
+                const cold = transport(index);
+                await instance.watchContainer(input);
+                const initial = persisted();
+                expect(initial.error).toBeUndefined();
+                expect(initial.result).toMatchObject({
+                    tag: '2.0.0',
+                    digest: first.digest,
+                    created: first.config.created,
+                    version: expectedVersion('2.0.0'),
+                });
+                expect(cold).toContain('get blobs/' + first.blob);
+
+                const moved = transport({ ...index, scan: 'next' });
+                await instance.watchContainer(initial);
+                const changed = persisted();
+                expect(changed.error).toBeUndefined();
+                expect(changed.updateAvailable).toBe(true);
+                expect(changed.result).toMatchObject({
+                    tag: '2.0.0',
+                    digest: next.digest,
+                    created: next.config.created,
+                    version: expectedVersion('3.0.0'),
+                });
+                expect(moved).toContain('get blobs/' + next.blob);
+
+                const warm = transport({ ...index, scan: 'next' });
+                await instance.watchContainer(changed);
+                expect(persisted().result).toMatchObject({
+                    digest: next.digest,
+                    created: next.config.created,
+                    version: expectedVersion('3.0.0'),
+                });
+                expect(
+                    warm.filter((call) => call.startsWith('get blobs/')),
+                ).toEqual([]);
+            },
+        );
+    },
+);
+
+describe('resolving an installed direct manifest with existing SQLite history', () => {
+    const linkPrefix = 'https://example.test/manifest/';
+
+    beforeEach(async () => {
+        // Shape written before the direct-manifest optimization: a concrete
+        // remote digest is present, even when the image is already up to date.
+        const input = fixture();
+        input.image.digest.value = installed.digest;
+        store.insertContainer({
+            ...input,
+            linkTemplate: linkPrefix + '${result.digest}',
+            result: { tag: 'stable', digest: installed.digest },
+        });
+        expect(store.getContainerHistory(id)).toHaveLength(1);
+        jest.setSystemTime(when('10:15'));
+        transport({ scan: 'installed' });
+        await watcher.watchContainer(persisted());
+    });
+
+    test('preserves the digest in the container list JSON', async () => {
+        const { getContainers } = await import('../api/container');
+        const json = jest.fn();
+        getContainers({ query: {} }, { status: () => ({ json }) });
+        const [item] = JSON.parse(JSON.stringify(json.mock.calls[0][0]));
+        expect(item.result.digest).toBe(installed.digest);
+    });
+
+    test('does not append a NULL-digest history entry or restart detection', () => {
+        persisted();
+        expect(store.getContainerHistory(id)).toMatchObject([
+            {
+                digest: installed.digest,
+                detectedAt: when('10:00').toISOString(),
+            },
+        ]);
+    });
+
+    test('keeps the digest available to link templates after reopening the database', () => {
+        expect(persisted().result?.link).toBe(linkPrefix + installed.digest);
+    });
+
+    test('still prefers proven digest equality over tag fallback in the model', () => {
+        const saved = persisted();
+        // Make the two model branches observably different without altering
+        // the database: a tag-only comparison would report a candidate here.
+        saved.result!.tag = 'different-tag';
+        expect(saved.updateAvailable).toBe(false);
+    });
+});
+
+const aliasDigests: Record<string, string> = {
+    'v1.7.0': installed.digest,
+    '1.8.0': first.digest,
+    '2.0.0': next.digest,
+};
+describe.each([Docker, Swarm, Kubernetes, Nomad])(
+    '%p digest-verified SemVer aliases',
+    (Provider) => {
+        const build = () => {
+            const instance = new Provider();
+            instance.name = id;
+            const input = fixture(installed.digest, false, {
+                source: 'tag:semver',
+                imageId:
+                    Provider === Docker
+                        ? installed.blob
+                        : 'docker.io/library/example@' + installed.digest,
+                imageVersion: 'stale',
+            });
+            return { instance, input };
+        };
+        test('verified tag versions select the proper by-kind cooldown on the persisted digest, including repeat and maturity', async () => {
+            const { instance, input } = build();
+            Object.assign(input, {
+                delay: '5h',
+                delayMinor: '30m',
+                delayMajor: '90m',
+                delayFrom: 'detected',
+            });
+            const cold = transport({ aliasDigests });
+            await instance.watchContainer(input);
+            let saved = persisted();
+            expect(saved.error).toBeUndefined();
+            expect(saved.image.version).toBe('1.7.0');
+            expect(saved.result).toMatchObject({
+                tag: 'stable',
+                digest: first.digest,
+                version: '1.8.0',
+                detectedAt: when('10:00').toISOString(),
+            });
+            expect(saved.delayMinor).toBe('30m');
+            expect(saved.delayMajor).toBe('90m');
+            expect(saved.coolingDownUntil).toBe(when('10:30').getTime());
+            expect(saved.updateAvailable).toBe(false);
+            expect(cold.filter((v) => v.includes('tags/list?'))).toHaveLength(
+                1,
+            );
+            for (const tag of Object.keys(aliasDigests))
+                expect(cold).toContain('head manifests/' + tag);
+            jest.setSystemTime(when('10:10'));
+            const repeated = transport({ aliasDigests });
+            await instance.watchContainer(saved);
+            saved = persisted();
+            expect(saved.result?.detectedAt).toBe(when('10:00').toISOString());
+            expect(saved.coolingDownUntil).toBe(when('10:30').getTime());
+            expect(repeated.some((v) => v.includes('tags/list?'))).toBe(false);
+            jest.setSystemTime(when('10:30'));
+            transport({ aliasDigests });
+            await instance.watchContainer(saved);
+            saved = persisted();
+            expect(saved.updateAvailable).toBe(true);
+            expect(saved.updateKind).toMatchObject({
+                kind: 'digest',
+                semverDiff: 'minor',
+            });
+            jest.setSystemTime(when('10:40'));
+            transport({ scan: 'next', aliasDigests });
+            await instance.watchContainer(saved);
+            saved = persisted();
+            expect(saved.result).toMatchObject({
+                tag: 'stable',
+                digest: next.digest,
+                version: '2.0.0',
+                detectedAt: when('10:40').toISOString(),
+            });
+            expect(saved.coolingDownUntil).toBe(when('12:10').getTime());
+            expect(saved.updateAvailable).toBe(false);
+        });
+        test('preserves verified installed tag version if the same remote bytes publish an unqualified alternate digest', async () => {
+            const { instance, input } = build();
+            const calls = transport({
+                scan: 'installed',
+                getAlgorithm: 'sha256',
+                headAlgorithm: 'sha512',
+                immutableHeadAlgorithm: 'sha256',
+                aliasDigests,
+            });
+            await instance.watchContainer(input);
+            const saved = persisted();
+            expect(saved.error).toBeUndefined();
+            expect(saved.image.version).toBe('1.7.0');
+            expect(saved.result?.version).toBeUndefined();
+            expect(saved.result?.digest).toBe(installed.alternate);
+            expect(saved.updateAvailable).toBe(false);
+            expect(calls).toContain('get manifests/' + installed.digest);
+        });
     },
 );

@@ -3,8 +3,8 @@ import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import axios, { type AxiosRequestConfig } from 'axios';
 import type { ContainerImage } from '../model/container';
+import log from '../log';
 import Registry, { resolveCandidateTag } from './Registry';
-import { MANIFEST_LIMIT } from './imageManifest';
 import Hub from './providers/hub/Hub';
 import Gcr from './providers/gcr/Gcr';
 import Ghcr from './providers/ghcr/Ghcr';
@@ -64,6 +64,7 @@ type Options = {
     contentType?: string;
     status?: number;
     addressed?: Buffer | Error;
+    binary?: (bytes: Buffer) => Buffer | ArrayBuffer | ArrayBufferView;
 };
 function transport({
     get = a,
@@ -75,6 +76,7 @@ function transport({
     contentType = media,
     status = 200,
     addressed,
+    binary = (bytes) => bytes,
 }: Options = {}) {
     const counts = { manifestGet: 0, head: 0, configGet: 0, auth: 0, other: 0 };
     const answer = (
@@ -86,7 +88,7 @@ function transport({
         headers,
         data:
             request.responseType === 'arraybuffer'
-                ? body
+                ? binary(body)
                 : JSON.parse(body.toString()),
     });
     jest.mocked(axios).mockImplementation(
@@ -182,6 +184,115 @@ function compareInstalled(provider: Registry, source: ContainerImage) {
     });
 }
 
+test.each(['sha256', 'sha512'])(
+    'the installed %s identity is published when also advertised by GET',
+    async (algorithm) => {
+        const repo = hash(a.bytes, algorithm);
+        const requests = transport({ getHeader: repo, headError: true });
+        const result = await compareInstalled(hub, {
+            ...image,
+            digest: { watch: true, repo },
+        });
+        expect(result).toMatchObject({
+            digest: repo,
+            installedManifestMatch: true,
+            configDigest: a.blob,
+        });
+        expect(requests.head).toBe(0);
+    },
+);
+
+test.each([
+    ['sha256', 'sha512'],
+    ['sha512', 'sha256'],
+])(
+    'installed %s with alternate GET %s still uses the canonical HEAD route',
+    async (localAlgorithm, getAlgorithm) => {
+        const repo = hash(a.bytes, localAlgorithm);
+        const requests = transport({
+            getHeader: hash(a.bytes, getAlgorithm),
+            headHeader: repo,
+        });
+        expect(
+            await compareInstalled(hub, {
+                ...image,
+                digest: { watch: true, repo },
+            }),
+        ).toMatchObject({ digest: repo, installedManifestMatch: true });
+        expect(requests).toMatchObject({ manifestGet: 1, head: 1 });
+    },
+);
+
+// Exercise the adapter boundary, including the fallback confirmation request.
+const padded = (bytes: Buffer) => {
+    const data = new Uint8Array(bytes.length + 6).fill(0xff);
+    data.set(bytes, 3);
+    return data;
+};
+test.each([
+    ['Buffer', (b: Buffer) => b],
+    ['ArrayBuffer', (b: Buffer) => Uint8Array.from(b).buffer],
+    ['Uint8Array slice', (b: Buffer) => padded(b).subarray(3, 3 + b.length)],
+    [
+        'DataView slice',
+        (b: Buffer) => new DataView(padded(b).buffer, 3, b.length),
+    ],
+] as const)(
+    'reads exactly the payload bytes of an adapter %s',
+    async (_name, binary) => {
+        for (const selectVersion of [false, true]) {
+            const counts = transport({ binary, headHeader: null });
+            const result = await hub.getImageManifestDigest(
+                image,
+                undefined,
+                selectVersion,
+            );
+            expect(result).toMatchObject({
+                digest: a.digest,
+                configDigest: a.blob,
+            });
+            if (selectVersion)
+                expect(result.versionTarget?.config.digest).toBe(a.blob);
+            expect(counts).toMatchObject({ manifestGet: 2, head: 1 });
+        }
+    },
+);
+
+test('debug logs identify the resolved direct manifest without dumping its contents', async () => {
+    const componentDebug = jest
+        .spyOn(hub.log, 'debug')
+        .mockImplementation(() => {});
+    const globalDebug = jest.spyOn(log, 'debug').mockImplementation(() => {});
+    try {
+        const bytes = Buffer.from(
+            JSON.stringify({
+                ...JSON.parse(a.bytes.toString()),
+                annotations: { note: 'fixture-private-value' },
+            }),
+        );
+        const digest = hash(bytes);
+        transport({ get: { bytes, digest } });
+        await compareInstalled(hub, {
+            ...image,
+            digest: { watch: true, repo: digest },
+        });
+        expect(componentDebug).toHaveBeenCalledWith(
+            expect.stringContaining(
+                `Direct manifest resolved [digest=${digest}`,
+            ),
+        );
+        expect(
+            JSON.stringify([
+                ...componentDebug.mock.calls,
+                ...globalDebug.mock.calls,
+            ]),
+        ).not.toContain('fixture-private-value');
+    } finally {
+        componentDebug.mockRestore();
+        globalDebug.mockRestore();
+    }
+});
+
 test('retag A -> B rejects a conflicting HEAD even with a valid GET digest', async () => {
     const requests = transport({ headHeader: b.digest });
     await expect(hub.getImageManifestDigest(image)).rejects.toThrow(
@@ -269,8 +380,7 @@ test('verify the advertised immutable route when HEAD omits its digest', async (
     expect(axios).toHaveBeenCalledWith(
         expect.objectContaining({
             url: `${image.registry.url}/${image.name}/manifests/${a.digest}`,
-            maxContentLength: MANIFEST_LIMIT,
-            timeout: 12000,
+            responseType: 'arraybuffer',
         }),
     );
 });
@@ -281,7 +391,7 @@ test.each([b.bytes, new Error('HTTP 404 during digest-addressed GET')])(
         const requests = transport({ headHeader: null, addressed });
         await expect(hub.getImageManifestDigest(image)).rejects.toThrow(
             addressed instanceof Error
-                ? 'Registry image metadata unavailable'
+                ? addressed.message
                 : /fallback digest address/,
         );
         expect(requests).toMatchObject({
@@ -452,6 +562,7 @@ test('GHCR static Bearer, custom Basic and GCR token preserve transport and meta
         };
         expect(await compareInstalled(provider, sourceWithProof)).toEqual({
             version: 2,
+            digest: a.digest,
             configDigest: a.blob,
             installedManifestMatch: true,
         });

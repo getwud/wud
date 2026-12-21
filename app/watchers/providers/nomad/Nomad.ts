@@ -482,7 +482,7 @@ export class Nomad extends Watcher {
             );
         } catch (e: any) {
             logContainer.warn(`Error when processing (${e.message})`);
-            logContainer.debug(e);
+            logContainer.debug(this.errorForRegistryLog(e));
             containerWithResult.error = { message: e.message };
         }
 
