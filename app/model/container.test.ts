@@ -573,6 +573,12 @@ test('addUpdateKindProperty should compute semverDiff for digest update when ver
         { v1: '1.0.0', v2: '1.0.1', expected: 'patch' },
         { v1: '1.0.0-rc.1', v2: '1.0.0-rc.2', expected: 'prerelease' },
         { v1: '1.0.0', v2: '1.0.0', expected: 'rebuild' },
+        { v1: 'v1.0.0', v2: '1.0.0', expected: 'rebuild' },
+        { v1: '4.0.13.2932', v2: '4.0.13.2932', expected: 'rebuild' },
+        { v1: '4.0.13.2932', v2: '4.0.14.2933', expected: 'patch' },
+        { v1: '4.0.13.2932', v2: '4.1.13.2933', expected: 'minor' },
+        { v1: '4.0.13.2932', v2: '5.0.13.2933', expected: 'major' },
+        { v1: 'nightly', v2: 'nightly', expected: 'unknown' },
         { v1: 'invalid-alpha', v2: 'invalid-beta', expected: 'unknown' },
     ];
 
@@ -3272,6 +3278,38 @@ describe('HTTP(S) URI scheme restriction across container links', () => {
                 5 * 24 * 3600 * 1000,
             );
         });
+
+        test.each([
+            ['4.0.13.2932', '4.0.13.2933'],
+            ['v4.0.13.2932-ls274', 'v4.0.13.2933-ls275'],
+            ['4.0.13', '4.0.13.0'],
+            ['4.0.13.2932', '4.0.13'],
+        ])(
+            'digest version %s to %s stays unknown without applying a patch delay',
+            (local, remote) => {
+                const candidate = makeContainer({
+                    delayPatch: '7d',
+                    image: {
+                        tag: { value: 'stable', semver: false },
+                        digest: { watch: true, value: 'sha256:aaa' },
+                        version: local,
+                    },
+                    result: {
+                        tag: 'stable',
+                        digest: 'sha256:bbb',
+                        version: remote,
+                    },
+                });
+                expect(candidate.updateAvailable).toBe(true);
+                expect(candidate.updateKind).toMatchObject({
+                    kind: 'digest',
+                    semverDiff: 'unknown',
+                });
+                expect(
+                    container.resolveEffectiveDelayMs(candidate),
+                ).toBeUndefined();
+            },
+        );
 
         test('uses per-kind delay for digest updates with OCI SemVer versions and falls back on rebuild', () => {
             const digestPatch = makeContainer({

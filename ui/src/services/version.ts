@@ -178,10 +178,12 @@ export function formatNewVersion(
     const tag = container.image?.tag?.value?.trim() || undefined;
 
     if (resultVersion && isDistinctVersion(resultVersion, tag)) {
+      const semverDiff = container.updateKind?.semverDiff;
       const isRebuild =
-        container.updateKind?.semverDiff === "rebuild" ||
-        (Boolean(localVersion) &&
-          normalizeVersion(resultVersion) === normalizeVersion(localVersion));
+        semverDiff != null
+          ? semverDiff === "rebuild"
+          : Boolean(localVersion) &&
+            normalizeVersion(resultVersion) === normalizeVersion(localVersion);
 
       if (isRebuild) {
         return {

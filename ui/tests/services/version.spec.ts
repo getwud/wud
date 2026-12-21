@@ -198,6 +198,22 @@ describe("services/version", () => {
       });
     });
 
+    it.each(["unknown", "patch", "same"])(
+      "respects an explicit digest classification of %s even when versions match",
+      (semverDiff) => {
+        const formatted = formatNewVersion({
+          image: { tag: { value: "stable" }, version: "nightly" },
+          result: { version: "nightly", digest: fullDigest },
+          updateKind: { kind: "digest", semverDiff },
+        });
+
+        expect(formatted.isRebuild).toBe(false);
+        expect(formatted.inlineLabel).toBe("nightly");
+        expect(formatted.secondary).toBe("sha256:9b8c7d6e");
+        expect(formatted.tooltip).toBe(`nightly (${fullDigest})`);
+      },
+    );
+
     it("detects digest rebuild when normalized local and remote OCI versions match", () => {
       const formatted = formatNewVersion({
         image: { tag: { value: "latest" }, version: "v1.4.0" },
