@@ -1,4 +1,9 @@
-import axios, { AxiosRequestConfig, Method, AxiosResponse } from 'axios';
+import axios, {
+    AxiosRequestConfig,
+    Method,
+    AxiosResponse,
+    isAxiosError,
+} from 'axios';
 import log from '../log';
 import Component, { ComponentConfiguration } from '../registry/Component';
 import { getSummaryTags } from '../prometheus/registry';
@@ -7,14 +12,17 @@ import { getImageVersion } from '../model/versionSource';
 import {
     CONFIG_LIMIT,
     MANIFEST_LIMIT,
+    MissingManifestError,
     Descriptor,
     VersionTarget,
     imageConfigDescriptor,
+    isDigest,
     matchesPlatform,
     parseRegistryJson,
     readRegistryJson,
     versionTarget,
 } from './imageManifest';
+import { aliasWindow, TagAlias, TagAliasCache } from './tagAliases';
 import { groupCandidatesByKind, UpdateCandidates } from '../tag';
 import { getVersion } from '../configuration';
 import { applyProxyConfig, maskProxy } from '../http/proxy';
@@ -24,6 +32,8 @@ const DEFAULT_PULL_CONCURRENCY = 1;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const RATE_LIMIT_BACKOFF_BASE_MS = 2000;
 const MAX_RETRY_AFTER_MS = 60000;
+const MANIFEST_ACCEPT =
+    'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json';
 
 export interface RegistryPushHint {
     host: string;
@@ -415,6 +425,7 @@ export class Registry extends Component {
     private pullsDeferredUntil = 0;
 
     protected readonly tagCache: Map<string, RegistryTagCacheEntry> = new Map();
+    private readonly tagAliases = new TagAliasCache();
 
     clearTagCache(): void {
         this.tagCache.clear();
@@ -797,6 +808,87 @@ export class Registry extends Component {
         });
     }
 
+    getTagVersions(
+        image: ContainerImage,
+        manifests: readonly (RegistryManifest | undefined)[],
+    ) {
+        return this.tagAliases.resolve(
+            image,
+            manifests,
+            () => this.scanTagAliases(image),
+            (error) => this.getRetryAfterMs(error),
+        );
+    }
+
+    /** Update tag caches can start at the running tag or contain only partial results. */
+    private async scanTagAliases(image: ContainerImage): Promise<TagAlias[]> {
+        const repository = `${image.registry.url}/${image.name}`;
+        const first = new URL(`${repository}/tags/list?n=1000`);
+        const tags: string[] = [];
+        let url = first;
+        for (let page = 1; ; page++) {
+            const { status, data, headers } =
+                await this.callRegistry<RegistryTagsList>({
+                    image,
+                    url: url.href,
+                    alias: true,
+                    resolveWithFullResponse: true,
+                });
+            if (
+                status !== 200 ||
+                data?.name !== image.name ||
+                !Array.isArray(data.tags) ||
+                data.tags.some((tag) => typeof tag !== 'string')
+            )
+                return [];
+            tags.push(...data.tags);
+            if (!headers.link) {
+                // Older registries can silently stop on a full page without a Link.
+                const requested = Number(url.searchParams.get('n') ?? 1000);
+                if (
+                    !Number.isSafeInteger(requested) ||
+                    data.tags.length >= requested
+                )
+                    return [];
+                break;
+            }
+            const next = parseNextLink(headers.link);
+            if (!next || page >= Math.min(2, this.configuration.maxpages ?? 2))
+                return [];
+            url = new URL(
+                resolveNextPageUrl(image.registry.url, image.name, next),
+            );
+            if (
+                url.pathname !== first.pathname ||
+                url.username ||
+                url.password ||
+                url.hash ||
+                url.href === first.href
+            )
+                return [];
+            if (this.configuration.pagethrottle) {
+                await new Promise((resolve) =>
+                    setTimeout(resolve, this.configuration.pagethrottle),
+                );
+            }
+        }
+        const aliases: TagAlias[] = [];
+        for (const tag of aliasWindow(tags)) {
+            const response = await this.callRegistry({
+                image,
+                method: 'head',
+                url: `${repository}/manifests/${tag}`,
+                headers: { Accept: MANIFEST_ACCEPT },
+                alias: true,
+                resolveWithFullResponse: true,
+            });
+            const digest = response.headers['docker-content-digest'];
+            if (response.status !== 200 || !isDigest(digest)) return [];
+            aliases.push({ version: tag.replace(/^v/, ''), digest });
+        }
+        return aliases;
+    }
+
     /**
      * Get image manifest for a remote tag.
      */
@@ -818,7 +910,7 @@ export class Registry extends Component {
             image,
             url: `${image.registry.url}/${image.name}/manifests/${tagOrDigest}`,
             headers: {
-                Accept: 'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
+                Accept: MANIFEST_ACCEPT,
             },
             resolveWithFullResponse: true,
             ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
@@ -1194,6 +1286,7 @@ export class Registry extends Component {
         method?: Method;
         headers?: any;
         rawLimit?: number;
+        alias?: boolean;
         resolveWithFullResponse: true;
     }): Promise<AxiosResponse<T>>;
 
@@ -1214,6 +1307,7 @@ export class Registry extends Component {
             Accept: 'application/json',
         },
         rawLimit,
+        alias,
         resolveWithFullResponse = false,
     }: {
         image: ContainerImage;
@@ -1221,6 +1315,7 @@ export class Registry extends Component {
         method?: Method;
         headers?: any;
         rawLimit?: number;
+        alias?: boolean;
         resolveWithFullResponse?: boolean;
     }): Promise<T | AxiosResponse<T>> {
         if (image?.registry?.url) {
@@ -1251,6 +1346,14 @@ export class Registry extends Component {
                     ...(headers || {}),
                 },
                 responseType: rawLimit ? 'arraybuffer' : 'json',
+                // Alias lookups have a strict request budget, including redirects and retries.
+                ...(alias
+                    ? {
+                          maxRedirects: 0,
+                          timeout: 12000,
+                          maxContentLength: MANIFEST_LIMIT,
+                      }
+                    : {}),
                 ...(rawLimit
                     ? { maxContentLength: rawLimit, timeout: 12000 }
                     : {}),
@@ -1277,10 +1380,29 @@ export class Registry extends Component {
                 return resolveWithFullResponse ? response : response.data;
             } catch (error: any) {
                 // Axios errors can contain the raw config and authorization headers.
+                if (
+                    rawLimit &&
+                    axiosOptionsWithAuth &&
+                    method === 'get' &&
+                    isAxiosError(error) &&
+                    error.response?.status === 404 &&
+                    error.config?.method?.toLowerCase() === 'get' &&
+                    error.config.url === url
+                ) {
+                    const digest = url.split('/').pop();
+                    if (
+                        isDigest(digest) &&
+                        url ===
+                            `${image.registry.url}/${image.name}/manifests/${digest}`
+                    ) {
+                        throw new MissingManifestError(digest);
+                    }
+                }
                 const failure = rawLimit
                     ? new Error('Registry image metadata unavailable')
                     : error;
                 if (
+                    alias ||
                     error?.response?.status !== 429 ||
                     retry >= MAX_RATE_LIMIT_RETRIES
                 ) {

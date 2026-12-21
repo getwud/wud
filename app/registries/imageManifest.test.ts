@@ -4,6 +4,8 @@ import { ContainerImage, ContainerResult, validate } from '../model/container';
 import { getImageVersion } from '../model/versionSource';
 import Trigger from '../triggers/providers/Trigger';
 import { getState } from '../registry';
+import { Docker } from '../watchers/providers/docker/Docker';
+import { resolveLocalManifestDigest } from '../watchers/localManifestDigest';
 import { Kubernetes } from '../watchers/providers/kubernetes/Kubernetes';
 import { Nomad } from '../watchers/providers/nomad/Nomad';
 import { Swarm } from '../watchers/providers/swarm/Swarm';
@@ -307,6 +309,130 @@ test('do not expose response bytes or error details', async () => {
         'Registry image metadata unavailable',
     );
 });
+
+test('a failed local lookup preserves a tag candidate, its build date and cooldown', async () => {
+    const provider = new Registry();
+    const container = current('tag:semver');
+    container.image.digest.repo = digest(blob);
+    container.delay = '1d';
+    container.delayFrom = 'created';
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(created));
+    response(raw);
+    response(raw);
+    const remote = await provider.getImageManifestDigest(
+        image,
+        undefined,
+        true,
+    );
+    container.result = { tag: '2.1.0', digest: remote.digest };
+    request.mockRejectedValueOnce({ response: { status: 503 } });
+    response(blob);
+    request.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        data: { name: image.name, tags: ['2.1.0'] },
+    });
+    request.mockResolvedValueOnce({
+        status: 200,
+        headers: { 'docker-content-digest': digest(raw) },
+    });
+    const local = await resolveLocalManifestDigest(
+        provider,
+        container,
+        image,
+        remote,
+        container.result,
+        container.result.tag,
+        provider.log,
+        true,
+    );
+    expect(local.resolved).toBe(false);
+    expect(container.image.version).toBeUndefined();
+    expect(container.result).toMatchObject({
+        tag: '2.1.0',
+        version: '2.1.0',
+        created,
+    });
+    expect(container.isCoolingDown).toBe(true);
+    expect(request).toHaveBeenCalledTimes(6);
+});
+
+test.each([Docker, Kubernetes, Nomad, Swarm])(
+    '%p resolves both aliases in one scan and uses the native update threshold',
+    async (Watcher) => {
+        const watcher = new Watcher();
+        const provider = new Registry();
+        jest.spyOn(provider, 'getId').mockReturnValue('hub');
+        jest.spyOn(provider, 'match').mockReturnValue(true);
+        jest.spyOn(provider, 'normalizeImage').mockImplementation((input) => ({
+            ...input,
+            registry: image.registry,
+        }));
+        jest.spyOn(provider, 'shouldWatchDigest').mockReturnValue(true);
+        jest.mocked(getState).mockReturnValue({
+            registry: { hub: provider },
+            trigger: {},
+            watcher: {},
+            authentication: {},
+        });
+        const localConfig = digest(json({ ...platform, config: {} }));
+        const pinned = json({
+            ...manifest,
+            config: { ...descriptor, digest: localConfig },
+        });
+        const container = current('tag:semver');
+        container.image.id =
+            watcher instanceof Docker
+                ? digest(pinned)
+                : 'registry.example/library/example@' + digest(pinned);
+        container.image.digest = {
+            watch: true,
+            repo: digest(pinned),
+            value: digest(pinned),
+        };
+        container.image.version = '9.9.9';
+        container.excludeTags = '^v?2';
+        response(raw);
+        response(raw);
+        response(pinned);
+        response(pinned);
+        response(blob);
+        request.mockResolvedValueOnce({
+            status: 200,
+            headers: {},
+            data: { name: image.name, tags: ['2.0.0', 'v2.1.0'] },
+        });
+        for (const bytes of [raw, pinned]) {
+            request.mockResolvedValueOnce({
+                status: 200,
+                headers: { 'docker-content-digest': digest(bytes) },
+            });
+        }
+        container.result = await watcher.findNewVersion(container, watcher.log);
+        expect(request).toHaveBeenCalledTimes(8);
+        expect(container.image.version).toBe('2.0.0');
+        expect(container.result).toMatchObject({
+            tag: 'latest',
+            digest: digest(raw),
+            version: '2.1.0',
+            created,
+        });
+        expect(container.updateAvailable).toBe(true);
+        expect(container.updateKind.semverDiff).toBe('minor');
+        expect(Trigger.isThresholdReached(container, 'minor-only')).toBe(true);
+        expect(Trigger.isThresholdReached(container, 'patch-only')).toBe(false);
+        expect(
+            container.resultChanged({
+                ...container,
+                result: { ...container.result, version: '3.0.0' },
+            }),
+        ).toBe(false);
+        container.image.digest = { watch: true };
+        await watcher.findNewVersion(container, watcher.log);
+        expect(container.image.version).toBeUndefined();
+        expect(request).toHaveBeenCalledTimes(8);
+    },
+);
 
 test.each([Kubernetes, Nomad, Swarm])(
     '%p verifies a pinned platform manifest and never resolves an installed tag',

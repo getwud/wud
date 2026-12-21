@@ -26,6 +26,15 @@ test('read exactly the selected image setting', () => {
     ).toBeUndefined();
 });
 
+test('a tag selector never reads the image environment', () => {
+    expect(isVersionSource('tag:semver')).toBe(true);
+    expect(
+        getImageVersion('tag:semver', { Env: ['semver=9.9.9'] }),
+    ).toBeUndefined();
+    expect(isVersionSource('tag:SemVer')).toBe(false);
+    expect(isVersionSource('tag:stable')).toBe(false);
+});
+
 test('workload defaults only apply without a selector', () => {
     const labels = { 'org.opencontainers.image.version': '  native  ' };
     expect(workloadVersion(undefined, labels, 'k8s')).toBe('native');

@@ -1190,8 +1190,9 @@ components:
                             type: string
                             description: |
                                 The installed image version when available. An explicit
-                                `wud.version.source` selects a static image label or environment
-                                setting and leaves the version unset if it cannot be verified.
+                                `wud.version.source` selects a static image label, environment
+                                setting or verified stable SemVer tag alias (`tag:semver`).
+                                The version stays unset if the selection cannot be verified.
                         upstream:
                             type: object
                             description: |

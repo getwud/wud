@@ -3,11 +3,41 @@ import { Registry, RegistryManifest } from '../registries/Registry';
 import {
     isImageVersion,
     isVersionSource,
+    tagSemverSource,
     wudVersionSource,
 } from '../model/versionSource';
 import { isDigest, matchesPlatform } from '../registries/imageManifest';
 import { isOneshot } from '../runtime/mode';
 import * as storeContainer from '../store/container';
+
+/** A persisted alias can outlive the registry scan that proved it. */
+export function prepareVersionSource(container: Container) {
+    const source = container.labels?.[wudVersionSource];
+    if (source === tagSemverSource) {
+        delete container.image.version;
+        if (container.result) delete container.result.version;
+    }
+    return source;
+}
+
+async function resolveTagVersions(
+    registry: Registry,
+    container: Container,
+    remote: RegistryManifest | undefined,
+    result: ContainerResult,
+    installed?: RegistryManifest,
+) {
+    const { image } = container;
+    const repo = image.digest?.repo;
+    // A missing local manifest can leave the remote manifest as the native fallback.
+    const pinned =
+        isDigest(repo) &&
+        (repo === installed?.digest || repo === installed?.indexDigest);
+    [image.version, result.version] = await registry.getTagVersions(image, [
+        pinned ? installed : undefined,
+        remote,
+    ]);
+}
 
 export async function resolveAndCacheImageConfig(
     registryProvider: Registry,
@@ -21,6 +51,7 @@ export async function resolveAndCacheImageConfig(
     target?: RegistryManifest['versionTarget'],
 ): Promise<void> {
     const source = container.labels?.[wudVersionSource];
+    const configSource = source !== tagSemverSource && isVersionSource(source);
     const previous =
         source !== undefined && isOneshot()
             ? undefined
@@ -56,7 +87,7 @@ export async function resolveAndCacheImageConfig(
             target &&
             !target.createdOnly &&
             sameSource &&
-            isVersionSource(source) &&
+            configSource &&
             isImageVersion(previousResult.version)
         ) {
             result.version = previousResult.version;
@@ -68,7 +99,7 @@ export async function resolveAndCacheImageConfig(
         typeof registryProvider.getImageConfig !== 'function' ||
         (source !== undefined && !target) ||
         (source !== undefined &&
-            (!isVersionSource(source) || target.createdOnly) &&
+            (!configSource || target.createdOnly) &&
             result.created !== undefined)
     ) {
         return;
@@ -162,6 +193,14 @@ export async function resolveCandidateConfig(
         logContainer,
         candidateRemoteDigest.versionTarget,
     );
+    if (container.labels?.[wudVersionSource] === tagSemverSource) {
+        await resolveTagVersions(
+            registryProvider,
+            container,
+            candidateRemoteDigest,
+            result,
+        );
+    }
 }
 
 export interface ResolveDigestConfigOptions {
@@ -192,6 +231,15 @@ export async function resolveDigestConfig(
     if (remoteDigest?.version === 1 || result.digest === undefined) return;
     if (image.digest?.value === result.digest) {
         if (source === undefined) return;
+        if (source === tagSemverSource && result.tag === image.tag.value) {
+            return resolveTagVersions(
+                registryProvider,
+                container,
+                remoteDigest,
+                result,
+                installed,
+            );
+        }
         if (
             (!installed || remoteDigest?.versionTarget?.createdOnly) &&
             result.tag === image.tag.value
@@ -214,6 +262,16 @@ export async function resolveDigestConfig(
         logContainer,
         remoteDigest?.versionTarget,
     );
+
+    if (source === tagSemverSource) {
+        return resolveTagVersions(
+            registryProvider,
+            container,
+            remoteDigest,
+            result,
+            installed,
+        );
+    }
 
     // Orchestrators lack Docker image inspection. Only use their pinned platform manifest.
     if (

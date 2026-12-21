@@ -57,6 +57,7 @@ export { getLookupContainer } from './upstream';
 import * as storeContainer from '../../../store/container';
 import {
     getImageVersion,
+    tagSemverSource,
     wudVersionSource,
 } from '../../../model/versionSource';
 import { isOneshot } from '../../../runtime/mode';
@@ -74,6 +75,7 @@ import {
     isRegistryRegistered,
 } from '../../../registries/registryProvider';
 import Registry, {
+    RegistryManifest,
     resolveCandidateTag,
     resolveUpdateCandidatesByKind,
     isNonContainerArtifactError,
@@ -84,7 +86,11 @@ import Watcher, {
     ContainerReport,
     createDelayConfigurationSchema,
 } from '../../Watcher';
-import { resolveCandidateConfig, resolveDigestConfig } from '../../imageConfig';
+import {
+    prepareVersionSource,
+    resolveCandidateConfig,
+    resolveDigestConfig,
+} from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Logger } from 'pino';
@@ -2544,8 +2550,8 @@ export class Docker extends Watcher {
         // (locally built derivative); otherwise the container's own image.
         const lookupContainer = getLookupContainer(container);
         const lookupImage = lookupContainer.image;
-        const selectVersion =
-            container.labels?.[wudVersionSource] !== undefined;
+        const source = prepareVersionSource(container);
+        const selectVersion = source !== undefined;
         const registryProvider = getRegistry(lookupImage.registry.name);
         // "No update" means the lookup baseline tag (the upstream tag when one
         // is tracked), so that it compares equal to the local baseline.
@@ -2733,6 +2739,7 @@ export class Docker extends Watcher {
                     }
                 }
 
+                let installedDigest: RegistryManifest | undefined;
                 if (remoteDigest?.version !== 1) {
                     const localResolution = await resolveLocalManifestDigest(
                         registryProvider,
@@ -2742,9 +2749,22 @@ export class Docker extends Watcher {
                         result,
                         candidateTag,
                         logContainer,
+                        source === tagSemverSource,
                     );
                     if (!localResolution.resolved) {
                         return result;
+                    }
+                    if (source === tagSemverSource) {
+                        const installed = localResolution.installedDigest;
+                        const config = installed?.versionTarget?.config;
+                        const id = container.image.id;
+                        if (
+                            isImmutableSha256Ref(id) &&
+                            (!config ||
+                                config.digest === id ||
+                                installed.digest === id)
+                        )
+                            installedDigest = installed;
                     }
                 } else {
                     // Legacy v1 image => take Image digest as reference for comparison.
@@ -2788,6 +2808,7 @@ export class Docker extends Watcher {
                     container,
                     imageToGetDigestFrom,
                     remoteDigest,
+                    installedDigest,
                     result,
                     logContainer,
                 });

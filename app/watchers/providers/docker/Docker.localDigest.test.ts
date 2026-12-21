@@ -66,6 +66,8 @@ function mockRegistry({
             const options = input;
             const { method, url } = options;
             function response(status: number, data?: object, headers = {}) {
+                if (options.responseType === 'arraybuffer' && data)
+                    data = Buffer.from(JSON.stringify(data));
                 return { status, data, headers, config: options };
             }
             function fail(status: number): never {
@@ -406,6 +408,55 @@ describe.each([Docker, Swarm, Kubernetes, Nomad])('%p', (Provider) => {
             expect(recovered.container.updateAvailable).toBe(false);
             expect(recovered.changed).toBe(false);
             expect(store.getContainer(id)?.updateAvailable).toBe(false);
+        });
+    });
+
+    test.each(['404', 'auth-404', 'head-404'] as const)(
+        'only the immutable manifest GET can use a 404 fallback for tag aliases (%s)',
+        async (failure) => {
+            mockRegistry({ failure, newLeaf: remoteLeaf });
+            const input = fixture();
+            input.labels['wud.version.source'] = 'tag:semver';
+            const { container } = await watcher().watchContainer(input);
+            expect(container.updateAvailable).toBe(failure === '404');
+            expect(container.image.version).toBeUndefined();
+            if (failure === '404') {
+                expect(container.image.digest.value).toBe(localIndex);
+                expect(container.error).toBeUndefined();
+            } else {
+                expect(container.error?.message).toContain(
+                    'Registry image metadata unavailable',
+                );
+            }
+        },
+    );
+
+    test('a failed check clears saved aliases but preserves the prior detection and build dates', async () => {
+        const input = fixture();
+        input.labels['wud.version.source'] = 'tag:semver';
+        input.image.version = '1.0.0';
+        input.result = {
+            tag: 'stable',
+            digest: remoteLeaf,
+            created: newerDate,
+            version: '2.0.0',
+        };
+        store.insertContainer(input);
+        const previous = store.getContainer(id)!;
+        const { detectedAt } = previous.result;
+        expect(previous.result.version).toBe('2.0.0');
+        jest.spyOn(hub, 'getImageManifestDigest').mockRejectedValue(
+            new Error('unavailable'),
+        );
+        const { container } = await watcher().watchContainer(previous);
+        expect(container.error).toBeDefined();
+        const stored = store.getContainer(id)!;
+        expect(stored.image.version).toBeUndefined();
+        expect(stored.result.version).toBeUndefined();
+        expect(stored.result).toMatchObject({
+            digest: remoteLeaf,
+            created: newerDate,
+            detectedAt,
         });
     });
 
