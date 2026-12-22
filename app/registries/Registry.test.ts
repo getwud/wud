@@ -1278,6 +1278,55 @@ describe('registry request throttling', () => {
         expect(axios).toHaveBeenCalledTimes(3);
     });
 
+    test('should honor sub-second, decimal, and duration-unit Retry-After headers with minimum clamp', async () => {
+        const cases: [string, number][] = [
+            ['421.404µs', 100],
+            ['500ns', 100],
+            ['0', 100],
+            ['250ms', 250],
+            ['0.5', 500],
+            ['1.5s', 1500],
+        ];
+        for (const [headerValue, expectedDelay] of cases) {
+            jest.clearAllMocks();
+            const registryMocked = new Registry();
+            axios
+                .mockRejectedValueOnce(rateLimitError(headerValue))
+                .mockResolvedValueOnce({ data: { ok: true } });
+            const timeout = runTimeoutsImmediately();
+
+            await expect(request(registryMocked)).resolves.toEqual({
+                ok: true,
+            });
+            expect(timeout).toHaveBeenCalledWith(
+                expect.any(Function),
+                expectedDelay,
+            );
+            timeout.mockRestore();
+        }
+    });
+
+    test('should honor case-insensitive plain-object Retry-After header and fall back to backoff when empty', async () => {
+        const registryMocked = new Registry();
+        axios
+            .mockRejectedValueOnce({
+                response: { status: 429, headers: { 'Retry-After': '2' } },
+            })
+            .mockResolvedValueOnce({ data: { ok: true } });
+        const timeout = runTimeoutsImmediately();
+
+        await expect(request(registryMocked)).resolves.toEqual({ ok: true });
+        expect(timeout).toHaveBeenCalledWith(expect.any(Function), 2000);
+
+        jest.clearAllMocks();
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        axios
+            .mockRejectedValueOnce(rateLimitError('   '))
+            .mockResolvedValueOnce({ data: { ok: true } });
+        await expect(request(registryMocked)).resolves.toEqual({ ok: true });
+        expect(timeout).toHaveBeenCalledWith(expect.any(Function), 1500);
+    });
+
     test('should not retry non-429 errors or a Retry-After over one minute', async () => {
         const registryMocked = new Registry();
         const timeout = jest.spyOn(global, 'setTimeout');
@@ -1291,6 +1340,13 @@ describe('registry request throttling', () => {
         axios.mockRejectedValueOnce(longRateLimit);
         await expect(request(registryMocked)).rejects.toBe(longRateLimit);
         expect(axios).toHaveBeenCalledTimes(2);
+
+        const longDurationRateLimit = rateLimitError('2m');
+        axios.mockRejectedValueOnce(longDurationRateLimit);
+        await expect(request(registryMocked)).rejects.toBe(
+            longDurationRateLimit,
+        );
+        expect(axios).toHaveBeenCalledTimes(3);
         expect(timeout).not.toHaveBeenCalled();
     });
 
@@ -2266,7 +2322,8 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
         setTimeoutSpy.mockRestore();
     });
 
-    test('should recover partial tags when 429 occurs on page 2+ after retries exhausted', async () => {
+    test('should throw 429 error instead of returning or caching partial tags when 429 occurs on page 2+', async () => {
+        registryMocked.configuration = { tagcachettl: 300 };
         const warnSpy = jest.spyOn(registryMocked.log, 'warn');
         let callCount = 0;
         registryMocked.getTagsPage = jest.fn().mockImplementation(() => {
@@ -2284,13 +2341,121 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
             return Promise.reject(rateLimitError);
         });
 
-        const tags = await registryMocked.getTags(testImage as any);
-        expect(tags).toEqual(['v1.1.0', 'v1.0.0']);
+        await expect(registryMocked.getTags(testImage as any)).rejects.toThrow(
+            'Too Many Requests',
+        );
         expect(warnSpy).toHaveBeenCalledWith(
             expect.stringContaining(
-                'Rate limit reached for test/repo after 1 pages; returning 2 partial tags',
+                'Rate limit reached for test/repo after 1 pages; aborting tag pagination to avoid partial results',
             ),
         );
+        // Partial tags must not have been cached
+        expect(registryMocked.getCachedTags(testImage as any)).toBeUndefined();
+    });
+
+    test('should recover from transient 429 during pagination with Retry-After header and return all pages', async () => {
+        jest.clearAllMocks();
+        const timeout = jest
+            .spyOn(global, 'setTimeout')
+            .mockImplementation((callback) => {
+                callback();
+                return 0;
+            });
+
+        const rateLimitError: any = new Error('Too Many Requests');
+        rateLimitError.response = {
+            status: 429,
+            headers: { 'retry-after': '421.404µs' },
+        };
+
+        axios
+            .mockResolvedValueOnce({
+                data: { tags: ['v3.4.2', 'v4.0.0'] },
+                headers: {
+                    link: '</v2/test/repo/tags/list?last=v4.0.0&n=1000>; rel="next"',
+                },
+            })
+            .mockRejectedValueOnce(rateLimitError)
+            .mockResolvedValueOnce({
+                data: { tags: ['v4.0.1'] },
+                headers: {},
+            });
+
+        const tags = await registryMocked.getTags(testImage as any);
+        expect(tags).toEqual(['v4.0.1', 'v4.0.0', 'v3.4.2']);
+        expect(axios).toHaveBeenCalledTimes(3);
+        expect(timeout).toHaveBeenCalledWith(expect.any(Function), 100);
+        timeout.mockRestore();
+    });
+
+    test('should recover from transient 429 during pagination without Retry-After header using backoff', async () => {
+        jest.clearAllMocks();
+        jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        const timeout = jest
+            .spyOn(global, 'setTimeout')
+            .mockImplementation((callback) => {
+                callback();
+                return 0;
+            });
+
+        const rateLimitError: any = new Error('Too Many Requests');
+        rateLimitError.response = {
+            status: 429,
+            headers: {},
+        };
+
+        axios
+            .mockResolvedValueOnce({
+                data: { tags: ['v3.4.2', 'v4.0.0'] },
+                headers: {
+                    link: '</v2/test/repo/tags/list?last=v4.0.0&n=1000>; rel="next"',
+                },
+            })
+            .mockRejectedValueOnce(rateLimitError)
+            .mockResolvedValueOnce({
+                data: { tags: ['v4.0.1'] },
+                headers: {},
+            });
+
+        const tags = await registryMocked.getTags(testImage as any);
+        expect(tags).toEqual(['v4.0.1', 'v4.0.0', 'v3.4.2']);
+        expect(axios).toHaveBeenCalledTimes(3);
+        expect(timeout).toHaveBeenCalledWith(expect.any(Function), 1500);
+        timeout.mockRestore();
+    });
+
+    test('should throw after exhausting 429 retries during pagination instead of returning partial tags', async () => {
+        jest.clearAllMocks();
+        registryMocked.configuration = { tagcachettl: 300 };
+        const timeout = jest
+            .spyOn(global, 'setTimeout')
+            .mockImplementation((callback) => {
+                callback();
+                return 0;
+            });
+
+        const rateLimitError: any = new Error('Too Many Requests');
+        rateLimitError.response = {
+            status: 429,
+            headers: { 'retry-after': '421.404µs' },
+        };
+
+        axios
+            .mockResolvedValueOnce({
+                data: { tags: ['v3.4.2', 'v4.0.0'] },
+                headers: {
+                    link: '</v2/test/repo/tags/list?last=v4.0.0&n=1000>; rel="next"',
+                },
+            })
+            .mockRejectedValue(rateLimitError);
+
+        await expect(registryMocked.getTags(testImage as any)).rejects.toThrow(
+            'Too Many Requests',
+        );
+        // 1 call for page 1 + 3 calls (1 initial + 2 retries) for page 2
+        expect(axios).toHaveBeenCalledTimes(4);
+        expect(registryMocked.getCachedTags(testImage as any)).toBeUndefined();
+        timeout.mockRestore();
     });
 
     test('should rethrow 429 error when failure occurs on page 1 (zero tags collected)', async () => {

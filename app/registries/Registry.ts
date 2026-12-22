@@ -33,7 +33,17 @@ const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_PULL_CONCURRENCY = 1;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const RATE_LIMIT_BACKOFF_BASE_MS = 2000;
+const MIN_RETRY_AFTER_MS = 100;
 const MAX_RETRY_AFTER_MS = 60000;
+const DURATION_UNIT_TO_MS: Record<string, number> = {
+    ns: 1 / 1_000_000,
+    us: 1 / 1_000,
+    µs: 1 / 1_000,
+    μs: 1 / 1_000,
+    ms: 1,
+    s: 1_000,
+    m: 60_000,
+};
 const MANIFEST_ACCEPT =
     'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json';
 
@@ -766,11 +776,10 @@ export class Registry extends Component {
             try {
                 page = await this.getTagsPage(image, lastItem, link);
             } catch (error: any) {
-                if (error?.response?.status === 429 && tags.length > 0) {
+                if (error?.response?.status === 429) {
                     this.log.warn(
-                        `Rate limit reached for ${image.name} after ${pageCount} pages; returning ${tags.length} partial tags`,
+                        `Rate limit reached for ${image.name} after ${pageCount} pages; aborting tag pagination to avoid partial results`,
                     );
-                    break;
                 }
                 throw error;
             }
@@ -1561,7 +1570,10 @@ export class Registry extends Component {
                     throw failure;
                 }
 
-                const delay = retryAfter ?? this.getRateLimitBackoffMs(retry);
+                const delay =
+                    retryAfter !== undefined
+                        ? Math.max(MIN_RETRY_AFTER_MS, retryAfter)
+                        : this.getRateLimitBackoffMs(retry);
                 this.log.warn(
                     `Registry rate limited; retry ${retry + 1}/${MAX_RATE_LIMIT_RETRIES} in ${delay}ms`,
                 );
@@ -1643,18 +1655,39 @@ export class Registry extends Component {
 
     private getRetryAfterMs(error: any): number | undefined {
         const headers = error?.response?.headers;
-        const retryAfter =
-            typeof headers?.get === 'function'
-                ? headers.get('retry-after')
-                : headers?.['retry-after'];
+        let retryAfter: unknown;
+        if (typeof headers?.get === 'function') {
+            retryAfter = headers.get('retry-after');
+        } else if (headers && typeof headers === 'object') {
+            const retryAfterKey = Object.keys(headers).find(
+                (key) => key.toLowerCase() === 'retry-after',
+            );
+            retryAfter = retryAfterKey ? headers[retryAfterKey] : undefined;
+        }
 
         if (retryAfter === undefined || retryAfter === null) {
             return undefined;
         }
 
         const retryAfterString = String(retryAfter).trim();
-        if (/^\d+$/.test(retryAfterString)) {
-            return Number(retryAfterString) * 1000;
+        if (!retryAfterString) {
+            return undefined;
+        }
+
+        // Numeric seconds (integer or decimal, e.g. "2" or "0.5")
+        if (/^\d+(?:\.\d+)?$/.test(retryAfterString)) {
+            return Math.ceil(Number(retryAfterString) * 1000);
+        }
+
+        // Duration with explicit unit (e.g. Go duration from GHCR like "421.404µs", "250ms", "1.5s", "2m")
+        const durationMatch = retryAfterString.match(
+            /^(\d+(?:\.\d+)?)\s*(ns|us|µs|μs|ms|s|m)$/i,
+        );
+        if (durationMatch) {
+            const value = Number(durationMatch[1]);
+            const multiplier =
+                DURATION_UNIT_TO_MS[durationMatch[2].toLowerCase()];
+            return Math.ceil(value * multiplier);
         }
 
         const retryAt = Date.parse(retryAfterString);
