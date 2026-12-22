@@ -13,6 +13,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image
 - 🚀 [WATCHER] Add `wud.version.source=tag:semver` to identify versions by matching image digests to stable SemVer tags
 - 🐛 [CORE] Report `unknown` for digest updates that change only the fourth version component and prevent the UI from showing an explicit `unknown` as a rebuild
+- 🐛 [REGISTRY] Abort tag pagination on HTTP 429 after retries instead of returning partial tag lists, and handle sub-second/duration `Retry-After` headers (ref #1552)
 - 🐛 [REGISTRY] Keep direct manifest digests and config metadata tied to the same response bytes.
 - 🐛 [TRIGGER] Automatically remove the `wud-self-update` helper container after a successful self-update and prune the superseded WUD image when `prune` is enabled (fixes #1671)
 - 🐛 [WATCHER] Prevent false digest updates after a temporary failure to resolve the local manifest in Docker, Swarm, Kubernetes, and Nomad.
