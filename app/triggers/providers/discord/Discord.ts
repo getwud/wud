@@ -4,6 +4,31 @@ import axios from 'axios';
 import Trigger from '../Trigger';
 
 /**
+ * Discord answers 400 when a field has more than 1024 characters, or when
+ * the embeds of a message have more than 6000 characters in total.
+ */
+const MAX_FIELD_LENGTH = 1024;
+const MAX_FIELDS_PER_MESSAGE = 5;
+
+/**
+ * Split a text into field values, between two lines where possible.
+ */
+function splitText(text) {
+    if (text.length <= MAX_FIELD_LENGTH) {
+        return [text];
+    }
+    const chunks = [];
+    let rest = text;
+    while (rest.length > MAX_FIELD_LENGTH) {
+        const lineEnd = rest.lastIndexOf('\n', MAX_FIELD_LENGTH);
+        const end = lineEnd > 0 ? lineEnd : MAX_FIELD_LENGTH;
+        chunks.push(rest.slice(0, end));
+        rest = rest.slice(end).trimStart();
+    }
+    return rest ? [...chunks, rest] : chunks;
+}
+
+/**
  * Discord Trigger implementation
  */
 class Discord extends Trigger {
@@ -91,30 +116,35 @@ class Discord extends Trigger {
      * @returns {Promise<>}
      */
     async sendMessage(title, bodyText) {
-        const uri = this.configuration.url;
-        const body = {
-            username: this.configuration.botusername,
-            avatar_url: this.configuration.avatarurl,
-            embeds: [
-                {
-                    title,
-                    color: this.configuration.cardcolor,
-                    fields: [
-                        {
-                            name: this.configuration.cardlabel,
-                            value: bodyText,
-                        },
-                    ],
-                },
-            ],
-        };
+        const values = splitText(bodyText);
+        let response;
+        for (let i = 0; i < values.length; i += MAX_FIELDS_PER_MESSAGE) {
+            const body = {
+                username: this.configuration.botusername,
+                avatar_url: this.configuration.avatarurl,
+                embeds: [
+                    {
+                        title,
+                        color: this.configuration.cardcolor,
+                        fields: values
+                            .slice(i, i + MAX_FIELDS_PER_MESSAGE)
+                            .map((value, index) => ({
+                                name:
+                                    index === 0
+                                        ? this.configuration.cardlabel
+                                        : '',
+                                value,
+                            })),
+                    },
+                ],
+            };
 
-        const options = {
-            method: 'POST',
-            url: uri,
-            data: body,
-        };
-        const response = await axios(options);
+            response = await axios({
+                method: 'POST',
+                url: this.configuration.url,
+                data: body,
+            });
+        }
         return response.data;
     }
 }

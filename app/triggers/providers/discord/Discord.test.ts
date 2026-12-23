@@ -238,4 +238,66 @@ describe('Discord Trigger', () => {
             }),
         );
     });
+
+    test('should split a long batch into fields and messages that Discord accepts', async () => {
+        const { default: axios } = await import('axios');
+        discord.configuration = discord.validateConfiguration({
+            url: 'https://discord.com/api/webhooks/123/abc',
+            cardlabel: 'Updates',
+        });
+        const containers = Array.from({ length: 80 }, (_, index) => ({
+            name: `service-${index}`,
+            updateKind: {
+                kind: 'tag',
+                localValue: '1.0.0',
+                remoteValue: '2.0.0',
+            },
+            result: { link: `https://example.com/service-${index}/changelog` },
+        }));
+
+        await discord.triggerBatch(containers);
+
+        const embeds = (axios as unknown as jest.Mock).mock.calls.map(
+            ([{ data }]) => data.embeds[0],
+        );
+        expect(embeds.length).toBeGreaterThan(1);
+        embeds.forEach(({ title, fields }) => {
+            expect(title).toBe('80 updates available');
+            expect(fields[0].name).toBe('Updates');
+            fields.forEach(({ value }) =>
+                expect(value.length).toBeLessThanOrEqual(1024),
+            );
+            expect(
+                fields.reduce(
+                    (total, { name, value }) =>
+                        total + name.length + value.length,
+                    title.length,
+                ),
+            ).toBeLessThanOrEqual(6000);
+        });
+        const lines = embeds
+            .flatMap(({ fields }) => fields)
+            .flatMap(({ value }) => value.split('\n'))
+            .filter((line) => line !== '');
+        expect(lines).toEqual(
+            discord
+                .renderBatchBody(containers)
+                .split('\n')
+                .filter((line) => line !== ''),
+        );
+    });
+
+    test('should cut a line that is longer than a field', async () => {
+        const { default: axios } = await import('axios');
+        discord.configuration = {
+            url: 'https://discord.com/api/webhooks/123/abc',
+        };
+
+        await discord.sendMessage('Test Title', 'x'.repeat(1500));
+
+        const [{ data }] = (axios as unknown as jest.Mock).mock.calls[0];
+        expect(data.embeds[0].fields.map(({ value }) => value.length)).toEqual([
+            1024, 476,
+        ]);
+    });
 });
