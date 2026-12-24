@@ -1,0 +1,59 @@
+# WUD (What's Up Docker?)
+
+> WUD is a self-hosted container update watcher and orchestrator for Docker, Docker Swarm, Kubernetes, and HashiCorp Nomad. WUD v9 features mandatory RBAC authentication (`admin` / `rw` / `ro`), scoped Personal API Tokens (`wud_...`), SQLite persistence, SemVer cool-down delays, 20+ container registries, 30+ notification and auto-update triggers, and a zero-state one-shot headless CLI mode (`WUD_RUN_MODE=oneshot`).
+
+## Core Documentation
+
+- [Introduction](https://getwud.app/docs/): Overview of WUD architecture, watchers, registries, and triggers.
+- [Quick Start](https://getwud.app/docs/quickstart): Deploy WUD v9 with Docker Compose, mandatory admin bootstrap (`WUD_AUTH_ADMIN_*`), and `/store` persistence.
+- [Configuration Hub](https://getwud.app/docs/configuration): Environment variable conventions, `__FILE` secrets, and configuration structure.
+- [AI & Automation Guide](https://getwud.app/docs/configuration/ai): Using `llms.txt`, the official Agent Skill (`skills/wud/SKILL.md`), and enriching update notifications with LLMs via HTTP webhooks.
+- [FAQ](https://getwud.app/docs/faq): Common questions and troubleshooting tips.
+
+## Watchers & Workload Customization
+
+- [Docker Watcher](https://getwud.app/docs/configuration/watchers): Local and remote Docker daemon watching, cron scheduling, and global options.
+- [Docker Swarm Watcher](https://getwud.app/docs/configuration/watchers/swarm): Monitor Docker Swarm services.
+- [Kubernetes Watcher](https://getwud.app/docs/configuration/watchers/kubernetes): Monitor Kubernetes workloads with `getwud.app/*` annotations.
+- [Nomad Watcher](https://getwud.app/docs/configuration/watchers/nomad): Monitor HashiCorp Nomad jobs.
+- [Workload Labels & Annotations](https://getwud.app/docs/configuration/watchers/labels): Per-container `wud.*` labels (`wud.tag.include`, `wud.tag.transform`, `wud.watch.digest`, `wud.watch.delay.{patch,minor,major}`, `wud.link.changelog`, `wud.trigger.include/exclude`).
+- [Remote Daemons & Multi-Host TLS](https://getwud.app/docs/configuration/watchers/remote-tls): Watch remote Docker hosts securely over TLS or socket proxies.
+- [Digest & Rate Limits](https://getwud.app/docs/configuration/watchers/digest-rate-limits): Managing digest tracking and registry rate limits.
+
+## Registries
+
+- [Registries Overview & Zero-Config](https://getwud.app/docs/configuration/registries): Zero-config public registry lookups and authenticated registry setup.
+- [Registry Webhooks](https://getwud.app/docs/configuration/registries/webhooks): Push-based update checks via `POST /api/registries/{name}/events`.
+- [Docker Hub](https://getwud.app/docs/configuration/registries/hub): Configure Docker Hub credentials.
+- [GitHub Container Registry (GHCR)](https://getwud.app/docs/configuration/registries/ghcr): Configure GHCR authentication.
+- [LinuxServer (LSCR)](https://getwud.app/docs/configuration/registries/lscr): Configure LSCR lookups.
+- [Custom / Self-Hosted Registries](https://getwud.app/docs/configuration/registries/custom): Connect any OCI / Docker Registry v2 endpoint.
+
+## Triggers
+
+- [Triggers Overview & Common Options](https://getwud.app/docs/configuration/triggers): Thresholds (`all`, `major`, `minor`, `patch`), batching, scheduling, and templates.
+- [Docker Trigger](https://getwud.app/docs/configuration/triggers/docker): Automatically recreate standalone Docker containers.
+- [Docker Compose Trigger](https://getwud.app/docs/configuration/triggers/docker-compose): Automatically update and recreate Compose stacks.
+- [HTTP Webhooks](https://getwud.app/docs/configuration/triggers/http): Dispatch authenticated JSON webhooks (ideal for n8n, Home Assistant, or LLM enrichment pipelines).
+- [Home Assistant (MQTT)](https://getwud.app/docs/configuration/triggers/homeassistant-mqtt): Native Home Assistant MQTT auto-discovery entities.
+- [Discord](https://getwud.app/docs/configuration/triggers/discord), [Slack](https://getwud.app/docs/configuration/triggers/slack), [Telegram](https://getwud.app/docs/configuration/triggers/telegram), [Ntfy](https://getwud.app/docs/configuration/triggers/ntfy), [Apprise](https://getwud.app/docs/configuration/triggers/apprise): Popular notification channels.
+
+## Administration & Operations
+
+- [Authentication & API Tokens](https://getwud.app/docs/configuration/authentications): Mandatory auth, RBAC (`admin`, `rw`, `ro`), `WUD_AUTH_ADMIN_*` bootstrap, and Personal API Tokens (`Authorization: Bearer wud_...`).
+- [OpenID Connect (OIDC)](https://getwud.app/docs/configuration/authentications/oidc): SSO integration with Authentik, Authelia, Keycloak, and group-to-role mapping.
+- [One-Shot Headless Mode (CLI)](https://getwud.app/docs/configuration/oneshot): Run `WUD_RUN_MODE=oneshot` for CI/CD pipelines and agent config validation with JSON/NDJSON output.
+- [Storage](https://getwud.app/docs/configuration/storage): SQLite persistence at `/store`.
+- [Server](https://getwud.app/docs/configuration/server), [Logging](https://getwud.app/docs/configuration/logs), [Timezone](https://getwud.app/docs/configuration/timezone), [Prometheus Monitoring](https://getwud.app/docs/monitoring): Runtime operations and observability.
+
+## REST API & Machine-Readable Specs
+
+- [OpenAPI 3.0.3 Spec (YAML)](https://getwud.app/openapi.yaml): Downloadable OpenAPI specification for WUD's REST API.
+- [Interactive API Reference](https://getwud.app/docs/api/reference/wud-rest-api): Full REST API endpoint reference.
+- Live WUD instances expose the OpenAPI spec unauthenticated at `GET /api/openapi.yaml` and `GET /api/openapi.json`.
+- Authenticate protected API requests with a scoped Personal API Token: `Authorization: Bearer wud_...`.
+
+## Full Documentation & Agent Skill
+
+- [Full Concatenated Documentation](https://getwud.app/llms-full.txt): Complete Markdown dump of WUD's documentation for LLM context windows.
+- [Official WUD Agent Skill](https://github.com/getwud/wud/blob/main/skills/wud/SKILL.md): Portable Agent Skill (`skills/wud/SKILL.md`) for Claude Code, Cursor, Antigravity, and OpenHands.
