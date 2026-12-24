@@ -127,6 +127,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'configuration/ai',
+          label: 'AI & LLM Integrations',
+        },
+        {
+          type: 'doc',
           id: 'configuration/logs/README',
           label: 'Logging',
         },
