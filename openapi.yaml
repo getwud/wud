@@ -1162,6 +1162,12 @@ components:
                     description: |
                         Where the cool-down starts (`WUD_WATCHER_{name}_DELAYFROM` / `wud.watch.delay.from`) for `delay`, `delayPatch`, `delayMinor`, and `delayMajor`.
                         `created` (default when unset) uses `result.created`; `detected` uses `result.detectedAt`.
+                delayStrategy:
+                    type: string
+                    enum: [latest, matured]
+                    description: |
+                        Cool-down candidate selection strategy (`WUD_WATCHER_{name}_DELAYSTRATEGY` / `wud.watch.delay.strategy`).
+                        `latest` (default) evaluates only the newest candidate tag; `matured` selects the newest candidate tag whose cool-down has elapsed.
                 isCoolingDown:
                     type: boolean
                     description: Whether the update is currently held in cool-down period
