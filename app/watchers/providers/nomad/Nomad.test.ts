@@ -1917,5 +1917,67 @@ describe('Nomad Watcher - Task Image Change Detection (fixes #1341)', () => {
             expect(report.container).toBe(storedUpdated);
             expect(report.changed).toBe(true);
         });
+
+        test('validates delaystrategy/delaymaxcandidates and maps watch.delay.strategy meta (#1685)', async () => {
+            const schema = watcher.getConfigurationSchema();
+            expect(
+                schema.validate({
+                    delaystrategy: 'matured',
+                    delaymaxcandidates: 50,
+                }).error,
+            ).toBeUndefined();
+            expect(
+                schema.validate({ delaystrategy: 'invalid' }).error,
+            ).toBeDefined();
+
+            await watcher.register('watcher', 'nomad', 'test', {
+                url: 'http://localhost:4646',
+                delay: '7d',
+                delaystrategy: 'latest',
+            });
+            const job = {
+                ID: 'webapp',
+                Name: 'webapp',
+                Namespace: 'default',
+                Type: 'service',
+                Status: 'running',
+                Stop: false,
+                Meta: {},
+            };
+            const group = { Name: 'web', Meta: {} };
+            const task = {
+                Name: 'nginx',
+                Driver: 'docker',
+                Config: { image: 'nginx:1.27.0' },
+                Meta: {},
+            };
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                undefined,
+            );
+            const created = await watcher.mapNomadTaskToWudContainer({
+                job,
+                group,
+                task,
+                namespace: 'default',
+                imageName: 'nginx:1.27.0',
+                mergedMeta: { 'getwud.app/watch.delay.strategy': 'matured' },
+                architecture: 'amd64',
+            });
+            expect(created.delayStrategy).toBe('matured');
+
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(created);
+            (storeContainer.updateContainer as jest.Mock).mockClear();
+            const updated = await watcher.mapNomadTaskToWudContainer({
+                job,
+                group,
+                task,
+                namespace: 'default',
+                imageName: 'nginx:1.27.0',
+                mergedMeta: {},
+                architecture: 'amd64',
+            });
+            expect(updated.delayStrategy).toBe('latest');
+            expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
+        });
     });
 });

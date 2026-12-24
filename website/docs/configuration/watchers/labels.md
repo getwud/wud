@@ -220,6 +220,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="watch.delay.strategy"
+    required={false}
+    type="string"
+    defaultValue="latest"
+    supported="`latest`, `matured`">
+    Cool-down candidate selection strategy. `latest` (default) only considers the newest candidate tag; `matured` selects the newest candidate tag whose cool-down has already elapsed (falling back to the newest tag in cool-down if none have matured). Only applies to tag-based updates with `watch.delay.from=created`; floating digest-only tags and `watch.delay.from=detected` fall back to `latest`.
+  </ConfigOption>
+
+  <ConfigOption
     name="watch.digest"
     required={false}
     type="boolean"
@@ -1130,6 +1139,19 @@ services:
 ```
 
 The detection time is kept in the store per container. A failed registry check does not reset it, but a container recreated with a new id (for example after editing its compose file) starts a new cool-down. Results stored before the upgrade that added this option count as detected at their last check. One-shot runs have no store and use the creation date. An unknown value is ignored with a warning.
+
+When an image publishes releases frequently (for example daily releases with a 7-day cool-down), the default `latest` strategy can keep a container perpetually in cool-down because each new tag replaces the previous one before it matures. Set `wud.watch.delay.strategy=matured` (or `WUD_WATCHER_{watcher_name}_DELAYSTRATEGY=matured`, `getwud.app/watch.delay.strategy=matured` on Swarm/Kubernetes/Nomad) to scan candidate tags in descending order and offer the newest tag that has already matured:
+
+```yaml title="compose.yaml"
+services:
+  web_app:
+    image: web_app:1.2.0
+    labels:
+      - wud.watch.delay=7d
+      - wud.watch.delay.strategy=matured
+```
+
+> **Limitations:** `matured` requires tag-based updates and `watch.delay.from=created`. It cannot roll back floating digest-only tags (e.g. `latest`), and combining `watch.delay.strategy=matured` with `watch.delay.from=detected` logs a warning and falls back to `latest`. Use `WUD_WATCHER_{watcher_name}_DELAYMAXCANDIDATES` (default `20`, max `100`) to tune the maximum number of candidate tags probed per check.
 
 ### 10. Track the Upstream Image of a Locally Built Container
 

@@ -36,6 +36,7 @@ export const KEY_WATCH_DELAY_PATCH = 'watch.delay.patch';
 export const KEY_WATCH_DELAY_MINOR = 'watch.delay.minor';
 export const KEY_WATCH_DELAY_MAJOR = 'watch.delay.major';
 export const KEY_WATCH_DELAY_FROM = 'watch.delay.from';
+export const KEY_WATCH_DELAY_STRATEGY = 'watch.delay.strategy';
 
 // Backward compatibility constants
 export const wudWatch = 'wud.watch';
@@ -97,6 +98,9 @@ export const wudWatchDelayMajorCanonical = 'getwud.app/watch.delay.major';
 
 export const wudWatchDelayFrom = 'wud.watch.delay.from';
 export const wudWatchDelayFromCanonical = 'getwud.app/watch.delay.from';
+
+export const wudWatchDelayStrategy = 'wud.watch.delay.strategy';
+export const wudWatchDelayStrategyCanonical = 'getwud.app/watch.delay.strategy';
 
 /**
  * Get a metadata value checking per-task override and all supported prefixes.

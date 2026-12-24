@@ -98,6 +98,11 @@ export const wudWatchDelayMajor = 'wud.watch.delay.major';
 export const wudWatchDelayFrom = 'wud.watch.delay.from';
 
 /**
+ * Cool-down candidate selection strategy (latest | matured).
+ */
+export const wudWatchDelayStrategy = 'wud.watch.delay.strategy';
+
+/**
  * Enable automatic rollback when the replacement container fails its health
  * gate. (true | false).
  */

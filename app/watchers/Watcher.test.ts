@@ -91,3 +91,72 @@ test('processWatchContainers emits watch-stop even if a container check fails (#
         expect.objectContaining({ total: 1 }),
     );
 });
+
+describe('delay strategy and max candidates configuration (#1685)', () => {
+    test('createDelayConfigurationSchema validates delaystrategy and delaymaxcandidates', async () => {
+        const Joi = (await import('joi')).default;
+        const { createDelayConfigurationSchema, MAX_DELAY_MAX_CANDIDATES } =
+            await import('./Watcher');
+        const schema = Joi.object(createDelayConfigurationSchema(Joi));
+
+        const valid = schema.validate({
+            delaystrategy: 'MATURED',
+            delaymaxcandidates: 25,
+        });
+        expect(valid.error).toBeUndefined();
+        expect(valid.value).toEqual({
+            delaystrategy: 'matured',
+            delaymaxcandidates: 25,
+        });
+
+        expect(schema.validate({ delaystrategy: 'bogus' }).error).toBeDefined();
+        expect(schema.validate({ delaymaxcandidates: 0 }).error).toBeDefined();
+        expect(
+            schema.validate({
+                delaymaxcandidates: MAX_DELAY_MAX_CANDIDATES + 1,
+            }).error,
+        ).toBeDefined();
+        expect(
+            schema.validate({ delaymaxcandidates: 1.5 }).error,
+        ).toBeDefined();
+    });
+
+    test('resolveContainerDelays enforces label > config and falls back to latest when delayFrom=detected', () => {
+        const watcher = new TestWatcher();
+        watcher.log = { warn: jest.fn() } as any;
+
+        expect(
+            watcher.resolveContainerDelays(
+                { delayStrategy: 'matured' },
+                { delaystrategy: 'latest' },
+            ).delayStrategy,
+        ).toBe('matured');
+
+        expect(
+            watcher.resolveContainerDelays({}, { delaystrategy: 'matured' })
+                .delayStrategy,
+        ).toBe('matured');
+
+        // Invalid label warns and falls back to config
+        const withInvalidLabel = watcher.resolveContainerDelays(
+            { delayStrategy: 'nope' },
+            { delaystrategy: 'matured' },
+        );
+        expect(withInvalidLabel.delayStrategy).toBe('matured');
+        expect(watcher.log.warn).toHaveBeenCalledWith(
+            expect.stringContaining('unknown delay.strategy'),
+        );
+
+        // matured + delayFrom=detected warns and falls back to latest
+        (watcher.log.warn as jest.Mock).mockClear();
+        const incompatible = watcher.resolveContainerDelays(
+            { delayStrategy: 'matured', delayFrom: 'detected' },
+            {},
+        );
+        expect(incompatible.delayFrom).toBe('detected');
+        expect(incompatible.delayStrategy).toBe('latest');
+        expect(watcher.log.warn).toHaveBeenCalledWith(
+            expect.stringContaining('incompatible with delay.from="detected"'),
+        );
+    });
+});

@@ -50,6 +50,7 @@ export const containers = sqliteTable('containers', {
     delayMinor: text('delay_minor'),
     delayMajor: text('delay_major'),
     delayFrom: text('delay_from'),
+    delayStrategy: text('delay_strategy'),
     createdAt: text('created_at').default(sql`(CURRENT_TIMESTAMP)`),
     updatedAt: text('updated_at').default(sql`(CURRENT_TIMESTAMP)`),
 });

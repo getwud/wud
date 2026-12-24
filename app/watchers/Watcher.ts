@@ -4,12 +4,18 @@ import Component from '../registry/Component';
 import {
     Container,
     ContainerDelayFrom,
+    ContainerDelayStrategy,
     CONTAINER_DELAY_FROM,
+    CONTAINER_DELAY_STRATEGIES,
     parseDelayFrom,
+    parseDelayStrategy,
     parseDurationMs,
 } from '../model/container';
 import { isOneshot } from '../runtime/mode';
 import * as event from '../event';
+
+export const DEFAULT_DELAY_MAX_CANDIDATES = 20;
+export const MAX_DELAY_MAX_CANDIDATES = 100;
 
 export interface DelayConfiguration {
     delay?: string;
@@ -17,6 +23,8 @@ export interface DelayConfiguration {
     delayminor?: string;
     delaymajor?: string;
     delayfrom?: string;
+    delaystrategy?: string;
+    delaymaxcandidates?: number;
 }
 
 export interface ContainerDelayLabels {
@@ -25,6 +33,7 @@ export interface ContainerDelayLabels {
     delayMinor?: string;
     delayMajor?: string;
     delayFrom?: string;
+    delayStrategy?: string;
 }
 
 export interface ResolvedContainerDelays {
@@ -33,6 +42,7 @@ export interface ResolvedContainerDelays {
     delayMinor?: string;
     delayMajor?: string;
     delayFrom?: ContainerDelayFrom;
+    delayStrategy?: ContainerDelayStrategy;
 }
 
 /**
@@ -62,6 +72,17 @@ export function createDelayConfigurationSchema(joiInstance: typeof Joi) {
             .string()
             .lowercase()
             .valid(...CONTAINER_DELAY_FROM)
+            .optional(),
+        delaystrategy: joiInstance
+            .string()
+            .lowercase()
+            .valid(...CONTAINER_DELAY_STRATEGIES)
+            .optional(),
+        delaymaxcandidates: joiInstance
+            .number()
+            .integer()
+            .min(1)
+            .max(MAX_DELAY_MAX_CANDIDATES)
             .optional(),
     };
 }
@@ -132,6 +153,22 @@ abstract class Watcher extends Component {
     }
 
     /**
+     * Resolve the cool-down strategy from a label or watcher setting.
+     * An unknown value is ignored (default strategy) rather than failing container validation.
+     */
+    resolveDelayStrategy(
+        value: string | undefined,
+    ): ContainerDelayStrategy | undefined {
+        const delayStrategy = parseDelayStrategy(value);
+        if (value && value.trim() !== '' && !delayStrategy) {
+            this.log?.warn(
+                `Ignoring unknown delay.strategy value "${value}" (expected one of: latest, matured)`,
+            );
+        }
+        return delayStrategy;
+    }
+
+    /**
      * Validate a single duration label value.
      * Logs a warning and returns undefined when the value is non-empty but cannot be parsed.
      */
@@ -185,6 +222,22 @@ abstract class Watcher extends Component {
         );
 
         const inheritWatcherPerKind = labelDelay === undefined;
+        const delayFrom = this.resolveDelayFrom(
+            labels.delayFrom || config.delayfrom,
+        );
+        const labelDelayStrategy = this.resolveDelayStrategy(
+            labels.delayStrategy,
+        );
+        const configDelayStrategy = this.resolveDelayStrategy(
+            config.delaystrategy,
+        );
+        let delayStrategy = labelDelayStrategy ?? configDelayStrategy;
+        if (delayStrategy === 'matured' && delayFrom === 'detected') {
+            this.log?.warn(
+                `Cool-down strategy "matured" is incompatible with delay.from="detected"; falling back to "latest"`,
+            );
+            delayStrategy = 'latest';
+        }
 
         return {
             delay: labelDelay ?? config.delay,
@@ -197,9 +250,8 @@ abstract class Watcher extends Component {
             delayMajor:
                 labelDelayMajor ??
                 (inheritWatcherPerKind ? config.delaymajor : undefined),
-            delayFrom: this.resolveDelayFrom(
-                labels.delayFrom || config.delayfrom,
-            ),
+            delayFrom,
+            delayStrategy,
         };
     }
 

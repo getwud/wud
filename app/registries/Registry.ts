@@ -31,6 +31,7 @@ import { applyProxyConfig, maskProxy } from '../http/proxy';
 
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_PULL_CONCURRENCY = 1;
+const MAX_METADATA_CACHE_SIZE = 1000;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const RATE_LIMIT_BACKOFF_BASE_MS = 2000;
 const MIN_RETRY_AFTER_MS = 100;
@@ -281,6 +282,7 @@ export async function resolveUpdateCandidatesByKind(
         warn?: (msg: string) => void;
         debug?: (msg: string) => void;
     },
+    resolveKindTags?: (tags: string[]) => Promise<string | undefined>,
 ): Promise<UpdateCandidates> {
     const resolvedIndex = tagsCandidates.indexOf(resolvedTag);
     if (resolvedIndex === -1) {
@@ -299,12 +301,16 @@ export async function resolveUpdateCandidatesByKind(
             continue;
         }
         try {
-            const { tag } = await resolveCandidateTag(
-                registryProvider,
-                container.image,
-                tags,
-                logContainer,
-            );
+            const tag = resolveKindTags
+                ? await resolveKindTags(tags)
+                : (
+                      await resolveCandidateTag(
+                          registryProvider,
+                          container.image,
+                          tags,
+                          logContainer,
+                      )
+                  ).tag;
             if (tag) {
                 updateCandidates[kind] = tag;
             }
@@ -442,9 +448,46 @@ export class Registry extends Component {
 
     protected readonly tagCache: Map<string, RegistryTagCacheEntry> = new Map();
     private readonly tagAliases = new TagAliasCache();
+    private readonly imageConfigCache = new Map<string, RegistryImageConfig>();
+    private readonly tagDigestHints = new Map<string, string>();
+    private readonly immutableManifestCache = new Map<
+        string,
+        RegistryManifest
+    >();
 
     clearTagCache(): void {
         this.tagCache.clear();
+        this.imageConfigCache.clear();
+        this.tagDigestHints.clear();
+        this.immutableManifestCache.clear();
+    }
+
+    private lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+        if (!cache.has(key)) {
+            return undefined;
+        }
+        const value = cache.get(key) as V;
+        cache.delete(key);
+        cache.set(key, value);
+        return value;
+    }
+
+    private lruSet<V>(
+        cache: Map<string, V>,
+        key: string,
+        value: V,
+        maxSize = MAX_METADATA_CACHE_SIZE,
+    ): void {
+        if (cache.has(key)) {
+            cache.delete(key);
+        }
+        cache.set(key, value);
+        if (cache.size > maxSize) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey !== undefined) {
+                cache.delete(oldestKey);
+            }
+        }
     }
 
     protected getTagCacheKey(image: ContainerImage): string {
@@ -911,10 +954,58 @@ export class Registry extends Component {
         image: ContainerImage,
         digest?: string,
         selectVersion: boolean | 'single-platform' = false,
-        options?: { compareInstalled?: boolean },
+        options?: { compareInstalled?: boolean; allowHeadCache?: boolean },
     ): Promise<RegistryManifest> {
         if (selectVersion && digest) assertValidOciDigest(digest);
         const tagOrDigest = digest || image.tag.value;
+        const useHeadCache = Boolean(
+            options?.allowHeadCache &&
+            !digest &&
+            !selectVersion &&
+            !options?.compareInstalled,
+        );
+        const repoKey = this.getTagCacheKey(image);
+        const tagHintKey = `${repoKey}:${image.tag.value}`;
+        const platformKey = `${image.os || ''}/${image.architecture || ''}/${image.variant || ''}`;
+
+        if (useHeadCache) {
+            const hintedDigest = this.lruGet(this.tagDigestHints, tagHintKey);
+            if (hintedDigest) {
+                const manifestCacheKey = `${repoKey}@${hintedDigest}@${platformKey}`;
+                const cachedManifest = this.lruGet(
+                    this.immutableManifestCache,
+                    manifestCacheKey,
+                );
+                if (cachedManifest) {
+                    try {
+                        const headResponse = await this.callRegistry({
+                            image,
+                            method: 'head',
+                            url: `${image.registry.url}/${image.name}/manifests/${image.tag.value}`,
+                            headers: {
+                                Accept: MANIFEST_ACCEPT,
+                            },
+                            resolveWithFullResponse: true,
+                        });
+                        const headDigest =
+                            headResponse?.headers?.['docker-content-digest'];
+                        if (
+                            isDigest(headDigest) &&
+                            headDigest === hintedDigest
+                        ) {
+                            this.log.debug(
+                                `${this.getId()} - Manifest HEAD cache hit for ${image.name}:${image.tag.value} (${headDigest})`,
+                            );
+                            return { ...cachedManifest };
+                        }
+                        this.tagDigestHints.delete(tagHintKey);
+                    } catch {
+                        this.tagDigestHints.delete(tagHintKey);
+                    }
+                }
+            }
+        }
+
         let manifestDigestFound;
         let manifestMediaType;
         this.log.debug(
@@ -942,6 +1033,19 @@ export class Registry extends Component {
             response && response.headers
                 ? response.headers['docker-content-digest']
                 : undefined;
+        const cacheManifestIfEligible = (
+            manifest: RegistryManifest,
+        ): RegistryManifest => {
+            if (useHeadCache && isDigest(rootContentDigest)) {
+                this.lruSet(this.tagDigestHints, tagHintKey, rootContentDigest);
+                this.lruSet(
+                    this.immutableManifestCache,
+                    `${repoKey}@${rootContentDigest}@${platformKey}`,
+                    { ...manifest },
+                );
+            }
+            return manifest;
+        };
         if (responseManifests) {
             if (isNonContainerArtifact(responseManifests)) {
                 this.log.debug(
@@ -1126,7 +1230,7 @@ export class Registry extends Component {
                     this.log.debug(
                         `Direct manifest resolved [digest=${direct.digest ?? 'unavailable'}, version=2]`,
                     );
-                    return direct;
+                    return cacheManifestIfEligible(direct);
                 }
             } else if (responseManifests.schemaVersion === 1) {
                 log.debug('Manifests found with schemaVersion = 1');
@@ -1142,7 +1246,7 @@ export class Registry extends Component {
                 log.debug(
                     `Manifest found with [digest=${manifestFound.digest}, created=${manifestFound.created}, version=${manifestFound.version}]`,
                 );
-                return manifestFound;
+                return cacheManifestIfEligible(manifestFound);
             }
             if (
                 (manifestDigestFound &&
@@ -1199,7 +1303,7 @@ export class Registry extends Component {
                 log.debug(
                     `Manifest found with [digest=${manifestFound.digest}, indexDigest=${manifestFound.indexDigest}, version=${manifestFound.version}]`,
                 );
-                return manifestFound;
+                return cacheManifestIfEligible(manifestFound);
             }
             if (
                 (manifestDigestFound &&
@@ -1216,7 +1320,7 @@ export class Registry extends Component {
                 log.debug(
                     `Manifest found with [digest=${manifestFound.digest}, version=${manifestFound.version}]`,
                 );
-                return manifestFound;
+                return cacheManifestIfEligible(manifestFound);
             }
         }
         // Empty result...
@@ -1303,10 +1407,27 @@ export class Registry extends Component {
         manifestDigest: string,
         knownConfigDigest?: string,
         selection?: { source: string; target?: VersionTarget },
+        options?: { allowCache?: boolean },
     ): Promise<RegistryImageConfig> {
         this.log.debug(
             `${this.getId()} - Get ${image.name}@${manifestDigest} image config`,
         );
+
+        const canUseConfigCache = Boolean(
+            options?.allowCache && isDigest(manifestDigest) && !selection,
+        );
+        const configCacheKey = canUseConfigCache
+            ? `${this.getTagCacheKey(image)}@${manifestDigest}`
+            : undefined;
+        if (configCacheKey) {
+            const cached = this.lruGet(this.imageConfigCache, configCacheKey);
+            if (cached) {
+                this.log.debug(
+                    `${this.getId()} - Image config cache hit for ${image.name}@${manifestDigest}`,
+                );
+                return { ...cached };
+            }
+        }
 
         let descriptor = selection?.target?.config;
         const child = selection?.target?.child;
@@ -1406,6 +1527,11 @@ export class Registry extends Component {
         this.log.debug(
             `Image config found with [created=${imageConfig.created}, version=${imageConfig.version}]`,
         );
+        if (configCacheKey) {
+            this.lruSet(this.imageConfigCache, configCacheKey, {
+                ...imageConfig,
+            });
+        }
         return imageConfig;
     }
 

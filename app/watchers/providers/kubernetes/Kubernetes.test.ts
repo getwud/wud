@@ -2103,5 +2103,59 @@ describe('Kubernetes Watcher', () => {
             expect(report.container).toBe(storedUpdated);
             expect(report.changed).toBe(true);
         });
+
+        test('validates delaystrategy/delaymaxcandidates and maps watch.delay.strategy annotation (#1685)', async () => {
+            const schema = kubernetes.getConfigurationSchema();
+            expect(
+                schema.validate({
+                    delaystrategy: 'matured',
+                    delaymaxcandidates: 40,
+                }).error,
+            ).toBeUndefined();
+            expect(
+                schema.validate({ delaystrategy: 'invalid' }).error,
+            ).toBeDefined();
+
+            registry.getState.mockReturnValue({
+                registry: {
+                    hub: {
+                        getId: () => 'hub',
+                        match: () => true,
+                        normalizeImage: (img: any) => img,
+                        shouldWatchDigest: () => false,
+                    },
+                },
+            });
+            await kubernetes.register('watcher', 'kubernetes', 'test', {
+                delay: '7d',
+                delaystrategy: 'latest',
+            });
+            storeContainer.getContainer.mockReturnValue(undefined);
+            const workload = {
+                kind: 'Deployment' as const,
+                namespace: 'prod',
+                name: 'api',
+                annotations: {
+                    'getwud.app/watch.delay.strategy': 'matured',
+                },
+                containers: [{ name: 'app', image: 'nginx:1.27.0' }],
+            };
+            const created = await kubernetes.mapWorkloadContainerToWudContainer(
+                workload,
+                workload.containers[0],
+                'amd64',
+            );
+            expect(created.delayStrategy).toBe('matured');
+
+            storeContainer.getContainer.mockReturnValue(created);
+            storeContainer.updateContainer.mockClear();
+            const updated = await kubernetes.mapWorkloadContainerToWudContainer(
+                { ...workload, annotations: {} },
+                workload.containers[0],
+                'amd64',
+            );
+            expect(updated.delayStrategy).toBe('latest');
+            expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
+        });
     });
 });

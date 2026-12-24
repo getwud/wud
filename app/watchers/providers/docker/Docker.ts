@@ -30,6 +30,7 @@ import {
     wudWatchDelayMinor,
     wudWatchDelayMajor,
     wudWatchDelayFrom,
+    wudWatchDelayStrategy,
 } from './label';
 import {
     getLookupContainer,
@@ -76,8 +77,6 @@ import {
 } from '../../../registries/registryProvider';
 import Registry, {
     RegistryManifest,
-    resolveCandidateTag,
-    resolveUpdateCandidatesByKind,
     isNonContainerArtifactError,
 } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
@@ -86,11 +85,8 @@ import Watcher, {
     ContainerReport,
     createDelayConfigurationSchema,
 } from '../../Watcher';
-import {
-    prepareVersionSource,
-    resolveCandidateConfig,
-    resolveDigestConfig,
-} from '../../imageConfig';
+import { resolveCandidateUpdate } from '../../candidateResolution';
+import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Logger } from 'pino';
@@ -150,6 +146,8 @@ export interface DockerWatcherConfiguration extends ComponentConfiguration {
     delayminor?: string;
     delaymajor?: string;
     delayfrom?: string;
+    delaystrategy?: string;
+    delaymaxcandidates?: number;
     exclude?: string;
     include?: string;
 }
@@ -703,6 +701,7 @@ export class Docker extends Watcher {
                 delayMinor: labels[wudWatchDelayMinor],
                 delayMajor: labels[wudWatchDelayMajor],
                 delayFrom: labels[wudWatchDelayFrom],
+                delayStrategy: labels[wudWatchDelayStrategy],
             },
             this.configuration,
         );
@@ -711,6 +710,7 @@ export class Docker extends Watcher {
         container.delayMinor = delays.delayMinor;
         container.delayMajor = delays.delayMajor;
         container.delayFrom = delays.delayFrom;
+        container.delayStrategy = delays.delayStrategy;
         if (container.result) {
             delete container.result.changelogUrl;
         }
@@ -1650,6 +1650,7 @@ export class Docker extends Watcher {
                 delayMinor: sanitizedLabels[wudWatchDelayMinor],
                 delayMajor: sanitizedLabels[wudWatchDelayMajor],
                 delayFrom: sanitizedLabels[wudWatchDelayFrom],
+                delayStrategy: sanitizedLabels[wudWatchDelayStrategy],
             },
             this.configuration,
         );
@@ -1658,6 +1659,7 @@ export class Docker extends Watcher {
         containerFound.delayMinor = delays.delayMinor;
         containerFound.delayMajor = delays.delayMajor;
         containerFound.delayFrom = delays.delayFrom;
+        containerFound.delayStrategy = delays.delayStrategy;
         containerFound.changelogUrl = undefined;
         containerFound.upstreamUrl = undefined;
         containerFound.documentationUrl = undefined;
@@ -2620,16 +2622,18 @@ export class Docker extends Watcher {
             );
 
             let candidateTag: string | undefined;
-            let candidateRemoteDigest: any;
+            let candidateRemoteDigest: RegistryManifest | undefined;
             if (tagsCandidates.length > 0) {
                 try {
-                    const resolution = await resolveCandidateTag(
+                    const resolution = await resolveCandidateUpdate({
                         registryProvider,
-                        lookupImage,
+                        container: lookupContainer,
                         tagsCandidates,
+                        result,
                         logContainer,
                         selectVersion,
-                    );
+                        maxCandidates: this.configuration.delaymaxcandidates,
+                    });
                     candidateTag = resolution.tag;
                     candidateRemoteDigest = resolution.remoteDigest;
                 } catch (e: any) {
@@ -2650,39 +2654,6 @@ export class Docker extends Watcher {
                         );
                     }
                 }
-            }
-
-            // Keep the best candidate per semver kind (major / minor / patch)
-            if (candidateTag && container.image.tag.semver) {
-                const candidatesByKind = await resolveUpdateCandidatesByKind(
-                    registryProvider,
-                    lookupContainer,
-                    tagsCandidates,
-                    candidateTag,
-                    logContainer,
-                );
-                if (Object.keys(candidatesByKind).length > 0) {
-                    result.candidates = candidatesByKind;
-                }
-            }
-
-            if (candidateTag) {
-                result.tag = candidateTag;
-                if (candidateRemoteDigest?.digest) {
-                    result.digest = candidateRemoteDigest.digest;
-                    result.created = candidateRemoteDigest.created;
-                    if (candidateRemoteDigest.indexDigest) {
-                        result.indexDigest = candidateRemoteDigest.indexDigest;
-                    }
-                }
-                await resolveCandidateConfig({
-                    registryProvider,
-                    container: lookupContainer,
-                    candidateTag,
-                    candidateRemoteDigest,
-                    result,
-                    logContainer,
-                });
             }
 
             // Must watch digest? => Find local/remote digests on registry
@@ -2907,19 +2878,26 @@ export class Docker extends Watcher {
             containerLabels[dockerComposeProject] ||
             containerLabels['com.docker.compose.project'] ||
             undefined;
-        const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
-            this.resolveContainerDelays(
-                {
-                    delay:
-                        containerLabels[wudWatchDelay] ||
-                        containerLabels[wudTagDelay],
-                    delayPatch: containerLabels[wudWatchDelayPatch],
-                    delayMinor: containerLabels[wudWatchDelayMinor],
-                    delayMajor: containerLabels[wudWatchDelayMajor],
-                    delayFrom: containerLabels[wudWatchDelayFrom],
-                },
-                this.configuration,
-            );
+        const {
+            delay,
+            delayPatch,
+            delayMinor,
+            delayMajor,
+            delayFrom,
+            delayStrategy,
+        } = this.resolveContainerDelays(
+            {
+                delay:
+                    containerLabels[wudWatchDelay] ||
+                    containerLabels[wudTagDelay],
+                delayPatch: containerLabels[wudWatchDelayPatch],
+                delayMinor: containerLabels[wudWatchDelayMinor],
+                delayMajor: containerLabels[wudWatchDelayMajor],
+                delayFrom: containerLabels[wudWatchDelayFrom],
+                delayStrategy: containerLabels[wudWatchDelayStrategy],
+            },
+            this.configuration,
+        );
 
         // Is container already in store? just return it :)
         // One-shot mode: never read from the store (not initialized).
@@ -3078,6 +3056,10 @@ export class Docker extends Watcher {
                 }
                 if (containerInStore.delayFrom !== delayFrom) {
                     containerInStore.delayFrom = delayFrom;
+                    isUpdated = true;
+                }
+                if (containerInStore.delayStrategy !== delayStrategy) {
+                    containerInStore.delayStrategy = delayStrategy;
                     isUpdated = true;
                 }
                 const currentContainerName = this.getContainerName(container);
@@ -3334,6 +3316,10 @@ export class Docker extends Watcher {
                     containerInStore.delayFrom = delayFrom;
                     isUpdated = true;
                 }
+                if (containerInStore.delayStrategy !== delayStrategy) {
+                    containerInStore.delayStrategy = delayStrategy;
+                    isUpdated = true;
+                }
 
                 const registryProvider = findRegistryProvider(
                     containerInStore.image?.registry?.url,
@@ -3586,6 +3572,7 @@ export class Docker extends Watcher {
             delayMinor,
             delayMajor,
             delayFrom,
+            delayStrategy,
             ...resolveContainerTagFilters(
                 configuredFilters,
                 containerLabels,

@@ -64,6 +64,7 @@ function buildContainerFromRows(
         delayMinor: containerRow.delayMinor ?? undefined,
         delayMajor: containerRow.delayMajor ?? undefined,
         delayFrom: containerRow.delayFrom ?? undefined,
+        delayStrategy: containerRow.delayStrategy ?? undefined,
         updatedAt: normalizeSqliteTimestamp(containerRow.updatedAt),
     };
 
@@ -187,6 +188,7 @@ export function completeContainerShapeForApi(container: Container): Container {
         delayMinor: container.delayMinor ?? undefined,
         delayMajor: container.delayMajor ?? undefined,
         delayFrom: container.delayFrom ?? undefined,
+        delayStrategy: container.delayStrategy ?? undefined,
     };
 
     if (container.image) {
@@ -304,6 +306,7 @@ export function insertContainer(container: any): Container {
             delayMinor: containerToSave.delayMinor,
             delayMajor: containerToSave.delayMajor,
             delayFrom: containerToSave.delayFrom,
+            delayStrategy: containerToSave.delayStrategy,
         })
         .run();
 
@@ -402,6 +405,7 @@ export function updateContainer(
             delayMinor: containerToReturn.delayMinor,
             delayMajor: containerToReturn.delayMajor,
             delayFrom: containerToReturn.delayFrom,
+            delayStrategy: containerToReturn.delayStrategy,
             updatedAt: sql`CURRENT_TIMESTAMP`,
         })
         .onConflictDoUpdate({
@@ -438,6 +442,7 @@ export function updateContainer(
                 delayMinor: containerToReturn.delayMinor ?? null,
                 delayMajor: containerToReturn.delayMajor ?? null,
                 delayFrom: containerToReturn.delayFrom ?? clearedLabelValue,
+                delayStrategy: containerToReturn.delayStrategy ?? null,
                 updatedAt: sql`CURRENT_TIMESTAMP`,
             },
         })
