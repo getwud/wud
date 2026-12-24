@@ -72,7 +72,7 @@
               <template v-for="(cfg, index) in card.filteredItems" :key="cfg.key">
                 <v-list-item class="py-2 px-3">
                   <div class="d-flex align-center justify-space-between mb-1">
-                    <span class="text-caption font-weight-bold text-capitalize text-grey-darken-1">
+                    <span class="text-caption font-weight-bold text-capitalize text-medium-emphasis">
                       {{ cfg.key }}
                     </span>
                     <v-btn
@@ -80,8 +80,7 @@
                       variant="text"
                       size="x-small"
                       density="compact"
-                      color="grey"
-                      class="opacity-60 hover-opacity-100"
+                      class="text-medium-emphasis hover-opacity-100"
                       @click.stop="copyValue(cfg.key, cfg.value)"
                       title="Copy value"
                     ></v-btn>
@@ -91,7 +90,7 @@
                     <template v-if="typeof cfg.value === 'boolean'">
                       <v-chip
                         size="x-small"
-                        :color="cfg.value ? 'success' : 'grey'"
+                        :color="cfg.value ? 'success' : undefined"
                         variant="tonal"
                         label
                         class="font-weight-medium"
@@ -101,11 +100,11 @@
                     </template>
                     <!-- Empty / Null Value or Empty Object -->
                     <template v-else-if="cfg.value === undefined || cfg.value === null || cfg.value === '' || (typeof cfg.value === 'object' && Object.keys(cfg.value).length === 0)">
-                      <span class="text-caption text-grey font-italic">&lt;empty&gt;</span>
+                      <span class="text-caption text-medium-emphasis font-italic">&lt;empty&gt;</span>
                     </template>
                     <!-- Complex Object or Array -->
                     <template v-else-if="typeof cfg.value === 'object'">
-                      <pre class="bg-grey-lighten-4 dark:bg-grey-darken-4 pa-2 rounded text-caption overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
+                      <pre class="bg-surface-light border pa-2 rounded text-caption overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
                     </template>
                     <!-- Standard string / number -->
                     <template v-else>
@@ -120,11 +119,11 @@
             </v-list>
 
             <!-- Empty State -->
-            <div v-else class="pa-6 text-center text-grey">
+            <div v-else class="pa-6 text-center text-medium-emphasis">
               <v-icon size="36" class="mb-2 opacity-50">{{ card.icon }}</v-icon>
               <div class="text-body-2" v-if="search">No matching parameters</div>
               <div class="text-body-2" v-else>Default configuration</div>
-              <div class="text-caption text-grey" v-if="!search">No custom parameters set</div>
+              <div class="text-caption text-medium-emphasis" v-if="!search">No custom parameters set</div>
             </div>
           </v-card-text>
         </v-card>

@@ -72,14 +72,14 @@
 
         <!-- Configuration Summary Column -->
         <template #[`item.configuration`]="{ item }">
-          <v-chip label variant="outlined" color="grey-darken-1" size="small">
+          <v-chip label variant="outlined" class="text-medium-emphasis" size="small">
             {{ getConfigurationCount(item.raw || item) }}
           </v-chip>
         </template>
 
         <!-- Empty state -->
         <template v-slot:no-data>
-          <div class="pa-8 text-center text-grey">
+          <div class="pa-8 text-center text-medium-emphasis">
             <v-icon size="64" class="mb-4 opacity-50">{{ registryIcon }}</v-icon>
             <div class="text-h6">No registries found</div>
             <div class="text-body-2" v-if="search">Try clearing your search</div>
@@ -112,7 +112,7 @@
               <div class="text-subtitle-1 font-weight-bold text-truncate">
                 {{ selectedRegistry.name }}
               </div>
-              <div class="text-caption text-grey text-truncate">
+              <div class="text-caption text-medium-emphasis text-truncate">
                 {{ selectedRegistry.type }} registry details
               </div>
             </div>

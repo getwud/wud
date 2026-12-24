@@ -93,7 +93,7 @@
             Read-Only <span class="text-medium-emphasis ml-1 font-weight-regular">(viewer-oidc)</span>
           </v-btn>
         </div>
-        <div class="text-caption text-grey mt-2 text-center">
+        <div class="text-caption text-medium-emphasis mt-2 text-center">
           Any password accepted in demo mode.
         </div>
       </div>

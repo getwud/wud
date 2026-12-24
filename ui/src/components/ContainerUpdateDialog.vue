@@ -27,7 +27,7 @@
           </div>
           <div
             v-if="containerImageName"
-            class="text-caption text-grey"
+            class="text-caption text-medium-emphasis"
           >
             {{ containerImageName }}
           </div>
@@ -38,7 +38,7 @@
           style="gap: 16px"
         >
           <div class="text-center">
-            <div class="text-caption text-grey mb-1">Current version</div>
+            <div class="text-caption text-medium-emphasis mb-1">Current version</div>
             <v-tooltip v-if="currentVersionTooltip" bottom>
               <template v-slot:activator="{ props }">
                 <v-chip label size="small" variant="outlined" color="info" v-bind="props">
@@ -53,7 +53,7 @@
           </div>
           <v-icon color="primary" size="small">mdi-arrow-right</v-icon>
           <div class="text-center">
-            <div class="text-caption text-grey mb-1">Available version</div>
+            <div class="text-caption text-medium-emphasis mb-1">Available version</div>
             <v-tooltip v-if="newVersionTooltip" bottom>
               <template v-slot:activator="{ props }">
                 <v-chip label size="small" variant="flat" color="primary" v-bind="props">
@@ -100,7 +100,7 @@
             size="24"
             class="mr-2"
           />
-          <span class="text-caption text-grey">Loading triggers...</span>
+          <span class="text-caption text-medium-emphasis">Loading triggers...</span>
         </div>
 
         <v-alert
@@ -131,7 +131,7 @@
           <div class="d-flex align-center">
             <v-icon color="primary" size="small" class="mr-2">mdi-cog-play-outline</v-icon>
             <div>
-              <div class="text-caption text-grey">Target trigger</div>
+              <div class="text-caption text-medium-emphasis">Target trigger</div>
               <div class="text-body-2 font-weight-medium">
                 {{ singleTriggerLabel }}
               </div>

@@ -15,7 +15,7 @@
       </v-toolbar>
 
       <v-card-text class="pa-4">
-        <div class="text-caption text-grey mb-3">
+        <div class="text-caption text-medium-emphasis mb-3">
           Simulate a container update notification for
           <strong class="text-high-emphasis">{{ trigger?.type }} / {{ trigger?.name }}</strong>.
         </div>

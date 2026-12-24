@@ -366,7 +366,7 @@
                   </span>
                 </v-tooltip>
               </template>
-              <span v-else class="text-grey text-caption">Up to date</span>
+              <span v-else class="text-medium-emphasis text-caption">Up to date</span>
             </template>
 
             <template #[`item.actions`]="{ item }">
@@ -472,7 +472,7 @@
             </template>
 
             <template v-slot:no-data>
-              <div class="pa-8 text-center text-grey">
+              <div class="pa-8 text-center text-medium-emphasis">
                 <v-icon size="64" class="mb-4 opacity-50">mdi-docker</v-icon>
                 <div class="text-h6">No containers found</div>
                 <div class="text-body-2">Try adjusting your filters</div>
@@ -545,7 +545,7 @@
                 <div class="text-subtitle-1 font-weight-bold" :class="{ 'text-truncate': !compact }">
                   {{ selectedContainer.displayName || selectedContainer.name }}
                 </div>
-                <div class="text-caption text-grey" :class="{ 'text-truncate': !compact }">
+                <div class="text-caption text-medium-emphasis" :class="{ 'text-truncate': !compact }">
                   {{ selectedContainer.image?.registry?.name }} &bull; {{ selectedContainer.watcher }}
                   <template v-if="selectedContainer.stack">
                     &bull; <v-icon size="x-small" class="mr-0.5">mdi-layers-outline</v-icon>{{ selectedContainer.stack }}
@@ -683,7 +683,7 @@
         </v-toolbar>
         <v-card-text class="pt-6 pb-6 text-body-1">
           Delete <span class="font-weight-bold text-error">{{ containerToDelete?.name }}</span> from the list?<br />
-          <span class="text-caption text-grey font-italic">(The real container won't be deleted)</span>
+          <span class="text-caption text-medium-emphasis font-italic">(The real container won't be deleted)</span>
         </v-card-text>
         <v-card-actions class="justify-center pb-6">
           <v-btn variant="outlined" @click="dialogDelete = false" class="px-6">Cancel</v-btn>

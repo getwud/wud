@@ -65,12 +65,12 @@
               <v-avatar color="primary" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="primary">{{ containerIcon }}</v-icon>
               </v-avatar>
-              <v-icon color="grey-lighten-1" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
               {{ containersCount }}
             </div>
-            <div class="text-caption font-weight-bold text-grey-darken-1 text-uppercase tracking-wider">
+            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Containers
             </div>
           </div>
@@ -80,7 +80,7 @@
               <v-btn
                 class="update-status text-none px-0 font-weight-medium"
                 size="small"
-                variant="plain"
+                variant="text"
                 :color="containersToUpdateCount > 0 ? 'warning' : 'success'"
                 :prepend-icon="containersToUpdateCount > 0 ? 'mdi-alert-circle' : 'mdi-check-circle'"
                 to="/containers?update-available=true"
@@ -93,7 +93,7 @@
               </v-btn>
             </div>
             <v-btn
-              variant="plain"
+              variant="text"
               size="small"
               color="primary"
               class="px-0 text-none font-weight-medium"
@@ -119,12 +119,12 @@
               <v-avatar color="warning" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="warning">{{ triggerIcon }}</v-icon>
               </v-avatar>
-              <v-icon color="grey-lighten-1" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
               {{ triggersCount }}
             </div>
-            <div class="text-caption font-weight-bold text-grey-darken-1 text-uppercase tracking-wider">
+            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Triggers
             </div>
           </div>
@@ -137,7 +137,7 @@
               </span>
             </div>
             <v-btn
-              variant="plain"
+              variant="text"
               size="small"
               color="primary"
               class="px-0 text-none font-weight-medium"
@@ -163,12 +163,12 @@
               <v-avatar color="accent" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="accent">{{ watcherIcon }}</v-icon>
               </v-avatar>
-              <v-icon color="grey-lighten-1" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
               {{ watchersCount }}
             </div>
-            <div class="text-caption font-weight-bold text-grey-darken-1 text-uppercase tracking-wider">
+            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Watchers
             </div>
           </div>
@@ -181,7 +181,7 @@
               </span>
             </div>
             <v-btn
-              variant="plain"
+              variant="text"
               size="small"
               color="primary"
               class="px-0 text-none font-weight-medium"
@@ -207,12 +207,12 @@
               <v-avatar color="indigo" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="indigo">{{ registryIcon }}</v-icon>
               </v-avatar>
-              <v-icon color="grey-lighten-1" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
               {{ registriesCount }}
             </div>
-            <div class="text-caption font-weight-bold text-grey-darken-1 text-uppercase tracking-wider">
+            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Registries
             </div>
           </div>
@@ -225,7 +225,7 @@
               </span>
             </div>
             <v-btn
-              variant="plain"
+              variant="text"
               size="small"
               color="primary"
               class="px-0 text-none font-weight-medium"

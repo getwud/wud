@@ -525,7 +525,7 @@ export default defineComponent({
           return 'primary';
         case 'ro':
         default:
-          return 'grey-darken-1';
+          return 'grey-darken-2';
       }
     };
 

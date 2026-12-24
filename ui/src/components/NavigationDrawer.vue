@@ -257,7 +257,7 @@
                   <v-icon icon="mdi-shield-crown-outline" color="error" class="mr-2" size="18" />
                 </template>
                 <v-list-item-title class="text-caption">
-                  Admin <span class="text-disabled font-weight-light">(homelab-admin)</span>
+                  Admin <span class="text-medium-emphasis font-weight-light">(homelab-admin)</span>
                 </v-list-item-title>
               </v-list-item>
               <v-list-item rounded="md" class="px-3" @click="switchDemoUser('developer')">
@@ -265,15 +265,15 @@
                   <v-icon icon="mdi-pencil-outline" color="primary" class="mr-2" size="18" />
                 </template>
                 <v-list-item-title class="text-caption">
-                  Read/Write <span class="text-disabled font-weight-light">(developer)</span>
+                  Read/Write <span class="text-medium-emphasis font-weight-light">(developer)</span>
                 </v-list-item-title>
               </v-list-item>
               <v-list-item rounded="md" class="px-3" @click="switchDemoUser('viewer-oidc')">
                 <template v-slot:prepend>
-                  <v-icon icon="mdi-eye-outline" color="grey" class="mr-2" size="18" />
+                  <v-icon icon="mdi-eye-outline" class="mr-2 text-medium-emphasis" size="18" />
                 </template>
                 <v-list-item-title class="text-caption">
-                  Read-Only <span class="text-disabled font-weight-light">(viewer-oidc)</span>
+                  Read-Only <span class="text-medium-emphasis font-weight-light">(viewer-oidc)</span>
                 </v-list-item-title>
               </v-list-item>
             </template>
@@ -292,7 +292,7 @@
         </v-menu>
 
         <!-- Version Info (Option 1: separate line at bottom) -->
-        <div v-if="!mini && version" class="app-version text-caption text-disabled text-center pt-2 font-weight-medium">
+        <div v-if="!mini && version" class="app-version text-caption text-medium-emphasis text-center pt-2 font-weight-medium">
           WUD v{{ version }}
         </div>
       </div>
@@ -448,7 +448,7 @@ export default defineComponent({
     const roleColor = computed(() => {
       if (userRole.value === "admin") return "error";
       if (userRole.value === "rw") return "primary";
-      return "grey-darken-1";
+      return "grey-darken-2";
     });
 
     const userSubtitle = computed(() => {
