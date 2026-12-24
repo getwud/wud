@@ -1,20 +1,18 @@
-// @ts-nocheck
-import express from 'express';
-import nocache from 'nocache';
-import healthcheck from 'express-healthcheck';
+import express, { Request, Response, Router } from 'express';
+import nocache from './nocache';
 
 /**
  * Healthcheck router.
- * @type {Router}
  */
 const router = express.Router();
 
 /**
  * Init Router.
- * @returns {*}
  */
-export function init() {
+export function init(): Router {
     router.use(nocache());
-    router.get('/', healthcheck());
+    router.get('/', (_req: Request, res: Response) => {
+        res.json({ uptime: process.uptime() });
+    });
     return router;
 }

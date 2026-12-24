@@ -7,12 +7,17 @@ import { Container, ContainerImage } from '../../../model/container';
 import { closeDatabase, initDatabase } from '../../../store/db';
 
 jest.mock('../../../registry');
-jest.mock('node-cron', () => ({
-    __esModule: true,
-    default: {
-        schedule: jest.fn(() => ({ stop: jest.fn() })),
-    },
-}));
+jest.mock('node-cron', () => {
+    const actual = jest.requireActual('node-cron');
+    return {
+        __esModule: true,
+        default: {
+            schedule: jest.fn(() => ({ stop: jest.fn() })),
+            validate: actual.validate,
+        },
+        validate: actual.validate,
+    };
+});
 
 class RecordingTrigger extends Trigger {
     public readonly simpleCalls: Container[] = [];

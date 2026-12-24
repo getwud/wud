@@ -11,6 +11,7 @@ jest.mock('@kubernetes/client-node', () => ({
 }));
 jest.mock('node-cron', () => ({
     schedule: jest.fn(() => ({ stop: jest.fn() })),
+    validate: jest.requireActual('node-cron').validate,
 }));
 jest.mock('../../../event');
 jest.mock('../../../prometheus/watcher', () => ({

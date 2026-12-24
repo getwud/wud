@@ -27,13 +27,13 @@ export function init() {
     const router = express.Router();
     const uiDir = path.join(__dirname, '..', '..', 'ui');
     router.use(express.static(uiDir, { index: false }));
-    router.use('*/js', express.static(path.join(uiDir, 'js')));
-    router.use('*/css', express.static(path.join(uiDir, 'css')));
-    router.use('*/img', express.static(path.join(uiDir, 'img')));
-    router.use('*/fonts', express.static(path.join(uiDir, 'fonts')));
+    router.use('/{*splat}/js', express.static(path.join(uiDir, 'js')));
+    router.use('/{*splat}/css', express.static(path.join(uiDir, 'css')));
+    router.use('/{*splat}/img', express.static(path.join(uiDir, 'img')));
+    router.use('/{*splat}/fonts', express.static(path.join(uiDir, 'fonts')));
 
     // Redirect all 404 to index.html (for vue history mode)
-    router.get('*', (req, res) => {
+    router.get('/{*splat}', (req, res) => {
         serveIndex(res);
     });
     return router;

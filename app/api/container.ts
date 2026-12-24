@@ -1,6 +1,6 @@
 // @ts-nocheck
 import express from 'express';
-import nocache from 'nocache';
+import nocache from './nocache';
 import * as storeContainer from '../store/container';
 import * as registry from '../registry';
 import * as event from '../event';

@@ -44,7 +44,11 @@ jest.mock('express', () => {
             return mockServer;
         }),
     };
-    return jest.fn(() => mockApp);
+    const mockExpress = Object.assign(
+        jest.fn(() => mockApp),
+        { json: jest.fn(() => 'json-middleware') },
+    );
+    return mockExpress;
 });
 
 describe('API Index', () => {

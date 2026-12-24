@@ -1,5 +1,5 @@
+import crypto from 'crypto';
 import { and, eq, ne, sql } from 'drizzle-orm';
-import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import passJs from 'pass';
 import { getDb } from './db';
@@ -180,7 +180,7 @@ export async function createUser(data: {
     preferences?: UserPreferences;
 }): Promise<User> {
     const db = getDb();
-    const id = uuidv4();
+    const id = crypto.randomUUID();
     const role = data.role || 'ro';
     const provider = data.provider || 'local';
     let passwordHash = data.passwordHash || null;

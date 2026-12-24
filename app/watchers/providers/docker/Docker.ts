@@ -1,11 +1,9 @@
 import fs from 'fs';
 import Dockerode from 'dockerode';
-import Joi from 'joi';
-import JoiCronExpression from 'joi-cron-expression';
-const joi = JoiCronExpression(Joi);
 import cron from 'node-cron';
 import parse from 'parse-docker-image-name';
-import debounce from 'just-debounce';
+import debounce from '../../debounce';
+import { cronExpressionSchema } from '../../cron';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -840,14 +838,14 @@ export class Docker extends Watcher {
                 })
                 .min(1),
         );
-        return joi.object().keys({
+        return this.joi.object().keys({
             socket: this.joi.string().default('/var/run/docker.sock'),
             host: this.joi.string(),
             port: this.joi.number().port().default(2375),
             cafile: this.joi.string(),
             certfile: this.joi.string(),
             keyfile: this.joi.string(),
-            cron: joi.string().cron().default('0 * * * *'),
+            cron: cronExpressionSchema().default('0 * * * *'),
             jitter: this.joi.number().integer().min(0).default(60000),
             watchbydefault: this.joi.boolean().default(true),
             watchall: this.joi.boolean().default(false),

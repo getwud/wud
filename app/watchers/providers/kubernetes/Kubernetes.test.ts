@@ -7,7 +7,19 @@ jest.mock('@kubernetes/client-node', () => ({
     CoreV1Api: jest.fn(),
     BatchV1Api: jest.fn(),
 }));
-jest.mock('node-cron');
+jest.mock('node-cron', () => {
+    const actual = jest.requireActual('node-cron');
+    return {
+        ...actual,
+        default: {
+            ...actual.default,
+            schedule: jest.fn(),
+            validate: actual.validate,
+        },
+        schedule: jest.fn(),
+        validate: actual.validate,
+    };
+});
 jest.mock('../../../event');
 jest.mock('../../../store/container');
 jest.mock('../../../registry');
