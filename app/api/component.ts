@@ -2,7 +2,7 @@
 import { byValues, byString } from 'sort-es';
 
 import express from 'express';
-import nocache from 'nocache';
+import nocache from './nocache';
 import * as registry from '../registry';
 
 /**

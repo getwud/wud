@@ -1,7 +1,6 @@
 /**
  * Registry handling all components (registries, triggers, watchers).
  */
-import capitalize from 'capitalize';
 import fs from 'fs';
 import path from 'path';
 import logger from '../log';
@@ -164,7 +163,7 @@ async function registerComponent(
 ): Promise<Component> {
     const providerLowercase = provider.toLowerCase();
     const nameLowercase = name.toLowerCase();
-    const componentFile = `${componentPath}/${providerLowercase.toLowerCase()}/${capitalize(provider)}`;
+    const componentFile = `${componentPath}/${providerLowercase.toLowerCase()}/${provider.charAt(0).toUpperCase()}${provider.slice(1)}`;
     try {
         const ComponentClass = (await import(componentFile)).default;
         const component: Component = new ComponentClass();

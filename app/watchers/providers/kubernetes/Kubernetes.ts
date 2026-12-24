@@ -1,7 +1,5 @@
-import Joi from 'joi';
-import JoiCronExpression from 'joi-cron-expression';
-const joi = JoiCronExpression(Joi);
 import cron from 'node-cron';
+import { cronExpressionSchema } from '../../cron';
 import parse from 'parse-docker-image-name';
 import { Logger } from 'pino';
 import {
@@ -278,7 +276,7 @@ export class Kubernetes extends Watcher {
     // ─── Configuration Schema ─────────────────────────────────────────────────
 
     getConfigurationSchema() {
-        return joi.object().keys({
+        return this.joi.object().keys({
             /**
              * Path to a kubeconfig file.
              * If omitted, in-cluster config (ServiceAccount) is used.
@@ -292,7 +290,7 @@ export class Kubernetes extends Watcher {
             namespace: this.joi.string().allow('').default(''),
 
             /** Cron schedule for periodic polling. */
-            cron: joi.string().cron().default('0 * * * *'),
+            cron: cronExpressionSchema().default('0 * * * *'),
 
             /** Random jitter in ms applied to the cron schedule. */
             jitter: this.joi.number().integer().min(0).default(60000),

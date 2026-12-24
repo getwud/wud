@@ -1,5 +1,5 @@
 import express, { Request, Response } from 'express';
-import nocache from 'nocache';
+import nocache from './nocache';
 import joi from 'joi';
 import { byValues, byString } from 'sort-es';
 import * as registry from '../registry';

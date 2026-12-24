@@ -7,8 +7,7 @@ jest.mock('express', () => ({
     })),
 }));
 
-jest.mock('nocache', () => jest.fn());
-jest.mock('express-healthcheck', () => jest.fn(() => 'healthcheck-middleware'));
+jest.mock('./nocache', () => jest.fn(() => 'nocache-middleware'));
 
 import * as healthRouter from './health';
 
@@ -17,18 +16,23 @@ describe('Health Router', () => {
         jest.clearAllMocks();
     });
 
-    test('should initialize router with nocache and healthcheck', async () => {
+    test('should initialize router with nocache and healthcheck handler', async () => {
         const router = healthRouter.init();
 
         expect(router).toBeDefined();
-        expect(router.use).toHaveBeenCalled();
-        expect(router.get).toHaveBeenCalledWith('/', 'healthcheck-middleware');
+        expect(router.use).toHaveBeenCalledWith('nocache-middleware');
+        expect(router.get).toHaveBeenCalledWith('/', expect.any(Function));
     });
 
-    test('should use express-healthcheck middleware', async () => {
-        const expressHealthcheck = await import('express-healthcheck');
-        healthRouter.init();
+    test('should respond with process uptime JSON', async () => {
+        const router = healthRouter.init();
+        const handler = router.get.mock.calls[0][1];
+        const res = { json: jest.fn() };
 
-        expect(expressHealthcheck).toHaveBeenCalled();
+        handler({}, res);
+
+        expect(res.json).toHaveBeenCalledWith({
+            uptime: expect.any(Number),
+        });
     });
 });

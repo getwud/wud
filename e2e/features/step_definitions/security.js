@@ -116,7 +116,7 @@ function httpRequest(urlString, options = {}) {
                     let json;
                     try {
                         json = JSON.parse(text);
-                    } catch (err) {
+                    } catch {
                         json = undefined;
                     }
                     resolve({
@@ -143,7 +143,6 @@ async function waitForHttp200(urlString, label, maxAttempts = 60) {
     let lastError = 'no response';
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
-            // eslint-disable-next-line no-await-in-loop
             const res = await httpRequest(urlString, { timeout: 2000 });
             if (res.statusCode === 200) {
                 return;
@@ -152,7 +151,6 @@ async function waitForHttp200(urlString, label, maxAttempts = 60) {
         } catch (err) {
             lastError = err.message;
         }
-        // eslint-disable-next-line no-await-in-loop
         await new Promise((resolve) => {
             setTimeout(resolve, 500);
         });

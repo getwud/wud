@@ -1,6 +1,6 @@
 // @ts-nocheck
 import express from 'express';
-import nocache from 'nocache';
+import nocache from './nocache';
 import { store } from '../store';
 
 const router = express.Router();

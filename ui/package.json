@@ -18,7 +18,6 @@
     "core-js": "^3.52.0",
     "register-service-worker": "^1.7.2",
     "vue": "^3.5.48",
-    "vue-inline-svg": "^5.0.0",
     "vue-router": "^5.7.7",
     "vuetify": "^3.13.8"
   },
@@ -26,7 +25,6 @@
     "@babel/core": "^7.29.21",
     "@babel/eslint-parser": "^7.29.20",
     "@babel/preset-env": "^7.29.20",
-    "@fontsource/roboto": "^5.3.1",
     "@mdi/font": "^7.4.47",
     "@types/jest": "^29.5.14",
     "@types/node": "^26.6.12",
