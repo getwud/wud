@@ -52,7 +52,7 @@ describe('App.vue', () => {
     jest.clearAllMocks();
     resetItemsPerPageState();
     localStorage.clear();
-    themePreference.value = 'light';
+    themePreference.value = 'system';
     mockRoute.name = 'home';
     mockRoute.fullPath = '/';
     (getUser as jest.Mock).mockResolvedValue(null);
@@ -152,12 +152,19 @@ describe('App.vue', () => {
     expect(wrapper.find('live-watch-hud-stub').exists()).toBe(true);
   });
 
-  it('applies the theme preference saved in the browser on startup', async () => {
-    localStorage.setItem('theme', 'system');
+  it('defaults to the system theme on startup when no preference is stored', async () => {
     createWrapper();
     await nextTick();
 
     expect(mockThemeChange).toHaveBeenCalledWith('system');
+  });
+
+  it('applies the theme preference saved in the browser on startup', async () => {
+    localStorage.setItem('theme', 'dark');
+    createWrapper();
+    await nextTick();
+
+    expect(mockThemeChange).toHaveBeenCalledWith('dark');
   });
 
   it('applies and saves the user theme preference on authentication', async () => {

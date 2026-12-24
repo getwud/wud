@@ -62,3 +62,10 @@ describe("vuetify light theme WCAG AA contrast", () => {
     },
   );
 });
+
+describe("vuetify default theme", () => {
+  it("defaults to the system theme", () => {
+    const vuetify = createVuetify();
+    expect(vuetify.theme.isSystem.value).toBe(true);
+  });
+});

@@ -36,7 +36,7 @@ describe('ProfileView.vue', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
-    themePreference.value = 'light';
+    themePreference.value = 'system';
     (profileService.getProfile as jest.Mock).mockResolvedValue({ ...mockProfile });
     (profileService.listTokens as jest.Mock).mockResolvedValue([...mockTokens]);
     (profileService.updatePreferences as jest.Mock).mockResolvedValue({ ...mockProfile });
