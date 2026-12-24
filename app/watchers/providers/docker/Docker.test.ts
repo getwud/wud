@@ -10078,5 +10078,68 @@ describe('Docker Watcher', () => {
             expect(updated.delayMajor).toBeUndefined();
             expect(storeContainer.updateContainer).toHaveBeenCalled();
         });
+
+        test('extracts and updates delayStrategy from wud.watch.delay.strategy label and watcher config (#1685)', async () => {
+            const schema = docker.getConfigurationSchema();
+            expect(
+                schema.validate({
+                    delaystrategy: 'matured',
+                    delaymaxcandidates: 30,
+                }).error,
+            ).toBeUndefined();
+            expect(
+                schema.validate({ delaystrategy: 'invalid' }).error,
+            ).toBeDefined();
+            expect(
+                schema.validate({ delaymaxcandidates: 101 }).error,
+            ).toBeDefined();
+
+            await docker.register('watcher', 'docker', 'test', {
+                delay: '7d',
+                delaystrategy: 'matured',
+                delaymaxcandidates: 15,
+            });
+            const containerModule = await import('../../../model/container');
+            (containerModule.validate as jest.Mock).mockImplementation(
+                (c) => c,
+            );
+            const rawContainer = {
+                Id: 'matured-delay-c1',
+                Names: ['/app'],
+                Image: 'nginx:1.2.3',
+                ImageID: 'sha256:1234',
+                State: 'running',
+                Labels: { 'wud.watch': 'true' },
+            };
+            storeContainer.getContainer.mockReturnValue(undefined);
+            mockImage.inspect.mockResolvedValue({
+                Id: 'sha256:1234',
+                Architecture: 'amd64',
+                Os: 'linux',
+                Created: '2026-01-01T00:00:00Z',
+                RepoDigests: [],
+                Config: { Labels: {} },
+            });
+
+            const created = await docker.addImageDetailsToContainer(
+                rawContainer,
+                { sanitizedLabels: rawContainer.Labels },
+            );
+            expect(created.delayStrategy).toBe('matured');
+
+            // Store-hit update: label overrides to latest
+            storeContainer.getContainer.mockReturnValue({ ...created });
+            storeContainer.updateContainer.mockClear();
+            const updatedLabels = {
+                'wud.watch': 'true',
+                'wud.watch.delay.strategy': 'latest',
+            };
+            const updated = await docker.addImageDetailsToContainer(
+                { ...rawContainer, Labels: updatedLabels },
+                { sanitizedLabels: updatedLabels },
+            );
+            expect(updated.delayStrategy).toBe('latest');
+            expect(storeContainer.updateContainer).toHaveBeenCalled();
+        });
     });
 });

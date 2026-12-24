@@ -158,6 +158,21 @@ export function parseDelayFrom(
     return CONTAINER_DELAY_FROM.find((known) => known === normalized);
 }
 
+export const CONTAINER_DELAY_STRATEGIES = ['latest', 'matured'] as const;
+export type ContainerDelayStrategy =
+    (typeof CONTAINER_DELAY_STRATEGIES)[number];
+
+/**
+ * Normalize a cool-down strategy (label or watcher setting).
+ * @returns the lowercased value, or undefined when empty or not a known value.
+ */
+export function parseDelayStrategy(
+    value: string | undefined,
+): ContainerDelayStrategy | undefined {
+    const normalized = value?.trim().toLowerCase();
+    return CONTAINER_DELAY_STRATEGIES.find((known) => known === normalized);
+}
+
 export interface ContainerResult {
     tag?: string;
     digest?: string;
@@ -212,6 +227,8 @@ export interface Container {
     delayMajor?: string;
     /** Start of the cool-down: image creation date (default) or first detection. */
     delayFrom?: ContainerDelayFrom;
+    /** Cool-down strategy: newest tag only ('latest', default) or newest matured tag ('matured'). */
+    delayStrategy?: ContainerDelayStrategy;
     isCoolingDown?: boolean;
     coolingDownUntil?: number;
     overrideCooldown?: boolean;
@@ -325,6 +342,12 @@ const schema = joi.object({
         .string()
         .lowercase()
         .valid(...CONTAINER_DELAY_FROM)
+        .allow(null)
+        .optional(),
+    delayStrategy: joi
+        .string()
+        .lowercase()
+        .valid(...CONTAINER_DELAY_STRATEGIES)
         .allow(null)
         .optional(),
     isCoolingDown: joi.boolean().default(false),
@@ -1267,6 +1290,90 @@ function computeCandidateUpdateKind(container: Container): ContainerUpdateKind {
     return updateKind;
 }
 
+function normalizeSemverDiff(
+    rawDiff: string | null | undefined,
+): ContainerUpdateKind['semverDiff'] {
+    switch (rawDiff) {
+        case 'major':
+        case 'premajor':
+            return 'major';
+        case 'minor':
+        case 'preminor':
+            return 'minor';
+        case 'patch':
+        case 'prepatch':
+            return 'patch';
+        case 'prerelease':
+            return 'prerelease';
+        default:
+            return 'unknown';
+    }
+}
+
+function resolveDelayMsForSemverDiff(
+    container: Container,
+    semverDiff?: ContainerUpdateKind['semverDiff'],
+): number | undefined {
+    let specificMs: number | undefined;
+    switch (semverDiff) {
+        case 'patch':
+            specificMs = parseDurationMs(container.delayPatch);
+            break;
+        case 'minor':
+            specificMs = parseDurationMs(container.delayMinor);
+            break;
+        case 'major':
+            specificMs = parseDurationMs(container.delayMajor);
+            break;
+        default:
+            specificMs = undefined;
+    }
+    if (specificMs !== undefined) {
+        return specificMs;
+    }
+    return parseDurationMs(container.delay);
+}
+
+/**
+ * Check whether any cool-down delay configured on the container is strictly positive.
+ */
+export function hasAnyPositiveDelay(container: Container): boolean {
+    const candidates = [
+        container.delay,
+        container.delayPatch,
+        container.delayMinor,
+        container.delayMajor,
+    ];
+    return candidates.some((value) => {
+        const ms = parseDurationMs(value);
+        return ms !== undefined && ms > 0;
+    });
+}
+
+/**
+ * Resolve the effective cool-down delay in milliseconds for a specific candidate tag
+ * without mutating the container or requiring `container.result` to be set.
+ * Note: an explicit `0s` returns `0` (not `undefined`) and does NOT fall back to `delay`.
+ */
+export function resolveDelayMsForTag(
+    container: Container,
+    candidateTag: string,
+): number | undefined {
+    let semverDiff: ContainerUpdateKind['semverDiff'];
+    if (container.image?.tag?.semver && candidateTag) {
+        const rawDiff = diffSemver(
+            transformTag(
+                container.transformTags,
+                getBaselineTag(container),
+                container,
+            ),
+            transformTag(container.transformTags, candidateTag, container),
+        );
+        semverDiff = normalizeSemverDiff(rawDiff);
+    }
+    return resolveDelayMsForSemverDiff(container, semverDiff);
+}
+
 /**
  * Resolve the effective cool-down delay in milliseconds for a container based on
  * the candidate update's SemVer diff (`patch`, `minor`, `major`), falling back to
@@ -1278,23 +1385,7 @@ export function resolveEffectiveDelayMs(
 ): number | undefined {
     if (isCandidateUpdateAvailable(container)) {
         const { semverDiff } = computeCandidateUpdateKind(container);
-        let specificMs: number | undefined;
-        switch (semverDiff) {
-            case 'patch':
-                specificMs = parseDurationMs(container.delayPatch);
-                break;
-            case 'minor':
-                specificMs = parseDurationMs(container.delayMinor);
-                break;
-            case 'major':
-                specificMs = parseDurationMs(container.delayMajor);
-                break;
-            default:
-                specificMs = undefined;
-        }
-        if (specificMs !== undefined) {
-            return specificMs;
-        }
+        return resolveDelayMsForSemverDiff(container, semverDiff);
     }
     return parseDurationMs(container.delay);
 }

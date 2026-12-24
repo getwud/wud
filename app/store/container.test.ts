@@ -1463,4 +1463,63 @@ describe('Container Store (SQLite)', () => {
             expect(validated.delayMajor).toBe('7d');
         });
     });
+
+    describe('delayStrategy persistence & migration 0012 (#1685)', () => {
+        test('migration 0012_container_delay_strategy adds nullable delay_strategy column to containers', () => {
+            const sqlite = getSqlite();
+            const applied = sqlite
+                .prepare('SELECT id, name FROM __wud_migrations WHERE id = 12')
+                .get() as { id: number; name: string } | undefined;
+            expect(applied).toEqual({
+                id: 12,
+                name: '0012_container_delay_strategy',
+            });
+
+            const columns = sqlite
+                .prepare('PRAGMA table_info(containers)')
+                .all() as { name: string; type: string; notnull: number }[];
+            const col = columns.find((c) => c.name === 'delay_strategy');
+            expect(col).toBeDefined();
+            expect(col?.notnull).toBe(0);
+        });
+
+        test('insertContainer, getContainer, updateContainer, clearing, and completeContainerShapeForApi round-trip delayStrategy', () => {
+            const withStrategy = {
+                ...sampleContainer,
+                id: 'container-delay-strategy',
+                delay: '7d',
+                delayStrategy: 'matured',
+            };
+            container.insertContainer(withStrategy);
+            expect(
+                container.getContainer('container-delay-strategy')
+                    ?.delayStrategy,
+            ).toBe('matured');
+
+            container.updateContainer({
+                ...withStrategy,
+                delayStrategy: 'latest',
+            });
+            expect(
+                container.getContainer('container-delay-strategy')
+                    ?.delayStrategy,
+            ).toBe('latest');
+
+            container.updateContainer({
+                ...sampleContainer,
+                id: 'container-delay-strategy',
+                delay: '7d',
+            });
+            expect(
+                container.getContainer('container-delay-strategy')
+                    ?.delayStrategy,
+            ).toBeUndefined();
+
+            const apiShaped = container.completeContainerShapeForApi({
+                ...sampleContainer,
+                delayStrategy: 'matured',
+            } as any);
+            expect(apiShaped.delayStrategy).toBe('matured');
+        });
+    });
 });

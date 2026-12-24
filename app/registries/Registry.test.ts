@@ -19,6 +19,7 @@ import Registry, {
     isNonContainerArtifact,
     isNonContainerArtifactError,
     resolveCandidateTag,
+    resolveUpdateCandidatesByKind,
     parseNextLink,
     resolveNextPageUrl,
     assertValidOciDigest,
@@ -2754,5 +2755,216 @@ describe('OCI digest validation', () => {
             ),
         ).rejects.toThrow(/Invalid OCI digest/);
         expect(callRegistrySpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('Metadata caches & resolveUpdateCandidatesByKind custom resolver (#1685)', () => {
+    const manifestDigest =
+        'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const configDigest =
+        'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const indexDigestA =
+        'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+    const indexDigestB =
+        'sha256:2222222222222222222222222222222222222222222222222222222222222222';
+    const sampleImage = {
+        name: 'org/app',
+        registry: { name: 'hub', url: 'https://registry-1.docker.io/v2' },
+        tag: { value: '1.2.0', semver: true },
+        digest: { watch: false },
+        architecture: 'amd64',
+        os: 'linux',
+    };
+
+    test('getImageConfig caches by manifestDigest, skips errors, and clears on clearTagCache', async () => {
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const callRegistrySpy = jest
+            .fn()
+            .mockRejectedValueOnce(new Error('transient error'))
+            .mockResolvedValueOnce({
+                created: '2026-01-01T00:00:00.000Z',
+                config: {
+                    Labels: { 'org.opencontainers.image.version': '1.2.0' },
+                },
+            });
+        registryMocked.callRegistry = callRegistrySpy;
+
+        // Error is never cached
+        await expect(
+            registryMocked.getImageConfig(
+                sampleImage,
+                manifestDigest,
+                configDigest,
+                undefined,
+                { allowCache: true },
+            ),
+        ).rejects.toThrow('transient error');
+
+        // Cold call fetches blob
+        const first = await registryMocked.getImageConfig(
+            sampleImage,
+            manifestDigest,
+            configDigest,
+            undefined,
+            { allowCache: true },
+        );
+        expect(first).toEqual({
+            created: '2026-01-01T00:00:00.000Z',
+            version: '1.2.0',
+        });
+        expect(callRegistrySpy).toHaveBeenCalledTimes(2);
+
+        // Warm hit does not call registry
+        const second = await registryMocked.getImageConfig(
+            sampleImage,
+            manifestDigest,
+            configDigest,
+            undefined,
+            { allowCache: true },
+        );
+        expect(second).toEqual(first);
+        expect(callRegistrySpy).toHaveBeenCalledTimes(2);
+
+        // clearTagCache evicts imageConfigCache
+        registryMocked.clearTagCache();
+        callRegistrySpy.mockResolvedValueOnce({
+            created: '2026-01-01T00:00:00.000Z',
+            config: {},
+        });
+        await registryMocked.getImageConfig(
+            sampleImage,
+            manifestDigest,
+            configDigest,
+            undefined,
+            { allowCache: true },
+        );
+        expect(callRegistrySpy).toHaveBeenCalledTimes(3);
+    });
+
+    test('getImageManifestDigest uses HEAD cache when allowHeadCache=true and falls back to GET on digest change or HEAD failure', async () => {
+        const registryMocked = new Registry();
+        registryMocked.log = log;
+        const indexBody = {
+            schemaVersion: 2,
+            mediaType: 'application/vnd.oci.image.index.v1+json',
+            manifests: [
+                {
+                    digest: manifestDigest,
+                    mediaType: 'application/vnd.oci.image.manifest.v1+json',
+                    platform: { architecture: 'amd64', os: 'linux' },
+                },
+            ],
+        };
+        const callRegistrySpy = jest
+            .fn()
+            // 1. Cold GET index
+            .mockResolvedValueOnce({
+                status: 200,
+                data: Buffer.from(JSON.stringify(indexBody)),
+                headers: { 'docker-content-digest': indexDigestA },
+            })
+            // 2. Cold HEAD child manifest
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { 'docker-content-digest': manifestDigest },
+            })
+            // 3. Warm HEAD tag -> matches indexDigestA!
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { 'docker-content-digest': indexDigestA },
+            })
+            // 4. HEAD tag -> digest changed to indexDigestB!
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { 'docker-content-digest': indexDigestB },
+            })
+            // 5. Fallback GET index
+            .mockResolvedValueOnce({
+                status: 200,
+                data: Buffer.from(JSON.stringify(indexBody)),
+                headers: { 'docker-content-digest': indexDigestB },
+            })
+            // 6. Fallback HEAD child manifest
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { 'docker-content-digest': manifestDigest },
+            })
+            // 7. HEAD tag throws -> falls back to GET
+            .mockRejectedValueOnce(new Error('HEAD unsupported'))
+            // 8. Fallback GET index
+            .mockResolvedValueOnce({
+                status: 200,
+                data: Buffer.from(JSON.stringify(indexBody)),
+                headers: { 'docker-content-digest': indexDigestB },
+            })
+            // 9. Fallback HEAD child manifest
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { 'docker-content-digest': manifestDigest },
+            });
+        registryMocked.callRegistry = callRegistrySpy;
+
+        // Cold call
+        const first = await registryMocked.getImageManifestDigest(
+            sampleImage,
+            undefined,
+            false,
+            { allowHeadCache: true },
+        );
+        expect(first).toEqual({
+            digest: manifestDigest,
+            indexDigest: indexDigestA,
+            version: 2,
+        });
+        expect(callRegistrySpy).toHaveBeenCalledTimes(2);
+
+        // Warm hit: only 1 HEAD request, 0 GET!
+        const second = await registryMocked.getImageManifestDigest(
+            sampleImage,
+            undefined,
+            false,
+            { allowHeadCache: true },
+        );
+        expect(second).toEqual(first);
+        expect(callRegistrySpy).toHaveBeenCalledTimes(3);
+        expect(callRegistrySpy.mock.calls[2][0].method).toBe('head');
+
+        // Tag moved to new digest -> HEAD miss -> fallback GET
+        const third = await registryMocked.getImageManifestDigest(
+            sampleImage,
+            undefined,
+            false,
+            { allowHeadCache: true },
+        );
+        expect(third.indexDigest).toBe(indexDigestB);
+        expect(callRegistrySpy).toHaveBeenCalledTimes(6);
+
+        // HEAD failure -> fallback GET
+        const fourth = await registryMocked.getImageManifestDigest(
+            sampleImage,
+            undefined,
+            false,
+            { allowHeadCache: true },
+        );
+        expect(fourth.indexDigest).toBe(indexDigestB);
+        expect(callRegistrySpy).toHaveBeenCalledTimes(9);
+    });
+
+    test('resolveUpdateCandidatesByKind delegates to optional resolveKindTags resolver', async () => {
+        const registryMocked = new Registry();
+        const resolveKindTags = jest.fn(async (tags: string[]) => tags[1]);
+        const candidates = await resolveUpdateCandidatesByKind(
+            registryMocked,
+            {
+                image: { tag: { value: '1.0.0', semver: true } },
+            },
+            ['2.0.0', '1.2.0', '1.1.0'],
+            '2.0.0',
+            undefined,
+            resolveKindTags,
+        );
+        expect(candidates).toEqual({ major: '2.0.0', minor: '1.1.0' });
+        expect(resolveKindTags).toHaveBeenCalledWith(['1.2.0', '1.1.0']);
     });
 });

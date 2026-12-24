@@ -194,6 +194,11 @@ export const migrations: Migration[] = [
             `ALTER TABLE containers ADD COLUMN delay_major TEXT;`,
         ],
     },
+    {
+        id: 12,
+        name: '0012_container_delay_strategy',
+        sql: [`ALTER TABLE containers ADD COLUMN delay_strategy TEXT;`],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {

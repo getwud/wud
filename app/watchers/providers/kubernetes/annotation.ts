@@ -35,6 +35,7 @@ export const KEY_WATCH_DELAY_PATCH = 'watch.delay.patch';
 export const KEY_WATCH_DELAY_MINOR = 'watch.delay.minor';
 export const KEY_WATCH_DELAY_MAJOR = 'watch.delay.major';
 export const KEY_WATCH_DELAY_FROM = 'watch.delay.from';
+export const KEY_WATCH_DELAY_STRATEGY = 'watch.delay.strategy';
 
 // Canonical constants for direct references
 export const wudWatch = `${ANNOTATION_PREFIX_CANONICAL}${KEY_WATCH}`;
@@ -57,6 +58,7 @@ export const wudWatchDelayPatch = `${ANNOTATION_PREFIX_CANONICAL}${KEY_WATCH_DEL
 export const wudWatchDelayMinor = `${ANNOTATION_PREFIX_CANONICAL}${KEY_WATCH_DELAY_MINOR}`;
 export const wudWatchDelayMajor = `${ANNOTATION_PREFIX_CANONICAL}${KEY_WATCH_DELAY_MAJOR}`;
 export const wudWatchDelayFrom = `${ANNOTATION_PREFIX_CANONICAL}${KEY_WATCH_DELAY_FROM}`;
+export const wudWatchDelayStrategy = `${ANNOTATION_PREFIX_CANONICAL}${KEY_WATCH_DELAY_STRATEGY}`;
 
 /**
  * Get an annotation value by checking prefixes in order (canonical -> short -> legacy),

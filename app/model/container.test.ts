@@ -3405,4 +3405,140 @@ describe('HTTP(S) URI scheme restriction across container links', () => {
             );
         });
     });
+
+    describe('delayStrategy, hasAnyPositiveDelay, and resolveDelayMsForTag (#1685)', () => {
+        const makeContainer = (overrides: Record<string, any> = {}) =>
+            container.validate({
+                id: 'c1',
+                name: 'app',
+                watcher: 'local',
+                image: {
+                    id: 'img1',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'org/app',
+                    tag: { value: '1.2.3', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+                ...overrides,
+            });
+
+        test('parseDelayStrategy normalizes valid values and rejects unknown ones', () => {
+            expect(container.parseDelayStrategy('latest')).toBe('latest');
+            expect(container.parseDelayStrategy('  MATURED  ')).toBe('matured');
+            expect(container.parseDelayStrategy('unknown')).toBeUndefined();
+            expect(container.parseDelayStrategy('')).toBeUndefined();
+            expect(container.parseDelayStrategy(undefined)).toBeUndefined();
+        });
+
+        test('validate accepts valid delayStrategy values and rejects invalid ones', () => {
+            expect(
+                makeContainer({ delayStrategy: 'MATURED' }).delayStrategy,
+            ).toBe('matured');
+            expect(
+                makeContainer({ delayStrategy: 'latest' }).delayStrategy,
+            ).toBe('latest');
+            expect(
+                makeContainer({ delayStrategy: null }).delayStrategy,
+            ).toBeNull();
+            expect(() => makeContainer({ delayStrategy: 'invalid' })).toThrow();
+        });
+
+        test('hasAnyPositiveDelay detects whether any delay is strictly positive', () => {
+            expect(container.hasAnyPositiveDelay(makeContainer())).toBe(false);
+            expect(
+                container.hasAnyPositiveDelay(
+                    makeContainer({
+                        delay: '0s',
+                        delayPatch: '0s',
+                        delayMinor: '0s',
+                        delayMajor: '0s',
+                    }),
+                ),
+            ).toBe(false);
+            expect(
+                container.hasAnyPositiveDelay(makeContainer({ delay: '1h' })),
+            ).toBe(true);
+            expect(
+                container.hasAnyPositiveDelay(
+                    makeContainer({ delayPatch: '30m' }),
+                ),
+            ).toBe(true);
+            expect(
+                container.hasAnyPositiveDelay(
+                    makeContainer({ delayMinor: '1d' }),
+                ),
+            ).toBe(true);
+            expect(
+                container.hasAnyPositiveDelay(
+                    makeContainer({ delayMajor: '7d' }),
+                ),
+            ).toBe(true);
+        });
+
+        test('resolveDelayMsForTag resolves per-SemVer delays, respects 0s without fallback, and applies transformTags', () => {
+            const c = makeContainer({
+                delay: '24h',
+                delayPatch: '0s',
+                delayMinor: '3d',
+                delayMajor: '7d',
+            });
+
+            expect(container.resolveDelayMsForTag(c, '1.2.4')).toBe(0);
+            expect(container.resolveDelayMsForTag(c, '1.3.0')).toBe(
+                3 * 24 * 3600 * 1000,
+            );
+            expect(container.resolveDelayMsForTag(c, '2.0.0')).toBe(
+                7 * 24 * 3600 * 1000,
+            );
+            expect(container.resolveDelayMsForTag(c, '1.2.4-rc.1')).toBe(0);
+
+            // With transformTags
+            const transformed = makeContainer({
+                delay: '24h',
+                delayMinor: '2d',
+                transformTags: '^v(\\d+\\.\\d+\\.\\d+)$ => $1',
+                image: {
+                    id: 'img1',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'org/app',
+                    tag: { value: 'v1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+            });
+            expect(container.resolveDelayMsForTag(transformed, 'v1.1.0')).toBe(
+                2 * 24 * 3600 * 1000,
+            );
+
+            // Non-semver falls back to generic delay
+            const nonSemver = makeContainer({
+                delay: '12h',
+                delayMajor: '7d',
+                image: {
+                    id: 'img1',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'org/app',
+                    tag: { value: 'stable', semver: false },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+            });
+            expect(container.resolveDelayMsForTag(nonSemver, 'next')).toBe(
+                12 * 3600 * 1000,
+            );
+        });
+    });
 });

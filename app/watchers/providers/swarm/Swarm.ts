@@ -38,6 +38,7 @@ import {
     KEY_WATCH_DELAY_MINOR,
     KEY_WATCH_DELAY_MAJOR,
     KEY_WATCH_DELAY_FROM,
+    KEY_WATCH_DELAY_STRATEGY,
     getLabelValue,
 } from './label';
 import * as storeContainer from '../../../store/container';
@@ -54,19 +55,12 @@ import {
     resolveRegistry,
     isRegistryRegistered,
 } from '../../../registries/registryProvider';
-import {
-    resolveCandidateTag,
-    resolveUpdateCandidatesByKind,
-    isNonContainerArtifactError,
-} from '../../../registries/Registry';
+import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
-import {
-    prepareVersionSource,
-    resolveCandidateConfig,
-    resolveDigestConfig,
-} from '../../imageConfig';
+import { resolveCandidateUpdate } from '../../candidateResolution';
+import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
     wudVersionSource,
@@ -92,6 +86,8 @@ export interface SwarmWatcherConfiguration extends ComponentConfiguration {
     delayminor?: string;
     delaymajor?: string;
     delayfrom?: string;
+    delaystrategy?: string;
+    delaymaxcandidates?: number;
 }
 
 const START_WATCHER_DELAY_MS = 1000;
@@ -431,31 +427,41 @@ export class Swarm extends Watcher {
                 mergedLabels,
                 KEY_TRIGGER_EXCLUDE,
             );
-            const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
-                this.resolveContainerDelays(
-                    {
-                        delay:
-                            getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
-                            getLabelValue(mergedLabels, KEY_TAG_DELAY),
-                        delayPatch: getLabelValue(
-                            mergedLabels,
-                            KEY_WATCH_DELAY_PATCH,
-                        ),
-                        delayMinor: getLabelValue(
-                            mergedLabels,
-                            KEY_WATCH_DELAY_MINOR,
-                        ),
-                        delayMajor: getLabelValue(
-                            mergedLabels,
-                            KEY_WATCH_DELAY_MAJOR,
-                        ),
-                        delayFrom: getLabelValue(
-                            mergedLabels,
-                            KEY_WATCH_DELAY_FROM,
-                        ),
-                    },
-                    this.configuration,
-                );
+            const {
+                delay,
+                delayPatch,
+                delayMinor,
+                delayMajor,
+                delayFrom,
+                delayStrategy,
+            } = this.resolveContainerDelays(
+                {
+                    delay:
+                        getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
+                        getLabelValue(mergedLabels, KEY_TAG_DELAY),
+                    delayPatch: getLabelValue(
+                        mergedLabels,
+                        KEY_WATCH_DELAY_PATCH,
+                    ),
+                    delayMinor: getLabelValue(
+                        mergedLabels,
+                        KEY_WATCH_DELAY_MINOR,
+                    ),
+                    delayMajor: getLabelValue(
+                        mergedLabels,
+                        KEY_WATCH_DELAY_MAJOR,
+                    ),
+                    delayFrom: getLabelValue(
+                        mergedLabels,
+                        KEY_WATCH_DELAY_FROM,
+                    ),
+                    delayStrategy: getLabelValue(
+                        mergedLabels,
+                        KEY_WATCH_DELAY_STRATEGY,
+                    ),
+                },
+                this.configuration,
+            );
 
             const parsedTag = parseSemver(
                 transformTag(transformTags, tagName, serviceName),
@@ -608,6 +614,10 @@ export class Swarm extends Watcher {
                         containerInStore.delayFrom = delayFrom;
                         isUpdated = true;
                     }
+                    if (containerInStore.delayStrategy !== delayStrategy) {
+                        containerInStore.delayStrategy = delayStrategy;
+                        isUpdated = true;
+                    }
                     const resolvedStack = stack || undefined;
                     if (containerInStore.stack !== resolvedStack) {
                         containerInStore.stack = resolvedStack;
@@ -698,6 +708,7 @@ export class Swarm extends Watcher {
                 delayMinor,
                 delayMajor,
                 delayFrom,
+                delayStrategy,
                 image: {
                     id: fullImageSpec,
                     name: parsedImage.path,
@@ -824,46 +835,15 @@ export class Swarm extends Watcher {
         );
 
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
-            await resolveCandidateTag(
-                registryProvider,
-                container.image,
-                tagsCandidates,
-                logContainer,
-                selectVersion,
-            );
-
-        // Keep the best candidate per semver kind (major / minor / patch)
-        if (candidateTag && container.image.tag.semver) {
-            const candidatesByKind = await resolveUpdateCandidatesByKind(
+            await resolveCandidateUpdate({
                 registryProvider,
                 container,
                 tagsCandidates,
-                candidateTag,
-                logContainer,
-            );
-            if (Object.keys(candidatesByKind).length > 0) {
-                result.candidates = candidatesByKind;
-            }
-        }
-
-        if (candidateTag) {
-            result.tag = candidateTag;
-            if (candidateRemoteDigest?.digest) {
-                result.digest = candidateRemoteDigest.digest;
-                result.created = candidateRemoteDigest.created;
-                if (candidateRemoteDigest.indexDigest) {
-                    result.indexDigest = candidateRemoteDigest.indexDigest;
-                }
-            }
-            await resolveCandidateConfig({
-                registryProvider,
-                container,
-                candidateTag,
-                candidateRemoteDigest,
                 result,
                 logContainer,
+                selectVersion,
+                maxCandidates: this.configuration.delaymaxcandidates,
             });
-        }
 
         if (watchDigest && container.image.digest.repo) {
             const imageToGetDigestFrom = JSON.parse(

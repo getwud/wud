@@ -41,6 +41,7 @@ import {
     KEY_WATCH_DELAY_MINOR,
     KEY_WATCH_DELAY_MAJOR,
     KEY_WATCH_DELAY_FROM,
+    KEY_WATCH_DELAY_STRATEGY,
 } from './annotation';
 import * as storeContainer from '../../../store/container';
 import {
@@ -55,19 +56,12 @@ import {
     resolveRegistry,
     isRegistryRegistered,
 } from '../../../registries/registryProvider';
-import {
-    resolveCandidateTag,
-    resolveUpdateCandidatesByKind,
-    isNonContainerArtifactError,
-} from '../../../registries/Registry';
+import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
-import {
-    prepareVersionSource,
-    resolveCandidateConfig,
-    resolveDigestConfig,
-} from '../../imageConfig';
+import { resolveCandidateUpdate } from '../../candidateResolution';
+import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import {
     wudVersionSource,
@@ -94,6 +88,8 @@ export interface KubernetesWatcherConfiguration extends ComponentConfiguration {
     delayminor?: string;
     delaymajor?: string;
     delayfrom?: string;
+    delaystrategy?: string;
+    delaymaxcandidates?: number;
 }
 
 /** Internal representation of a K8s workload before WUD mapping. */
@@ -779,19 +775,26 @@ export class Kubernetes extends Watcher {
         const triggerInclude = getAnnotation(KEY_TRIGGER_INCLUDE);
         const triggerExclude = getAnnotation(KEY_TRIGGER_EXCLUDE);
         const stack = getAnnotation(KEY_STACK) ?? workload.namespace;
-        const { delay, delayPatch, delayMinor, delayMajor, delayFrom } =
-            this.resolveContainerDelays(
-                {
-                    delay:
-                        getAnnotation(KEY_WATCH_DELAY) ||
-                        getAnnotation(KEY_TAG_DELAY),
-                    delayPatch: getAnnotation(KEY_WATCH_DELAY_PATCH),
-                    delayMinor: getAnnotation(KEY_WATCH_DELAY_MINOR),
-                    delayMajor: getAnnotation(KEY_WATCH_DELAY_MAJOR),
-                    delayFrom: getAnnotation(KEY_WATCH_DELAY_FROM),
-                },
-                this.configuration,
-            );
+        const {
+            delay,
+            delayPatch,
+            delayMinor,
+            delayMajor,
+            delayFrom,
+            delayStrategy,
+        } = this.resolveContainerDelays(
+            {
+                delay:
+                    getAnnotation(KEY_WATCH_DELAY) ||
+                    getAnnotation(KEY_TAG_DELAY),
+                delayPatch: getAnnotation(KEY_WATCH_DELAY_PATCH),
+                delayMinor: getAnnotation(KEY_WATCH_DELAY_MINOR),
+                delayMajor: getAnnotation(KEY_WATCH_DELAY_MAJOR),
+                delayFrom: getAnnotation(KEY_WATCH_DELAY_FROM),
+                delayStrategy: getAnnotation(KEY_WATCH_DELAY_STRATEGY),
+            },
+            this.configuration,
+        );
 
         const containerId = buildContainerId(
             workload.namespace,
@@ -908,6 +911,10 @@ export class Kubernetes extends Watcher {
                     containerInStore.delayFrom = delayFrom;
                     isUpdated = true;
                 }
+                if (containerInStore.delayStrategy !== delayStrategy) {
+                    containerInStore.delayStrategy = delayStrategy;
+                    isUpdated = true;
+                }
 
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
@@ -990,6 +997,7 @@ export class Kubernetes extends Watcher {
             delayMinor,
             delayMajor,
             delayFrom,
+            delayStrategy,
             image: {
                 id: imageId,
                 registry: {
@@ -1097,46 +1105,15 @@ export class Kubernetes extends Watcher {
                 matchesRepository(container.image, container.image.id));
         if (!currentImage) delete container.image.version;
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
-            await resolveCandidateTag(
-                registryProvider,
-                container.image,
-                tagsCandidates,
-                logContainer,
-                selectVersion,
-            );
-
-        // Keep the best candidate per semver kind (major / minor / patch)
-        if (candidateTag && container.image.tag.semver) {
-            const candidatesByKind = await resolveUpdateCandidatesByKind(
+            await resolveCandidateUpdate({
                 registryProvider,
                 container,
                 tagsCandidates,
-                candidateTag,
-                logContainer,
-            );
-            if (Object.keys(candidatesByKind).length > 0) {
-                result.candidates = candidatesByKind;
-            }
-        }
-
-        if (candidateTag) {
-            result.tag = candidateTag;
-            if (candidateRemoteDigest?.digest) {
-                result.digest = candidateRemoteDigest.digest;
-                result.created = candidateRemoteDigest.created;
-                if (candidateRemoteDigest.indexDigest) {
-                    result.indexDigest = candidateRemoteDigest.indexDigest;
-                }
-            }
-            await resolveCandidateConfig({
-                registryProvider,
-                container,
-                candidateTag,
-                candidateRemoteDigest,
                 result,
                 logContainer,
+                selectVersion,
+                maxCandidates: this.configuration.delaymaxcandidates,
             });
-        }
 
         if (watchDigest && container.image.digest.repo) {
             const imageToGetDigestFrom = JSON.parse(

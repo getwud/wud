@@ -1912,5 +1912,65 @@ describe('Swarm Watcher - Version Lookup & Watch Cycle', () => {
             expect(updated.delayMajor).toBeUndefined();
             expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
         });
+
+        test('validates delaystrategy/delaymaxcandidates and maps watch.delay.strategy label (#1685)', async () => {
+            const schema = watcher.getConfigurationSchema();
+            expect(
+                schema.validate({
+                    delaystrategy: 'matured',
+                    delaymaxcandidates: 25,
+                }).error,
+            ).toBeUndefined();
+            expect(
+                schema.validate({ delaystrategy: 'bad' }).error,
+            ).toBeDefined();
+
+            await watcher.register('watcher', 'swarm', 'test', {
+                delay: '7d',
+                delaystrategy: 'latest',
+            });
+            watcher.docker = mockDocker;
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                undefined,
+            );
+            mockDocker.listServices.mockResolvedValue([
+                {
+                    Spec: {
+                        Name: 'web',
+                        Labels: {
+                            'getwud.app/watch.delay.strategy': 'matured',
+                        },
+                        TaskTemplate: {
+                            ContainerSpec: {
+                                Image: 'nginx:1.27.0',
+                                Labels: {},
+                            },
+                        },
+                    },
+                },
+            ]);
+            const [created] = await watcher.getContainers();
+            expect(created.delayStrategy).toBe('matured');
+
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(created);
+            (storeContainer.updateContainer as jest.Mock).mockClear();
+            mockDocker.listServices.mockResolvedValue([
+                {
+                    Spec: {
+                        Name: 'web',
+                        Labels: {},
+                        TaskTemplate: {
+                            ContainerSpec: {
+                                Image: 'nginx:1.27.0',
+                                Labels: {},
+                            },
+                        },
+                    },
+                },
+            ]);
+            const [updated] = await watcher.getContainers();
+            expect(updated.delayStrategy).toBe('latest');
+            expect(storeContainer.updateContainer).toHaveBeenCalledTimes(1);
+        });
     });
 });

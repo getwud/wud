@@ -125,6 +125,24 @@ To customize how WUD monitors specific containers or workloads (opt-in/opt-out, 
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_DELAYSTRATEGY"
+    type="string"
+    required={false}
+    defaultValue="latest"
+    supported="`latest`, `matured`">
+    Cool-down candidate selection strategy. `latest` (default) evaluates only the newest candidate tag and holds it until it matures. `matured` scans candidate tags in descending order and offers the newest tag whose cool-down has already elapsed (falling back to the newest tag in cool-down if none have matured yet). Only applies to tag-based updates with `DELAYFROM=created`; floating digest-only tags cannot be rolled back to an older digest, and `DELAYFROM=detected` falls back to `latest` with a warning.
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_{watcher_name}_DELAYMAXCANDIDATES"
+    type="number"
+    required={false}
+    defaultValue="20"
+    supported="Integer between `1` and `100`">
+    Maximum number of candidate tags probed per check when `DELAYSTRATEGY=matured` is active
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_{watcher_name}_EXCLUDE"
     type="string"
     required={false}

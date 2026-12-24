@@ -128,6 +128,24 @@ subjects:
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYSTRATEGY"
+    type="string"
+    required={false}
+    defaultValue="latest"
+    supported="`latest`, `matured`">
+    Cool-down candidate selection strategy: newest tag only (`latest`) or newest matured tag (`matured`). Incompatible with `DELAYFROM=detected` (falls back to `latest`) and does not apply to floating digest-only tags.
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYMAXCANDIDATES"
+    type="number"
+    required={false}
+    defaultValue="20"
+    supported="Integer between `1` and `100`">
+    Maximum number of candidate tags probed per check when `DELAYSTRATEGY=matured` is active
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_KUBERNETES_{name}_JITTER"
     type="integer"
     required={false}
