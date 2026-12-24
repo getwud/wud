@@ -32,7 +32,7 @@ export function createVuetify() {
       }
     },
     theme: {
-      defaultTheme: "light",
+      defaultTheme: "system",
       themes: {
         light: {
           dark: false,

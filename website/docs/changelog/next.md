@@ -9,6 +9,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 ---
 
+- 🚀 [UI] Default to the system theme (`prefers-color-scheme`) when no theme preference is stored (fixes #1689)
 - 🚀 [WATCHER] Add configurable per-SemVer-kind cool-down delays (`patch`, `minor`, `major`) across Docker, Swarm, Kubernetes, and Nomad watchers (#1667)
 - 🚀 [WATCHER] Add `matured` cool-down strategy (`DELAYSTRATEGY=matured` / `watch.delay.strategy=matured` and `DELAYMAXCANDIDATES`) to offer the newest candidate tag that has already matured (#1685)
 - 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image

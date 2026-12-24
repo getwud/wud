@@ -9,7 +9,7 @@ import {
 describe('theme service', () => {
   beforeEach(() => {
     localStorage.clear();
-    themePreference.value = 'light';
+    themePreference.value = 'system';
   });
 
   describe('isThemePreference', () => {
@@ -27,13 +27,16 @@ describe('theme service', () => {
   });
 
   describe('getStoredThemePreference', () => {
-    it('defaults to light', () => {
-      expect(getStoredThemePreference()).toBe('light');
+    it('defaults to system', () => {
+      expect(getStoredThemePreference()).toBe('system');
     });
 
     it('returns the saved preference', () => {
-      localStorage.setItem('theme', 'system');
-      expect(getStoredThemePreference()).toBe('system');
+      localStorage.setItem('theme', 'light');
+      expect(getStoredThemePreference()).toBe('light');
+
+      localStorage.setItem('theme', 'dark');
+      expect(getStoredThemePreference()).toBe('dark');
     });
 
     it('falls back to the legacy darkMode key', () => {
@@ -41,9 +44,14 @@ describe('theme service', () => {
       expect(getStoredThemePreference()).toBe('dark');
     });
 
+    it('falls back to system when legacy darkMode is false', () => {
+      localStorage.setItem('darkMode', 'false');
+      expect(getStoredThemePreference()).toBe('system');
+    });
+
     it('ignores an invalid saved value', () => {
       localStorage.setItem('theme', 'purple');
-      expect(getStoredThemePreference()).toBe('light');
+      expect(getStoredThemePreference()).toBe('system');
     });
   });
 
@@ -59,8 +67,8 @@ describe('theme service', () => {
     });
 
     it('updates the shared preference', () => {
-      storeThemePreference('system');
-      expect(themePreference.value).toBe('system');
+      storeThemePreference('dark');
+      expect(themePreference.value).toBe('dark');
     });
   });
 

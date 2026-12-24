@@ -11,7 +11,7 @@ const LEGACY_STORAGE_KEY = 'darkMode';
  * Current theme preference, shared by every view that shows or changes it
  * (side menu, profile page), so a change in one is reflected live in the others.
  */
-export const themePreference = ref<ThemePreference>('light');
+export const themePreference = ref<ThemePreference>('system');
 
 export function isThemePreference(value: unknown): value is ThemePreference {
   return typeof value === 'string' && (THEME_PREFERENCES as string[]).includes(value);
@@ -19,14 +19,14 @@ export function isThemePreference(value: unknown): value is ThemePreference {
 
 /**
  * Theme preference saved in this browser.
- * Falls back to the legacy boolean `darkMode` key, then to light.
+ * Falls back to the legacy boolean `darkMode` key, then to system.
  */
 export function getStoredThemePreference(): ThemePreference {
   const stored = localStorage.getItem(STORAGE_KEY);
   if (isThemePreference(stored)) {
     return stored;
   }
-  return localStorage.getItem(LEGACY_STORAGE_KEY) === 'true' ? 'dark' : 'light';
+  return localStorage.getItem(LEGACY_STORAGE_KEY) === 'true' ? 'dark' : 'system';
 }
 
 /**

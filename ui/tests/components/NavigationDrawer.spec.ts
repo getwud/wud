@@ -30,7 +30,7 @@ describe('NavigationDrawer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
-    themePreference.value = 'light';
+    themePreference.value = 'system';
     try {
       wrapper = mount(NavigationDrawer, {
         props: {
@@ -88,7 +88,7 @@ describe('NavigationDrawer', () => {
     expect(wrapper).toBeTruthy();
 
     wrapper.vm.setThemePreference('purple');
-    expect(wrapper.vm.themePreference).toBe('light');
+    expect(wrapper.vm.themePreference).toBe('system');
     expect(updatePreferences).not.toHaveBeenCalled();
   });
 });
