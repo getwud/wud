@@ -21,7 +21,7 @@ You can adjust the log level and output format using environment variables.
     type="enum"
     required={false}
     defaultValue="info"
-    supported="`error`, `info`, `debug`, `trace`">
+    supported="`fatal`, `error`, `warn`, `info`, `debug`, `trace`">
     Log level
   </ConfigOption>
 </ConfigList>
