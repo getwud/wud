@@ -75,11 +75,10 @@
             <v-btn
               v-if="hasActiveFilters"
               variant="text"
-              color="grey"
               size="small"
               density="comfortable"
               prepend-icon="mdi-filter-off-outline"
-              class="mr-2"
+              class="mr-2 text-medium-emphasis"
               @click="resetFilters"
             >
               Reset

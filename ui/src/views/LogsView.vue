@@ -58,11 +58,11 @@
     <!-- Terminal / Logs Card -->
     <v-card class="border flex-grow-1 d-flex flex-column overflow-hidden" elevation="0" rounded="lg" style="background-color: #121212; min-height: 400px;">
       <!-- Terminal Header Info Bar -->
-      <div class="d-flex align-center justify-space-between px-3 py-1 bg-surface border-b text-caption text-grey">
+      <div class="d-flex align-center justify-space-between px-3 py-1 bg-surface border-b text-caption text-medium-emphasis">
         <div class="d-flex align-center">
           <v-icon size="12" color="success" class="mr-2">mdi-circle</v-icon>
           <span>Live Stream (SSE)</span>
-          <span class="ml-2 opacity-70">({{ filteredLogs.length }} lines)</span>
+          <span class="ml-2">({{ filteredLogs.length }} lines)</span>
         </div>
         <div class="font-monospace text-caption">
           Buffer: {{ logLines.length }}

@@ -61,7 +61,7 @@
                     {{ container.stack }}
                   </v-chip>
                 </div>
-                <div class="text-caption text-grey">
+                <div class="text-caption text-medium-emphasis">
                   {{ container.image?.name || container.image?.path || '' }}
                 </div>
               </div>
@@ -101,7 +101,7 @@
             size="24"
             class="mr-2"
           />
-          <span class="text-caption text-grey">Loading triggers...</span>
+          <span class="text-caption text-medium-emphasis">Loading triggers...</span>
         </div>
 
         <v-alert
@@ -135,7 +135,7 @@
           <div class="d-flex align-center">
             <v-icon color="primary" size="small" class="mr-2">mdi-cog-play-outline</v-icon>
             <div>
-              <div class="text-caption text-grey">Target trigger</div>
+              <div class="text-caption text-medium-emphasis">Target trigger</div>
               <div class="text-body-2 font-weight-medium">
                 {{ singleTriggerLabel }}
               </div>
