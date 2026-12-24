@@ -87,7 +87,7 @@ const config = {
           wud: {
             specPath: '../app/api/openapi.yaml',
             outputDir: 'docs/api/reference',
-            downloadUrl: '/wud/openapi.yaml',
+            downloadUrl: '/openapi.yaml',
             sidebarOptions: {
               groupPathsBy: 'tag',
               categoryLinkSource: 'tag',
@@ -96,6 +96,7 @@ const config = {
         },
       },
     ],
+    require.resolve('./plugins/llms-txt-plugin.js'),
     function (context, options) {
       return {
         name: 'custom-webpack-plugin',

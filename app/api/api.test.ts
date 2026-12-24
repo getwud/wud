@@ -123,7 +123,7 @@ describe('API Router', () => {
         expect(eventIndex).toBeGreaterThan(authIndex);
     });
 
-    test('should serve OpenAPI spec and Swagger UI', async () => {
+    test('should serve OpenAPI spec (YAML and JSON) and Swagger UI', async () => {
         router = api.init();
         expect(YAML.load).toHaveBeenCalled();
         expect(swaggerUi.setup).toHaveBeenCalledWith({ mockSpec: true });
@@ -131,6 +131,26 @@ describe('API Router', () => {
             '/openapi.yaml',
             expect.any(Function),
         );
+        expect(router.get).toHaveBeenCalledWith(
+            '/openapi.json',
+            expect.any(Function),
+        );
+
+        const yamlCall = router.get.mock.calls.find(
+            (call) => call[0] === '/openapi.yaml',
+        );
+        const yamlRes = { sendFile: jest.fn() };
+        yamlCall[1]({}, yamlRes);
+        expect(yamlRes.sendFile).toHaveBeenCalledWith(
+            expect.stringMatching(/openapi\.yaml$/),
+        );
+
+        const jsonCall = router.get.mock.calls.find(
+            (call) => call[0] === '/openapi.json',
+        );
+        const jsonRes = { json: jest.fn() };
+        jsonCall[1]({}, jsonRes);
+        expect(jsonRes.json).toHaveBeenCalledWith({ mockSpec: true });
     });
 
     test('should close event and log streaming routers on close()', async () => {

@@ -32,9 +32,13 @@ export function init() {
         swaggerDocument = {};
     }
 
-    // Provide the OpenAPI spec for Docusaurus or download
+    // Provide the OpenAPI spec for Docusaurus, API clients, or download
     router.get('/openapi.yaml', (req, res) => {
         res.sendFile(specPath);
+    });
+
+    router.get('/openapi.json', (req, res) => {
+        res.json(swaggerDocument);
     });
 
     // Swagger UI

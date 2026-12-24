@@ -25,8 +25,10 @@ info:
 
         ### 🔐 Authentication
 
-        By default, WUD does not enforce authentication unless configured:
-        - **HTTP Basic**: When `WUD_AUTH_BASIC_*` is enabled, authenticate using HTTP Basic credentials.
+        WUD enforces mandatory authentication across all protected API endpoints (except health, app metadata, registry push webhook receivers, and the OpenAPI spec endpoints `/api/openapi.yaml` and `/api/openapi.json`):
+        - **Personal API Tokens (`bearerAuth`, recommended for automation & AI agents)**: Generate scoped (`read` and/or `write`) tokens prefixed with `wud_` from **My Profile** or `POST /api/profile/tokens`, and pass `Authorization: Bearer wud_...`.
+        - **HTTP Basic (`basicAuth`)**: Authenticate with local user credentials (or legacy `WUD_AUTH_BASIC_*` accounts) via `Authorization: Basic ...`.
+        - **Session Cookie (`cookieAuth`)**: Used by the Web UI after authenticating via local login or OpenID Connect (OIDC).
 
         ### 📦 Standard Error Responses
 
@@ -41,8 +43,8 @@ info:
         ### ⚠️ Breaking Changes & Migration Notes
 
         > ⚠️ **API Contract Redesign**:
-        > - **Standardized Error Format**: In previous versions, error responses were inconsistent (sometimes raw strings, flat objects, or empty responses). All error responses now strictly return a structured JSON object with `{ "error": "<ErrorType>", "message": "<Details>" }`.
-        > - **Authentication**: External REST API requests now use standard HTTP Basic Authentication (`Authorization: Basic ...`). Cookie-based session authentication is no longer exposed as an external API authentication scheme.
+        > - **Standardized Error Format**: Error responses return a structured JSON object with `{ "error": "<ErrorType>", "message": "<Details>" }` (or `{ "error": "<Details>" }` on user/profile endpoints).
+        > - **Mandatory Authentication**: External REST API requests should authenticate with scoped Personal API Tokens (`Authorization: Bearer wud_...`) or HTTP Basic Authentication (`Authorization: Basic ...`).
 servers:
     - url: http://localhost:3000
       description: Default local WUD instance (http://localhost:3000)
@@ -53,7 +55,7 @@ servers:
               default: http://localhost:3000
               description: Base URL of your WUD instance (e.g. http://192.168.1.50:3000 or https://wud.mydomain.com)
 security:
-    - {}
+    - bearerAuth: []
     - basicAuth: []
 tags:
     - name: Authentication
@@ -346,16 +348,42 @@ paths:
             tags:
                 - Containers
             summary: Watch all containers
+            description: Triggers an immediate watch scan across all configured watchers. Pass `async=true` to run the scan in the background and receive a `202 Accepted` response with a `jobId`.
             operationId: watchContainers
+            parameters:
+                - in: query
+                  name: async
+                  required: false
+                  description: 'When `true`, starts the watch scan asynchronously and immediately returns `202 Accepted` with `{ "status": "started", "jobId": "..." }` (reusing the active `jobId` if a background scan is already running).'
+                  schema:
+                      type: boolean
+                      default: false
             responses:
                 '200':
-                    description: OK
+                    description: OK (synchronous watch completed)
                     content:
                         application/json:
                             schema:
                                 type: array
                                 items:
                                     $ref: '#/components/schemas/Container'
+                '202':
+                    description: Accepted (asynchronous watch job started when `async=true`)
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required:
+                                    - status
+                                    - jobId
+                                properties:
+                                    status:
+                                        type: string
+                                        enum:
+                                            - started
+                                    jobId:
+                                        type: string
+                                        format: uuid
                 '500':
                     description: Internal Server Error
                     content:
@@ -994,6 +1022,199 @@ paths:
                     description: Unauthorized
                 '403':
                     description: Forbidden
+    /api/profile/tokens:
+        get:
+            tags:
+                - Profile
+            summary: List personal API tokens for the current user
+            description: Returns metadata for all personal API tokens belonging to the authenticated user. Token secrets are never returned after creation.
+            operationId: listProfileTokens
+            security:
+                - bearerAuth: []
+                - cookieAuth: []
+                - basicAuth: []
+            responses:
+                '200':
+                    description: List of personal API tokens
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '#/components/schemas/ApiToken'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+        post:
+            tags:
+                - Profile
+            summary: Create a personal API token
+            description: Creates a new scoped personal API token (`wud_...`) for the authenticated user. The `rawSecret` is returned only once in the creation response. Read-only users (`ro`) and read-only tokens cannot mint tokens with the `write` scope.
+            operationId: createProfileToken
+            security:
+                - bearerAuth: []
+                - cookieAuth: []
+                - basicAuth: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required:
+                                - name
+                            properties:
+                                name:
+                                    type: string
+                                    description: Human-readable label for the token (e.g. `ai-agent-readonly`, `ci-pipeline`).
+                                scopes:
+                                    type: array
+                                    default:
+                                        - read
+                                    items:
+                                        type: string
+                                        enum:
+                                            - read
+                                            - write
+                                expiresAt:
+                                    type: string
+                                    format: date-time
+                                    nullable: true
+                                    description: Optional ISO-8601 expiration timestamp.
+            responses:
+                '201':
+                    description: Personal API token created
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required:
+                                    - token
+                                    - rawSecret
+                                properties:
+                                    token:
+                                        $ref: '#/components/schemas/ApiToken'
+                                    rawSecret:
+                                        type: string
+                                        description: Plaintext bearer token (`wud_...`). Displayed only once.
+                '400':
+                    description: Invalid request (e.g. missing token name)
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden (insufficient role or token scope)
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+    /api/profile/tokens/{id}:
+        delete:
+            tags:
+                - Profile
+            summary: Revoke a personal API token
+            description: Permanently revokes a personal API token belonging to the authenticated user.
+            operationId: deleteProfileToken
+            security:
+                - bearerAuth: []
+                - cookieAuth: []
+                - basicAuth: []
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+            responses:
+                '204':
+                    description: API token revoked
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden
+    /api/users:
+        get:
+            tags:
+                - Users
+            summary: List all user accounts (Admin only)
+            description: Returns all user accounts with sensitive fields (password hashes and internal OIDC identifiers) stripped.
+            operationId: listUsers
+            security:
+                - bearerAuth: []
+                - cookieAuth: []
+                - basicAuth: []
+            responses:
+                '200':
+                    description: List of user accounts
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '#/components/schemas/SafeUser'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden (Admin role required)
+        post:
+            tags:
+                - Users
+            summary: Create a local user account (Admin only)
+            description: Creates a new local user account with the requested RBAC role (`admin`, `rw`, or `ro`; defaults to `ro`).
+            operationId: createUser
+            security:
+                - bearerAuth: []
+                - cookieAuth: []
+                - basicAuth: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required:
+                                - username
+                                - password
+                            properties:
+                                username:
+                                    type: string
+                                password:
+                                    type: string
+                                    format: password
+                                role:
+                                    type: string
+                                    enum:
+                                        - admin
+                                        - rw
+                                        - ro
+                                    default: ro
+            responses:
+                '201':
+                    description: User created successfully
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/SafeUser'
+                '400':
+                    description: Missing username or password
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden (Admin role required)
+                '409':
+                    description: User already exists
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
     /api/users/{id}:
         put:
             tags:
@@ -1052,6 +1273,41 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
+        delete:
+            tags:
+                - Users
+            summary: Delete a user account (Admin only)
+            description: Deletes a user account and invalidates all of their active browser sessions. Prevents self-deletion and deletion of the last remaining administrator.
+            operationId: deleteUser
+            security:
+                - bearerAuth: []
+                - cookieAuth: []
+                - basicAuth: []
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+            responses:
+                '204':
+                    description: User deleted successfully
+                '400':
+                    description: Cannot delete own account or last remaining administrator
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '401':
+                    description: Unauthorized
+                '403':
+                    description: Forbidden (Admin role required)
+                '404':
+                    description: User not found
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
     /api/users/{id}/tokens:
         delete:
             tags:
@@ -1099,6 +1355,88 @@ components:
                     type: string
             required:
                 - username
+        SafeUser:
+            type: object
+            properties:
+                id:
+                    type: string
+                    format: uuid
+                username:
+                    type: string
+                provider:
+                    type: string
+                    enum:
+                        - local
+                        - oidc
+                role:
+                    type: string
+                    enum:
+                        - admin
+                        - rw
+                        - ro
+                preferences:
+                    type: object
+                    nullable: true
+                    additionalProperties: true
+                    properties:
+                        theme:
+                            type: string
+                            enum:
+                                - light
+                                - dark
+                                - system
+                        itemsPerPage:
+                            type: integer
+                            enum:
+                                - 10
+                                - 25
+                                - 50
+                                - 100
+                                - -1
+                createdAt:
+                    type: string
+                    nullable: true
+                updatedAt:
+                    type: string
+                    nullable: true
+            required:
+                - id
+                - username
+                - provider
+                - role
+        ApiToken:
+            type: object
+            properties:
+                id:
+                    type: string
+                    format: uuid
+                userId:
+                    type: string
+                    format: uuid
+                name:
+                    type: string
+                scopes:
+                    type: array
+                    items:
+                        type: string
+                        enum:
+                            - read
+                            - write
+                expiresAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                createdAt:
+                    type: string
+                    nullable: true
+                lastUsedAt:
+                    type: string
+                    nullable: true
+            required:
+                - id
+                - userId
+                - name
+                - scopes
         AuthStrategy:
             type: object
             properties:
@@ -1367,7 +1705,7 @@ components:
         bearerAuth:
             type: http
             scheme: bearer
-            description: Bearer API token
+            description: 'Personal API Token (`wud_...`) with `read` and/or `write` scopes. Pass via `Authorization: Bearer wud_...`.'
         cookieAuth:
             type: apiKey
             in: cookie
