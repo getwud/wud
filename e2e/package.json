@@ -22,7 +22,7 @@
   "dependencies": {
     "@cucumber/cucumber": "^13.3.0",
     "apickli": "3.0.3",
-    "mqtt": "^5.16.1"
+    "mqtt": "^5.18.1"
   },
   "devDependencies": {
     "@dotenvx/dotenvx": "^2.38.2",

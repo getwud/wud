@@ -12,24 +12,24 @@
     "test:unit:watch": "jest --watch"
   },
   "dependencies": {
-    "@fontsource/inter": "^5.3.0",
+    "@fontsource/inter": "^5.3.2",
     "@fortawesome/fontawesome-free": "^7.3.1",
-    "@iconify/vue": "^5.0.5",
-    "core-js": "^3.51.0",
+    "@iconify/vue": "^5.0.6",
+    "core-js": "^3.52.0",
     "register-service-worker": "^1.7.2",
-    "vue": "^3.5.46",
+    "vue": "^3.5.48",
     "vue-inline-svg": "^5.0.0",
-    "vue-router": "^4.6.5",
+    "vue-router": "^5.7.7",
     "vuetify": "^3.13.8"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.16",
-    "@babel/eslint-parser": "^7.29.13",
-    "@babel/preset-env": "^7.29.14",
-    "@fontsource/roboto": "^5.1.1",
+    "@babel/core": "^7.29.21",
+    "@babel/eslint-parser": "^7.29.20",
+    "@babel/preset-env": "^7.29.20",
+    "@fontsource/roboto": "^5.3.1",
     "@mdi/font": "^7.4.47",
     "@types/jest": "^29.5.14",
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^7.18.0",
     "@typescript-eslint/parser": "^7.18.0",
     "@vue/cli-plugin-babel": "~5.0.9",
@@ -48,11 +48,11 @@
     "eslint-plugin-vue": "^9.33.0",
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0",
-    "prettier": "^3.10.1",
-    "sass": "^1.108.2",
-    "sass-loader": "^17.1.1",
+    "prettier": "^3.10.3",
+    "sass": "^2.3.0",
+    "sass-loader": "^17.2.0",
     "ts-jest": "^29.4.15",
     "ts-loader": "^9.6.2",
-    "typescript": "~5.7.3"
+    "typescript": "~5.9.3"
   }
 }

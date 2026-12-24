@@ -1,6 +1,6 @@
 import joi from 'joi';
 import semver from 'semver';
-import flat from 'flat';
+import { flatten as flat } from 'flat';
 import { snakeCase } from 'snake-case';
 import logger from '../log';
 import * as tag from '../tag';
