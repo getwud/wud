@@ -17,3 +17,4 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [REGISTRY] Keep direct manifest digests and config metadata tied to the same response bytes.
 - 🐛 [TRIGGER] Automatically remove the `wud-self-update` helper container after a successful self-update and prune the superseded WUD image when `prune` is enabled (fixes #1671)
 - 🐛 [WATCHER] Prevent false digest updates after a temporary failure to resolve the local manifest in Docker, Swarm, Kubernetes, and Nomad.
+- 📚 [DOCS] Add `/store` bind mount to quickstart examples (#1531)

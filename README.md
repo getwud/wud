@@ -95,6 +95,7 @@ docker run -d \
   -e WUD_AUTH_ADMIN_USER="admin" \
   -e WUD_AUTH_ADMIN_PASSWORD="MySecurePassword123" \
   -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /path-on-my-host:/store \
   getwud/wud:latest
 ```
 
@@ -112,6 +113,7 @@ services:
       - WUD_AUTH_ADMIN_PASSWORD=MySecurePassword123
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /path-on-my-host:/store
     restart: unless-stopped
 ```
 
@@ -125,12 +127,14 @@ WUD can also run as a stateless, headless CLI tool without starting the web serv
 # Run a single scan and print container status as JSON
 docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /path-on-my-host:/store \
   -e WUD_RUN_MODE=oneshot \
   getwud/wud:latest watch
 
 # Gate CI/CD pipelines: exit with code 1 if at least one update is available
 docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /path-on-my-host:/store \
   -e WUD_RUN_MODE=oneshot \
   getwud/wud:latest watch --update-available --fail-on-update
 ```
