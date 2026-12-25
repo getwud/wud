@@ -15,7 +15,7 @@ permissions:
   packages: write
 
 env:
-  NODE_VERSION: 24
+  NODE_VERSION: 26
   IMAGE_NAME: wud
   DOCKER_PLATFORMS: linux/arm64/v8,linux/amd64
 

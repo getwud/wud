@@ -5,7 +5,7 @@ When working in this repository, follow the master instructions defined in [AGEN
 ## Key Guidelines
 
 1. **Architecture**:
-   - `app/` (Backend): Node.js v24, Express, TypeScript, Dockerode, LokiJS, Bunyan, Joi.
+   - `app/` (Backend): Node.js v26, Express, TypeScript, Dockerode, LokiJS, Bunyan, Joi.
    - `ui/` (Frontend): Vue 3, Vuetify 3, TypeScript, Iconify (`@iconify/vue`).
    - `e2e/` (Backend E2E): Cucumber / Gherkin test suite.
    - `ui-e2e/` (Frontend E2E): Playwright test suite.

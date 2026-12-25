@@ -189,7 +189,7 @@ async function ensureSecuritySandbox() {
 
     try {
         ensureImagePresent('alpine:latest');
-        ensureImagePresent('node:24-alpine');
+        ensureImagePresent('node:26-alpine');
         ensureImagePresent('registry:2');
 
         const proxyFixtureDir = path.resolve(__dirname, '../../fixtures/security');
