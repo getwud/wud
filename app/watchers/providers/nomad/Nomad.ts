@@ -4,7 +4,7 @@ import cron from 'node-cron';
 import { cronExpressionSchema } from '../../cron';
 import axios, { AxiosInstance } from 'axios';
 import { setupAxiosProxy } from '../../../http/proxy';
-import parse from 'parse-docker-image-name';
+import parse from '../../../model/imageRef';
 import { Logger } from 'pino';
 import {
     parse as parseSemver,

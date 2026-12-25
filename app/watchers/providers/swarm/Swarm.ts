@@ -2,7 +2,7 @@ import fs from 'fs';
 import Dockerode from 'dockerode';
 import cron from 'node-cron';
 import { cronExpressionSchema } from '../../cron';
-import parse from 'parse-docker-image-name';
+import parse from '../../../model/imageRef';
 import { Logger } from 'pino';
 import {
     parse as parseSemver,

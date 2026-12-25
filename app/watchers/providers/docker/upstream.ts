@@ -1,5 +1,5 @@
 import type { Container } from '../../../model/container';
-import parse from 'parse-docker-image-name';
+import parse from '../../../model/imageRef';
 
 /**
  * Label keys (by precedence) a user can set to point WUD at the upstream

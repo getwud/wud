@@ -1,20 +1,72 @@
-// @ts-nocheck
-import { BasicStrategy as HttpBasicStrategy } from 'passport-http';
+import { Strategy } from 'passport';
+import { type Request } from 'express';
+
+export interface BasicStrategyOptions {
+    passReqToCallback?: boolean;
+}
+
+export type BasicVerifyDone = (
+    err: unknown,
+    user?: Express.User | false,
+) => void;
+
+export type BasicVerifyFunction = (
+    userid: string,
+    password: string,
+    done: BasicVerifyDone,
+) => void;
+
+export type BasicVerifyFunctionWithRequest = (
+    req: Request,
+    userid: string,
+    password: string,
+    done: BasicVerifyDone,
+) => void;
 
 /**
- * Inherit from Basic Strategy including Session support and RFC 7617 compliant password parsing.
- * @type {module.MyStrategy}
+ * HTTP Basic Strategy including Session support and RFC 7617 compliant password parsing.
  */
-class BasicStrategy extends HttpBasicStrategy {
-    authenticate(req) {
+class BasicStrategy extends Strategy {
+    public name = 'basic';
+    private _verify: BasicVerifyFunction | BasicVerifyFunctionWithRequest;
+    private _passReqToCallback: boolean;
+
+    constructor(verify: BasicVerifyFunction);
+    constructor(
+        options: BasicStrategyOptions,
+        verify: BasicVerifyFunction | BasicVerifyFunctionWithRequest,
+    );
+    constructor(
+        optionsOrVerify: BasicStrategyOptions | BasicVerifyFunction,
+        verify?: BasicVerifyFunction | BasicVerifyFunctionWithRequest,
+    ) {
+        super();
+        if (typeof optionsOrVerify === 'function') {
+            this._verify = optionsOrVerify;
+            this._passReqToCallback = false;
+        } else {
+            if (!verify) {
+                throw new TypeError('BasicStrategy requires a verify callback');
+            }
+            this._verify = verify;
+            this._passReqToCallback = Boolean(
+                optionsOrVerify?.passReqToCallback,
+            );
+        }
+    }
+
+    authenticate(req: Request): void {
         // Already authenticated (thanks to session) => ok
         if (req.isAuthenticated && req.isAuthenticated()) {
             return this.success(req.user);
         }
 
-        const authorization = req.headers
-            ? req.headers.authorization || req.headers.Authorization
+        const headers = req.headers as
+            Record<string, string | string[] | undefined> | undefined;
+        const rawAuth = headers
+            ? headers.authorization || headers.Authorization
             : undefined;
+        const authorization = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
         if (!authorization) {
             return this.fail(this._challenge());
         }
@@ -25,7 +77,7 @@ class BasicStrategy extends HttpBasicStrategy {
         }
 
         const scheme = parts[0];
-        if (!/Basic/i.test(scheme)) {
+        if (!/^Basic$/i.test(scheme)) {
             return this.fail(this._challenge());
         }
 
@@ -42,7 +94,7 @@ class BasicStrategy extends HttpBasicStrategy {
             return this.fail(this._challenge());
         }
 
-        const verified = (err, user) => {
+        const verified: BasicVerifyDone = (err, user) => {
             if (err) {
                 return this.error(err);
             }
@@ -53,18 +105,23 @@ class BasicStrategy extends HttpBasicStrategy {
         };
 
         if (this._passReqToCallback) {
-            this._verify(req, userid, password, verified);
+            (this._verify as BasicVerifyFunctionWithRequest)(
+                req,
+                userid,
+                password,
+                verified,
+            );
         } else {
-            this._verify(userid, password, verified);
+            (this._verify as BasicVerifyFunction)(userid, password, verified);
         }
     }
 
     /**
-     * Override challenge to avoid browser popup on 401 errrors.
-     * @returns {string}
+     * Override challenge to avoid browser popup on 401 errors.
+     * @returns {number}
      * @private
      */
-    _challenge() {
+    _challenge(): number {
         return 401;
     }
 }

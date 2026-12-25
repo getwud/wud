@@ -50,28 +50,13 @@ const ADAPTERS: [string, () => Adapter][] = [
     ['amqp', () => adapter(Amqp, (p) => (p.publishMessage = jest.fn()))],
     ['bark', () => adapter(Bark, (p) => (p.sendMessage = jest.fn()))],
     ['discord', () => adapter(Discord, (p) => (p.sendMessage = jest.fn()))],
-    [
-        'gotify',
-        () =>
-            adapter(Gotify, (p) => {
-                p.client = { message: { createMessage: jest.fn() } };
-                return p.client.message.createMessage;
-            }),
-    ],
+    ['gotify', () => adapter(Gotify, (p) => (p.sendMessage = jest.fn()))],
     [
         'homeassistant',
         () => adapter(Homeassistant, (p) => (p.sendWebhook = jest.fn())),
     ],
     ['ifttt', () => adapter(Ifttt, (p) => (p.sendHttpRequest = jest.fn()))],
-    [
-        'kafka',
-        () =>
-            adapter(Kafka, (p) => {
-                const send = jest.fn();
-                p.kafka = { producer: () => ({ connect: jest.fn(), send }) };
-                return send;
-            }),
-    ],
+    ['kafka', () => adapter(Kafka, (p) => (p.sendValues = jest.fn()))],
     ['matrix', () => adapter(Matrix, (p) => (p.sendMessage = jest.fn()))],
     [
         'mattermost',

@@ -1,9 +1,19 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
-const { Kafka: KafkaClient } = require('kafkajs');
 
-jest.mock('kafkajs');
+const mockSend = jest.fn();
+const mockClose = jest.fn().mockResolvedValue(undefined);
+const mockStringSerializers = { key: jest.fn(), value: jest.fn() };
 
+jest.mock('@platformatic/kafka', () => ({
+    Producer: jest.fn().mockImplementation(() => ({
+        send: mockSend,
+        close: mockClose,
+    })),
+    stringSerializers: mockStringSerializers,
+}));
+
+import { Producer } from '@platformatic/kafka';
 import Kafka from './Kafka';
 import Trigger from '../Trigger';
 
@@ -36,7 +46,9 @@ const configurationValid = {
 };
 
 beforeEach(async () => {
-    jest.resetAllMocks();
+    jest.clearAllMocks();
+    mockSend.mockImplementation((params) => Promise.resolve(params));
+    mockClose.mockResolvedValue(undefined);
 });
 
 test('validateConfiguration should return validated configuration when valid', async () => {
@@ -139,7 +151,7 @@ test('maskConfiguration should not fail if no auth provided', async () => {
     });
 });
 
-test('initTrigger should init kafka client', async () => {
+test('initTrigger should init kafka producer options without ssl', async () => {
     kafka.configuration = {
         brokers: 'broker1:9000, broker2:9000',
         topic: 'wud-image',
@@ -147,55 +159,87 @@ test('initTrigger should init kafka client', async () => {
         ssl: false,
     };
     await kafka.initTrigger();
-    expect(KafkaClient).toHaveBeenCalledWith({
-        brokers: ['broker1:9000', 'broker2:9000'],
+    expect(kafka.producerOptions).toEqual({
+        bootstrapBrokers: ['broker1:9000', 'broker2:9000'],
         clientId: 'wud',
-        ssl: false,
     });
 });
 
-test('initTrigger should init kafka client with auth when configured', async () => {
+test('initTrigger should init kafka producer options with ssl and auth when configured', async () => {
     kafka.configuration = {
         brokers: 'broker1:9000, broker2:9000',
         topic: 'wud-image',
         clientId: 'wud',
-        ssl: false,
+        ssl: true,
         authentication: {
-            type: 'PLAIN',
+            type: 'SCRAM-SHA-256',
             user: 'user',
             password: 'password',
         },
     };
     await kafka.initTrigger();
-    expect(KafkaClient).toHaveBeenCalledWith({
-        brokers: ['broker1:9000', 'broker2:9000'],
+    expect(kafka.producerOptions).toEqual({
+        bootstrapBrokers: ['broker1:9000', 'broker2:9000'],
         clientId: 'wud',
-        ssl: false,
+        tls: {},
         sasl: {
-            mechanism: 'PLAIN',
+            mechanism: 'SCRAM-SHA-256',
             password: 'password',
             username: 'user',
         },
     });
 });
 
-test('trigger should post message to kafka', async () => {
-    const producer = () => ({
-        connect: () => ({}),
-        send: (params) => params,
-    });
-    kafka.kafka = {
-        producer,
-    };
+test('trigger should post message to kafka and close producer', async () => {
     kafka.configuration = {
+        brokers: 'broker1:9000',
         topic: 'topic',
+        clientId: 'wud',
+        ssl: false,
     };
+    await kafka.initTrigger();
     const container = {
         name: 'container1',
     };
-    const result = await kafka.trigger(container);
-    expect(result).toStrictEqual({
-        messages: [{ value: '{"name":"container1"}' }],
-        topic: 'topic',
+    await kafka.trigger(container);
+    expect(Producer).toHaveBeenCalledWith({
+        ...kafka.producerOptions,
+        serializers: mockStringSerializers,
     });
+    expect(mockSend).toHaveBeenCalledWith({
+        messages: [{ topic: 'topic', value: '{"name":"container1"}' }],
+    });
+    expect(mockClose).toHaveBeenCalledTimes(1);
+});
+
+test('triggerBatch should post all container messages and close producer', async () => {
+    kafka.configuration = {
+        brokers: 'broker1:9000',
+        topic: 'topic',
+        clientId: 'wud',
+        ssl: false,
+    };
+    kafka.initTrigger();
+    const containers = [{ name: 'c1' }, { name: 'c2' }];
+    await kafka.triggerBatch(containers);
+    expect(mockSend).toHaveBeenCalledWith({
+        messages: [
+            { topic: 'topic', value: '{"name":"c1"}' },
+            { topic: 'topic', value: '{"name":"c2"}' },
+        ],
+    });
+    expect(mockClose).toHaveBeenCalledTimes(1);
+});
+
+test('trigger should close producer even when send rejects', async () => {
+    kafka.configuration = {
+        brokers: 'broker1:9000',
+        topic: 'topic',
+        clientId: 'wud',
+        ssl: false,
+    };
+    kafka.initTrigger();
+    mockSend.mockRejectedValueOnce(new Error('broker down'));
+    await expect(kafka.trigger({ name: 'c1' })).rejects.toThrow('broker down');
+    expect(mockClose).toHaveBeenCalledTimes(1);
 });

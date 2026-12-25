@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
-import passJs from 'pass';
+import { verifyHtpasswd } from './htpasswd';
 import { getDb } from './db';
 import { users, sessions } from './db/schema';
 import logger from '../log';
@@ -91,16 +91,8 @@ export async function verifyPassword(
     ) {
         return bcrypt.compare(password, hash);
     }
-    // Fallback: Apache htpasswd style via pass library
-    return new Promise((resolve) => {
-        passJs.validate(password, hash, (err: any, success: boolean) => {
-            if (err || !success) {
-                resolve(false);
-            } else {
-                resolve(true);
-            }
-        });
-    });
+    // Fallback: Apache htpasswd formats ({SHA}, {SSHA}, $apr1$, $1$)
+    return verifyHtpasswd(password, hash);
 }
 
 /**

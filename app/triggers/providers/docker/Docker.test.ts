@@ -5047,6 +5047,53 @@ describe('Post-update image prune conflict (#1588)', () => {
         }
     });
 
+    test('pruneImages should skip images with unparseable RepoTags such as <none>:<none>', async () => {
+        const removeMock = jest.fn().mockResolvedValue(undefined);
+        const mockLog = {
+            info: jest.fn(),
+            warn: jest.fn(),
+            error: jest.fn(),
+            debug: jest.fn(),
+        };
+        const dockerApi = {
+            listImages: jest.fn().mockResolvedValue([
+                { Id: 'sha256:dangling', RepoTags: ['<none>:<none>'] },
+                { Id: 'sha256:old', RepoTags: ['nginx:1.24.0'] },
+            ]),
+            getImage: jest.fn((id) => ({ id, remove: removeMock })),
+        };
+        const registry = {
+            normalizeImage: jest.fn((img) => ({
+                ...img,
+                registry: { name: 'hub' },
+                name: `library/${img.name}`,
+            })),
+        };
+        const container = {
+            image: {
+                registry: { name: 'hub' },
+                name: 'library/nginx',
+                tag: { value: '1.25.0' },
+            },
+            updateKind: {
+                localValue: '1.25.0',
+                remoteValue: '1.26.0',
+            },
+        };
+
+        await docker.pruneImages(
+            dockerApi as any,
+            registry as any,
+            container as any,
+            mockLog as any,
+        );
+
+        expect(mockLog.warn).not.toHaveBeenCalled();
+        expect(dockerApi.getImage).toHaveBeenCalledTimes(1);
+        expect(dockerApi.getImage).toHaveBeenCalledWith('sha256:old');
+        expect(removeMock).toHaveBeenCalledTimes(1);
+    });
+
     test('removePreviousImage should fall back to unqualified name on 404 and log fallback 409 without throwing', async () => {
         const notFoundErr: any = new Error('(HTTP code 404) no such image');
         notFoundErr.statusCode = 404;

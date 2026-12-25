@@ -570,4 +570,80 @@ describe('API Auth', () => {
             );
         });
     });
+
+    describe('BearerStrategy', () => {
+        const makeStrategy = (verify: any) => {
+            const strategy = new auth.BearerStrategy(verify);
+            strategy.success = jest.fn();
+            strategy.fail = jest.fn();
+            strategy.error = jest.fn();
+            return strategy;
+        };
+
+        test('should fail with 401 when authorization header is missing', () => {
+            const verify = jest.fn();
+            const strategy = makeStrategy(verify);
+            strategy.authenticate({ headers: {} } as any);
+            expect(strategy.fail).toHaveBeenCalledWith(401);
+            expect(verify).not.toHaveBeenCalled();
+        });
+
+        test('should fail with 400 when authorization header is malformed', () => {
+            const verify = jest.fn();
+            const strategy = makeStrategy(verify);
+            strategy.authenticate({
+                headers: { authorization: 'Bearer' },
+            } as any);
+            expect(strategy.fail).toHaveBeenCalledWith(400);
+            expect(verify).not.toHaveBeenCalled();
+        });
+
+        test('should fail with 401 when scheme is not Bearer or token is empty', () => {
+            const verify = jest.fn();
+            const strategy = makeStrategy(verify);
+            strategy.authenticate({
+                headers: { authorization: 'Basic dXNlcjpwYXNz' },
+            } as any);
+            expect(strategy.fail).toHaveBeenCalledWith(401);
+
+            strategy.authenticate({
+                headers: { authorization: 'Bearer ' },
+            } as any);
+            expect(strategy.fail).toHaveBeenCalledTimes(2);
+            expect(verify).not.toHaveBeenCalled();
+        });
+
+        test('should succeed when verify returns a user', () => {
+            const user = { id: 'u1', username: 'alice' };
+            const strategy = makeStrategy((token: string, done: any) => {
+                expect(token).toBe('my-secret-token');
+                done(null, user);
+            });
+            strategy.authenticate({
+                headers: { authorization: 'Bearer my-secret-token' },
+            } as any);
+            expect(strategy.success).toHaveBeenCalledWith(user);
+        });
+
+        test('should fail with 401 when verify returns false', () => {
+            const strategy = makeStrategy((_token: string, done: any) => {
+                done(null, false);
+            });
+            strategy.authenticate({
+                headers: { authorization: 'bearer invalid-token' },
+            } as any);
+            expect(strategy.fail).toHaveBeenCalledWith(401);
+        });
+
+        test('should call error when verify passes an error', () => {
+            const err = new Error('db failure');
+            const strategy = makeStrategy((_token: string, done: any) => {
+                done(err);
+            });
+            strategy.authenticate({
+                headers: { authorization: 'Bearer some-token' },
+            } as any);
+            expect(strategy.error).toHaveBeenCalledWith(err);
+        });
+    });
 });
