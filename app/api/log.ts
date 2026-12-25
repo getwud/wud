@@ -1,5 +1,5 @@
 import express, { Request, Response } from 'express';
-import nocache from 'nocache';
+import nocache from './nocache';
 import { getLogLevel } from '../configuration';
 import { logEmitter, logHistory } from '../log';
 

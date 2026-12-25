@@ -17,6 +17,7 @@ import { UnsupportedArtifactError } from '../../../registries/Registry';
 jest.mock('axios');
 jest.mock('node-cron', () => ({
     schedule: jest.fn().mockReturnValue({ stop: jest.fn() }),
+    validate: jest.requireActual('node-cron').validate,
 }));
 jest.mock('../../../event');
 jest.mock('../../../store/container');

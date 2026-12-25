@@ -1,8 +1,40 @@
 // @ts-nocheck
 import fs from 'fs';
 import joi from 'joi';
-import setValue from 'set-value';
 import { Request } from 'express';
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setNestedValue(
+    target: Record<string, unknown>,
+    path: string,
+    value: unknown,
+): void {
+    if (!path) {
+        return;
+    }
+    const keys = path.split('.');
+    let current: Record<string, unknown> = target;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (FORBIDDEN_KEYS.has(key)) {
+            return;
+        }
+        if (i === keys.length - 1) {
+            current[key] = value;
+        } else {
+            const next = current[key];
+            if (
+                next === null ||
+                typeof next !== 'object' ||
+                Array.isArray(next)
+            ) {
+                current[key] = {};
+            }
+            current = current[key] as Record<string, unknown>;
+        }
+    }
+}
 
 const VAR_FILE_SUFFIX = '__FILE';
 
@@ -26,7 +58,7 @@ export function get(prop, env = process.env) {
             `${prop}.`,
             '',
         );
-        setValue(object, matchingPropPathWithoutPrefix, envVarValue);
+        setNestedValue(object, matchingPropPathWithoutPrefix, envVarValue);
     });
     return object;
 }

@@ -1,9 +1,7 @@
 import fs from 'fs';
 import Dockerode from 'dockerode';
-import Joi from 'joi';
-import JoiCronExpression from 'joi-cron-expression';
-const joi = JoiCronExpression(Joi);
 import cron from 'node-cron';
+import { cronExpressionSchema } from '../../cron';
 import parse from 'parse-docker-image-name';
 import { Logger } from 'pino';
 import {
@@ -187,7 +185,7 @@ export class Swarm extends Watcher {
     watchCronTimeout: any;
 
     getConfigurationSchema() {
-        return joi
+        return this.joi
             .object({
                 socket: this.joi.string().default('/var/run/docker.sock'),
                 host: this.joi.string().hostname().allow('').optional(),
@@ -195,7 +193,7 @@ export class Swarm extends Watcher {
                 cafile: this.joi.string().allow('').optional(),
                 certfile: this.joi.string().allow('').optional(),
                 keyfile: this.joi.string().allow('').optional(),
-                cron: joi.string().cron().default('0 * * * *'),
+                cron: cronExpressionSchema().default('0 * * * *'),
                 jitter: this.joi.number().integer().min(0).default(60000),
                 watchbydefault: this.joi.boolean().default(true),
                 watchdigestdefault: this.joi.boolean().optional(),

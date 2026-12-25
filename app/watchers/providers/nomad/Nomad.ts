@@ -1,9 +1,7 @@
 import fs from 'fs';
 import https from 'https';
-import Joi from 'joi';
-import JoiCronExpression from 'joi-cron-expression';
-const joi = JoiCronExpression(Joi);
 import cron from 'node-cron';
+import { cronExpressionSchema } from '../../cron';
 import axios, { AxiosInstance } from 'axios';
 import { setupAxiosProxy } from '../../../http/proxy';
 import parse from 'parse-docker-image-name';
@@ -284,7 +282,7 @@ export class Nomad extends Watcher {
     // ─── Configuration Schema ─────────────────────────────────────────────────
 
     getConfigurationSchema() {
-        return joi.object().keys({
+        return this.joi.object().keys({
             /** Nomad HTTP API URL. */
             url: this.joi
                 .string()
@@ -298,7 +296,7 @@ export class Nomad extends Watcher {
             namespace: this.joi.string().default('*'),
 
             /** Cron schedule for periodic polling. */
-            cron: joi.string().cron().default('0 * * * *'),
+            cron: cronExpressionSchema().default('0 * * * *'),
 
             /** Random jitter in ms applied to the cron schedule. */
             jitter: this.joi.number().integer().min(0).default(60000),

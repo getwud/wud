@@ -1,7 +1,5 @@
 import joi from 'joi';
 import semver from 'semver';
-import flat from 'flat';
-import { snakeCase } from 'snake-case';
 import logger from '../log';
 import * as tag from '../tag';
 
@@ -1797,16 +1795,52 @@ export function hasTransitionedOutOfCooldown(
     return (!wasUpdateAvailable || wasCoolingDown) && isUpdateAvailable;
 }
 
+function snakeCase(input: string): string {
+    return input
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .toLowerCase();
+}
+
+function flattenObject(
+    source: Record<string, unknown>,
+    prefix = '',
+    target: Record<string, unknown> = {},
+): Record<string, unknown> {
+    for (const [rawKey, value] of Object.entries(source)) {
+        const key = snakeCase(rawKey);
+        const newKey = prefix ? `${prefix}_${key}` : key;
+        if (
+            value !== null &&
+            typeof value === 'object' &&
+            !Buffer.isBuffer(value) &&
+            !(value instanceof Date) &&
+            !(value instanceof RegExp)
+        ) {
+            const entries = Object.entries(value as Record<string, unknown>);
+            if (entries.length === 0) {
+                target[newKey] = value;
+            } else {
+                flattenObject(value as Record<string, unknown>, newKey, target);
+            }
+        } else {
+            target[newKey] = value;
+        }
+    }
+    return target;
+}
+
 /**
  * Flatten the container object (useful for k/v based integrations).
  * @param container
  * @returns {*}
  */
 export function flatten(container: Container) {
-    const containerFlatten: any = flat(container, {
-        delimiter: '_',
-        transformKey: (key: string) => snakeCase(key),
-    });
+    const containerFlatten: Record<string, unknown> = flattenObject(
+        container as unknown as Record<string, unknown>,
+    );
     delete containerFlatten.result_changed;
     return containerFlatten;
 }

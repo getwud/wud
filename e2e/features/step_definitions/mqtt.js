@@ -124,7 +124,7 @@ Then(/^the MQTT message on topic "([^"]*)" should be valid json$/, async (topic)
     const payload = await waitForMessage(topic);
     try {
         JSON.parse(payload);
-    } catch (e) {
+    } catch {
         assert.fail(`Topic ${topic} payload is not valid JSON: ${payload}`);
     }
 });

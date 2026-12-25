@@ -30,7 +30,7 @@ module.exports = {
     },
     extensionsToTreatAsEsm: ['.ts'],
     transformIgnorePatterns: [
-        'node_modules/(?!(oauth4webapi|openid-client|jose)/)',
+        'node_modules/(?!(oauth4webapi|openid-client|jose|@xmpp)/)',
     ],
     coverageDirectory: 'coverage',
     collectCoverageFrom: [

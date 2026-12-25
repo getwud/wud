@@ -5,7 +5,11 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
+import { Icon, addCollection } from '@iconify/react';
+import mdiIcons from '@iconify-json/mdi/icons.json';
 import styles from './index.module.css';
+
+addCollection(mdiIcons);
 
 const FEATURES = [
   {
@@ -149,7 +153,11 @@ function FeaturesSection() {
           {FEATURES.map((feature, idx) => (
             <div key={idx} className={styles.featureCard}>
               <div className={styles.featureIconWrapper}>
-                <i className={clsx('mdi', feature.icon, styles.featureMdiIcon)} aria-hidden="true" />
+                <Icon
+                  icon={feature.icon.includes(':') ? feature.icon : `mdi:${feature.icon.replace(/^mdi-/, '')}`}
+                  className={styles.featureMdiIcon}
+                  aria-hidden="true"
+                />
               </div>
               <Heading as="h3" className={styles.featureTitle}>
                 {feature.title}

@@ -16,7 +16,7 @@ jest.mock('express', () => ({
     })),
 }));
 
-jest.mock('nocache', () => jest.fn());
+jest.mock('./nocache', () => jest.fn());
 
 import * as appRouter from './app';
 

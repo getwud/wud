@@ -19,8 +19,20 @@ import { fullName } from '../../../model/container';
 
 // Mock all dependencies
 jest.mock('dockerode');
-jest.mock('node-cron');
-jest.mock('just-debounce');
+jest.mock('node-cron', () => {
+    const actual = jest.requireActual('node-cron');
+    return {
+        ...actual,
+        default: {
+            ...actual.default,
+            schedule: jest.fn(),
+            validate: actual.validate,
+        },
+        schedule: jest.fn(),
+        validate: actual.validate,
+    };
+});
+jest.mock('../../debounce');
 jest.mock('../../../event');
 jest.mock('../../../store/container');
 jest.mock('../../../registry');
@@ -45,7 +57,7 @@ jest.mock('fs');
 
 import mockDockerode from 'dockerode';
 import mockCron from 'node-cron';
-import mockDebounce from 'just-debounce';
+import mockDebounce from '../../debounce';
 import mockFs from 'fs';
 import mockParse from 'parse-docker-image-name';
 import * as mockTag from '../../../tag';
