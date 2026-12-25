@@ -1390,3 +1390,99 @@ test('should report failed revert when s4PendingStart container fails to start i
     expect(trigger.restoreComposeFileFromBackup).not.toHaveBeenCalled();
     expect(emitSpy.mock.calls[0][0].status).toEqual('failed');
 });
+
+describe('network dependents that were not swapped yet', () => {
+    // gluetun is swapped, then the update of qbittorrent (which shares its
+    // network) fails before its container is touched.
+    const revertWithDependent = async ({
+        networkMode = 'container:gluetun-archive-id',
+        running = true,
+        restart = () => Promise.resolve(),
+        extra = [],
+    } = {}) => {
+        const names = ['gluetun', 'qbittorrent', ...extra.map((e) => e.name)];
+        const { trigger, archives, newContainers } = buildTrigger({
+            services: names.map((name) => ({
+                container: { name },
+                health: 'healthy',
+            })),
+            performUpdateFailsFor: 'qbittorrent',
+        });
+        const order = [];
+        archives.gluetun.start = jest.fn(async () => {
+            order.push('start:gluetun');
+        });
+        [
+            { name: 'qbittorrent', networkMode, running, restart },
+            ...extra,
+        ].forEach((dependent) => {
+            const container = newContainers[dependent.name];
+            container.inspect = jest.fn(async () => ({
+                Id: `${dependent.name}-id`,
+                State: { Running: dependent.running ?? true },
+                HostConfig: { NetworkMode: dependent.networkMode },
+            }));
+            container.restart = jest.fn(async () => {
+                order.push(`restart:${dependent.name}`);
+                await dependent.restart?.();
+            });
+        });
+        trigger.inspectContainer.mockImplementation(async () => ({
+            State: { Running: running },
+        }));
+        const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+        emitSpy.mockClear();
+        const committed = await performProjectTransaction(
+            trigger,
+            composeFile,
+            names.map((name) => ({ name, rollbackEnabled: true })),
+            [],
+        );
+        expect(committed).toBe(false);
+        return { trigger, order, report: emitSpy.mock.calls[0][0] };
+    };
+
+    test('should be restarted after their network provider is reverted', async () => {
+        const { trigger, order, report } = await revertWithDependent();
+        expect(order).toEqual(['start:gluetun', 'restart:qbittorrent']);
+        expect(report.status).toEqual('succeeded');
+        expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalled();
+    });
+
+    test('should be restarted transitively, in order', async () => {
+        const { order } = await revertWithDependent({
+            extra: [
+                { name: 'sidecar', networkMode: 'container:qbittorrent-id' },
+            ],
+        });
+        expect(order).toEqual([
+            'start:gluetun',
+            'restart:qbittorrent',
+            'restart:sidecar',
+        ]);
+    });
+
+    test('should be left alone when they do not share the network of a reverted service', async () => {
+        const { order } = await revertWithDependent({
+            networkMode: 'project_default',
+        });
+        expect(order).toEqual(['start:gluetun']);
+        const other = await revertWithDependent({
+            networkMode: 'container:unrelated-id',
+        });
+        expect(other.order).toEqual(['start:gluetun']);
+    });
+
+    test('should be left stopped when they were not running', async () => {
+        const { order } = await revertWithDependent({ running: false });
+        expect(order).not.toContain('restart:qbittorrent');
+    });
+
+    test('should report a failed revert when they cannot be restarted', async () => {
+        const { trigger, report } = await revertWithDependent({
+            restart: () => Promise.reject(new Error('cannot join network')),
+        });
+        expect(report.status).toEqual('failed');
+        expect(trigger.restoreComposeFileFromBackup).not.toHaveBeenCalled();
+    });
+});
