@@ -5303,18 +5303,20 @@ When at least one service of a compose project opts in (`ROLLBACK` env var or
 `wud.rollback.enable` / `.window` / `.interval` / `.grace` labels, labels win),
 the update of the whole project becomes transactional:
 
-1. WUD writes an implicit `.back` copy of the compose file **before any
+1. WUD pulls the images of every service to update. If a pull fails, nothing is
+   changed.
+2. WUD writes an implicit `.back` copy of the compose file **before any
    mutation** (regardless of the `BACKUP` setting). If that write fails, nothing
    is changed.
-2. Every service is swapped using a rename-first archive, so the previous
+3. Every service is swapped using a rename-first archive, so the previous
    container is never destroyed before the replacement is validated.
-3. Only the opted-in services are health-gated. WUD waits for a terminal
+4. Only the opted-in services are health-gated. WUD waits for a terminal
    `HEALTHCHECK` status (up to `ROLLBACKWINDOW` ms), or — when the image defines
    no `HEALTHCHECK` — requires the replacement to stay up for `ROLLBACKGRACE`
    ms.
-4. **On success**, the archives are removed, the compose file keeps the new
+5. **On success**, the archives are removed, the compose file keeps the new
    versions, and obsolete images are pruned as usual.
-5. **On any failure**, the **whole project** is reverted: every recreated
+6. **On any failure**, the **whole project** is reverted: every recreated
    service is stopped/removed, its archive is restored under the original name
    and started again, and the `.back` file is copied back over the compose file
    only once every service has been restored. The notification report marks the
