@@ -1,5 +1,5 @@
 # App build stage
-FROM node:24-alpine AS app-build
+FROM node:26-alpine AS app-build
 WORKDIR /home/node/app
 RUN apk add --no-cache python3 make g++
 COPY app/package*.json ./
@@ -22,7 +22,7 @@ RUN npm prune --omit=dev \
         \) -exec rm -f {} +
 
 # UI build stage
-FROM --platform=$BUILDPLATFORM node:24-alpine AS ui-build
+FROM --platform=$BUILDPLATFORM node:26-alpine AS ui-build
 WORKDIR /home/node/ui
 COPY ui/package*.json ./
 RUN npm ci --include=dev --no-audit --no-fund --no-update-notifier
@@ -30,7 +30,7 @@ COPY ui/ ./
 RUN npm run build
 
 # Release stage
-FROM node:24-alpine AS release
+FROM node:26-alpine AS release
 WORKDIR /home/node/app
 
 LABEL maintainer="fmartinou"

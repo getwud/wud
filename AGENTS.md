@@ -37,7 +37,7 @@ WUD is a modular monorepo structured as follows:
 
 ```text
 wud/
-├── app/          # Backend engine: Node.js (v24), Express, TypeScript, LokiJS, Dockerode, Pino, Joi
+├── app/          # Backend engine: Node.js (v26), Express, TypeScript, LokiJS, Dockerode, Pino, Joi
 ├── ui/           # Frontend SPA: Vue 3, Vuetify 3, TypeScript, Iconify (@iconify/vue)
 ├── e2e/          # Backend E2E API tests: Cucumber / Gherkin against live Docker containers
 ├── ui-e2e/       # Frontend UI E2E tests: Playwright

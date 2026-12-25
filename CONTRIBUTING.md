@@ -27,7 +27,7 @@ Welcome! We are excited that you are interested in contributing to **WUD**. This
 
 Ensure you have the following installed on your machine:
 
-- **Node.js**: `v24.x` (LTS recommended)
+- **Node.js**: `v26.x` (LTS recommended)
 - **npm**: `v10.x` or later
 - **Docker & Docker Compose v2**: Docker daemon running locally
 - **Git**: For version control

@@ -68,7 +68,7 @@ services:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
 
   mock-oidc:
-    image: node:24-alpine
+    image: node:26-alpine
     container_name: mock-oidc
     command: node /scripts/mock-oidc.mjs
     environment:
