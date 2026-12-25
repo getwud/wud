@@ -47,6 +47,25 @@ function serviceName(container: Container): string {
     return container.name || container.id;
 }
 
+function normalizeContainerName(name?: string): string | undefined {
+    const normalized = name?.replace(/^\//, '');
+    return normalized || undefined;
+}
+
+function recordRestartedProvider(
+    restartedProviders: Set<string>,
+    containerId?: string,
+    containerName?: string,
+): void {
+    if (containerId) {
+        restartedProviders.add(containerId);
+    }
+    const normalizedName = normalizeContainerName(containerName);
+    if (normalizedName) {
+        restartedProviders.add(normalizedName);
+    }
+}
+
 /**
  * Snapshot the current state of a service before it is swapped so the whole
  * project can be reverted later.
@@ -159,17 +178,17 @@ async function revertService(
 
 /**
  * Restart a service that was never swapped when the container whose network it
- * shares (`NetworkMode: container:<id>`) was itself reverted or restarted: a
- * running container stays in the network namespace of its provider's previous
+ * shares (`NetworkMode: container:<id|name>`) was itself reverted or restarted:
+ * a running container stays in the network namespace of its provider's previous
  * run, which no longer has any connectivity. Returns the restarted container
- * id, or undefined when no restart was needed.
+ * id and name, or undefined when no restart was needed.
  */
 async function restartNetworkDependent(
     trigger: Dockercompose,
     service: TransactionService,
-    restartedContainerIds: Set<string>,
-): Promise<string | undefined> {
-    if (restartedContainerIds.size === 0) {
+    restartedProviders: Set<string>,
+): Promise<{ id?: string; name?: string } | undefined> {
+    if (restartedProviders.size === 0) {
         return undefined;
     }
     const { dockerApi } = trigger.getWatcher(service.container);
@@ -178,7 +197,7 @@ async function restartNetworkDependent(
     const networkMode = spec.HostConfig?.NetworkMode ?? '';
     if (
         !networkMode.startsWith('container:') ||
-        !restartedContainerIds.has(networkMode.slice('container:'.length)) ||
+        !restartedProviders.has(networkMode.slice('container:'.length)) ||
         !(spec.State?.Running || service.wasRunning)
     ) {
         return undefined;
@@ -187,7 +206,10 @@ async function restartNetworkDependent(
     trigger.log.info(
         `Restarted service ${service.serviceKey} to join the network of its reverted provider`,
     );
-    return spec.Id;
+    return {
+        id: spec.Id,
+        name: spec.Name || service.container.name,
+    };
 }
 
 /**
@@ -423,9 +445,10 @@ async function finalizeRevert(
     const log = trigger.log;
     const start = Date.now();
     let allReverted = true;
-    // Containers started again by this revert, in dependency order, so that
-    // dependents of their network namespace can be restarted after them.
-    const restartedContainerIds = new Set<string>();
+    // Containers started again by this revert, in dependency order (tracked by
+    // both container ID and normalized container name), so that dependents of
+    // their network namespace can be restarted after them.
+    const restartedProviders = new Set<string>();
 
     for (const service of services) {
         if (service.s4PendingStart) {
@@ -453,6 +476,13 @@ async function finalizeRevert(
                 service.reverted = true;
                 service.restoredContainerId =
                     restoredId || restored.id || service.container.id;
+                if (service.wasRunning) {
+                    recordRestartedProvider(
+                        restartedProviders,
+                        service.restoredContainerId,
+                        service.container.name,
+                    );
+                }
                 try {
                     if (watcher?.reconcileContainer) {
                         await watcher.reconcileContainer(
@@ -480,13 +510,17 @@ async function finalizeRevert(
         // but they lost their network if its provider was swapped and reverted.
         if (forcedError !== undefined && !service.archiveName) {
             try {
-                const restartedId = await restartNetworkDependent(
+                const restarted = await restartNetworkDependent(
                     trigger,
                     service,
-                    restartedContainerIds,
+                    restartedProviders,
                 );
-                if (restartedId) {
-                    restartedContainerIds.add(restartedId);
+                if (restarted) {
+                    recordRestartedProvider(
+                        restartedProviders,
+                        restarted.id,
+                        restarted.name,
+                    );
                 }
             } catch (e: unknown) {
                 allReverted = false;
@@ -500,8 +534,12 @@ async function finalizeRevert(
         if (!restored) {
             allReverted = false;
         } else {
-            if (service.wasRunning && service.restoredContainerId) {
-                restartedContainerIds.add(service.restoredContainerId);
+            if (service.wasRunning) {
+                recordRestartedProvider(
+                    restartedProviders,
+                    service.restoredContainerId,
+                    service.container.name,
+                );
             }
             try {
                 const watcher = trigger.getWatcher(service.container);
