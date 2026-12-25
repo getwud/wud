@@ -72,6 +72,7 @@ export default defineConfig({
     },
   },
   test: {
+    pool: "vmThreads",
     environment: "jsdom",
     globals: true,
     clearMocks: true,

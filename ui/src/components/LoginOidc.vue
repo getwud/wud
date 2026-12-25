@@ -29,7 +29,7 @@
 </template>
 
 <script lang="ts">
-import { getOidcRedirection } from "@/services/auth";
+import { getOidcRedirection, redirectTo } from "@/services/auth";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -61,7 +61,7 @@ export default defineComponent({
         const next = (this.$route.query.next as string) || undefined;
         const redirection = await getOidcRedirection(this.name, next);
         if (redirection && redirection.url) {
-          window.location.href = redirection.url;
+          redirectTo(redirection.url);
         } else {
           throw new Error(
             redirection?.error || "Invalid redirection response from server",

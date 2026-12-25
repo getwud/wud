@@ -60,7 +60,7 @@
 
 <script lang="ts">
 import { inject, defineComponent } from "vue";
-import { getOidcRedirection, getStrategies } from "@/services/auth";
+import { getOidcRedirection, getStrategies, redirectTo } from "@/services/auth";
 import { isDemoMode } from "@/services/mock";
 import LoginBasic from "@/components/LoginBasic.vue";
 import LoginOidc from "@/components/LoginOidc.vue";
@@ -188,7 +188,7 @@ export default defineComponent({
           nextUrl,
         );
         if (redirection && redirection.url) {
-          window.location.href = redirection.url;
+          redirectTo(redirection.url);
           return;
         }
         throw new Error(
