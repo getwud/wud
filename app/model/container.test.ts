@@ -3541,4 +3541,166 @@ describe('HTTP(S) URI scheme restriction across container links', () => {
             );
         });
     });
+
+    describe('OCI metadata enrichment (revision, forge info, changelogUrl fallback)', () => {
+        test('sanitizeOciRevision accepts valid revisions and rejects invalid/oversized/control-char values', () => {
+            expect(container.sanitizeOciRevision('  abc1234  ')).toBe(
+                'abc1234',
+            );
+            expect(container.sanitizeOciRevision('')).toBeUndefined();
+            expect(container.sanitizeOciRevision('   ')).toBeUndefined();
+            expect(container.sanitizeOciRevision(null)).toBeUndefined();
+            expect(container.sanitizeOciRevision(12345)).toBeUndefined();
+            expect(container.sanitizeOciRevision('abc\ndef')).toBeUndefined();
+            expect(
+                container.sanitizeOciRevision('a'.repeat(129)),
+            ).toBeUndefined();
+            expect(container.sanitizeOciRevision('a'.repeat(128))).toBe(
+                'a'.repeat(128),
+            );
+        });
+
+        test('deriveForgeInfo supports clean GitHub, GitLab (with subgroups), and Codeberg repo roots only', () => {
+            const gh = container.deriveForgeInfo(
+                'https://github.com/getwud/wud.git',
+            );
+            expect(gh?.provider).toBe('github');
+            expect(gh?.repoUrl).toBe('https://github.com/getwud/wud');
+            expect(gh?.releasesUrl).toBe(
+                'https://github.com/getwud/wud/releases',
+            );
+            expect(gh?.compareUrlTemplate('aaaaaaa', 'bbbbbbb')).toBe(
+                'https://github.com/getwud/wud/compare/aaaaaaa...bbbbbbb',
+            );
+
+            const gl = container.deriveForgeInfo(
+                'https://gitlab.com/group/subgroup/repo/',
+            );
+            expect(gl?.provider).toBe('gitlab');
+            expect(gl?.releasesUrl).toBe(
+                'https://gitlab.com/group/subgroup/repo/-/releases',
+            );
+            expect(gl?.compareUrlTemplate('1111111', '2222222')).toBe(
+                'https://gitlab.com/group/subgroup/repo/-/compare/1111111...2222222',
+            );
+
+            const cb = container.deriveForgeInfo(
+                'https://codeberg.org/owner/app',
+            );
+            expect(cb?.provider).toBe('codeberg');
+            expect(cb?.releasesUrl).toBe(
+                'https://codeberg.org/owner/app/releases',
+            );
+
+            // Non-root or non-forge URLs are rejected
+            expect(
+                container.deriveForgeInfo(
+                    'https://github.com/getwud/wud/releases',
+                ),
+            ).toBeUndefined();
+            expect(
+                container.deriveForgeInfo(
+                    'https://gitlab.com/group/repo/-/blob/main/README.md',
+                ),
+            ).toBeUndefined();
+            expect(
+                container.deriveForgeInfo(
+                    'https://github.com/getwud/wud?tab=readme',
+                ),
+            ).toBeUndefined();
+            expect(
+                container.deriveForgeInfo('https://example.com/org/repo'),
+            ).toBeUndefined();
+        });
+
+        test('resolveContainerMetadata falls back org.opencontainers.image.url to upstreamUrl only for clean forge roots and derives changelogUrl', () => {
+            const fromOciUrl = container.validate({
+                id: 'c-oci-url',
+                name: 'app',
+                watcher: 'local',
+                labels: {
+                    'org.opencontainers.image.url':
+                        'https://github.com/getwud/wud',
+                },
+                image: {
+                    id: 'img1',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'getwud/wud',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                    revision: 'abcdef123456',
+                },
+                result: {
+                    tag: '1.1.0',
+                    revision: 'fedcba654321',
+                },
+            });
+
+            expect(fromOciUrl.upstreamUrl).toBe(
+                'https://github.com/getwud/wud',
+            );
+            expect(fromOciUrl.changelogUrl).toBe(
+                'https://github.com/getwud/wud/releases',
+            );
+            expect(fromOciUrl.image.revision).toBe('abcdef123456');
+            expect(fromOciUrl.result?.revision).toBe('fedcba654321');
+
+            // Non-forge org.opencontainers.image.url stays in documentationUrl, not upstreamUrl
+            const nonForge = container.validate({
+                id: 'c-non-forge',
+                name: 'app2',
+                watcher: 'local',
+                labels: {
+                    'org.opencontainers.image.url': 'https://getwud.app/docs',
+                },
+                image: {
+                    id: 'img2',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'getwud/wud',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+            });
+            expect(nonForge.upstreamUrl).toBeUndefined();
+            expect(nonForge.changelogUrl).toBeUndefined();
+            expect(nonForge.documentationUrl).toBe('https://getwud.app/docs');
+
+            // Explicit wud.link.changelog takes precedence over forge fallback
+            const explicitChangelog = container.validate({
+                id: 'c-explicit-cl',
+                name: 'app3',
+                watcher: 'local',
+                labels: {
+                    'org.opencontainers.image.source':
+                        'https://github.com/getwud/wud',
+                    'wud.link.changelog': 'https://getwud.app/changelog',
+                },
+                image: {
+                    id: 'img3',
+                    registry: {
+                        name: 'hub',
+                        url: 'https://registry-1.docker.io/v2',
+                    },
+                    name: 'getwud/wud',
+                    tag: { value: '1.0.0', semver: true },
+                    digest: { watch: false },
+                    architecture: 'amd64',
+                    os: 'linux',
+                },
+            });
+            expect(explicitChangelog.changelogUrl).toBe(
+                'https://getwud.app/changelog',
+            );
+        });
+    });
 });

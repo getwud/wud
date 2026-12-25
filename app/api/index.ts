@@ -11,7 +11,8 @@ import * as apiRouter from './api';
 import * as uiRouter from './ui';
 import * as prometheusRouter from './prometheus';
 import * as healthRouter from './health';
-import { getServerConfiguration } from '../configuration';
+import * as mcpRouter from '../mcp/router';
+import { getMcpConfiguration, getServerConfiguration } from '../configuration';
 
 const configuration = getServerConfiguration();
 
@@ -65,6 +66,18 @@ export async function init() {
 
         // Mount Prometheus metrics
         app.use('/metrics', prometheusRouter.init());
+
+        // Mount embedded MCP server when explicitly enabled (before UI catch-all)
+        const mcpConfiguration =
+            typeof getMcpConfiguration === 'function'
+                ? getMcpConfiguration()
+                : { enabled: false };
+        if (mcpConfiguration.enabled) {
+            log.info(
+                `Embedded MCP server enabled at /mcp (mode=${mcpConfiguration.mode}, ratelimit=${mcpConfiguration.ratelimit}/min)`,
+            );
+            app.use('/mcp', mcpRouter.init(mcpConfiguration));
+        }
 
         // Serve ui (resulting from ui built & copied on docker build)
         app.use('/', uiRouter.init());

@@ -1521,5 +1521,56 @@ describe('Container Store (SQLite)', () => {
             } as any);
             expect(apiShaped.delayStrategy).toBe('matured');
         });
+
+        test('persists image.revision and result.revision and supports limited formatted history', () => {
+            const withRevision = {
+                ...sampleContainer,
+                id: 'container-revision',
+                image: {
+                    ...sampleContainer.image,
+                    revision: 'aaaaaaa',
+                },
+                result: {
+                    tag: '2.0.0',
+                    revision: 'bbbbbbb',
+                },
+            };
+
+            container.insertContainer(withRevision);
+            const loaded = container.getContainer('container-revision');
+            expect(loaded?.image.revision).toBe('aaaaaaa');
+            expect(loaded?.result?.revision).toBe('bbbbbbb');
+
+            // Update with new tag & revision appends a second history row
+            container.updateContainer({
+                ...withRevision,
+                result: {
+                    tag: '2.1.0',
+                    revision: 'ccccccc',
+                },
+            });
+            const updated = container.getContainer('container-revision');
+            expect(updated?.result?.revision).toBe('ccccccc');
+
+            const allHistory =
+                container.getContainerHistory('container-revision');
+            expect(allHistory).toHaveLength(2);
+
+            const limited = container.getContainerHistory(
+                'container-revision',
+                1,
+            );
+            expect(limited).toHaveLength(1);
+            const formatted = container.formatContainerHistoryRow(limited[0]);
+            expect(formatted.tag).toBe('2.1.0');
+            expect(formatted.revision).toBe('ccccccc');
+            expect(formatted.checkedAt).toBeDefined();
+
+            const apiShaped = container.completeContainerShapeForApi(
+                updated as any,
+            );
+            expect(apiShaped.image.revision).toBe('aaaaaaa');
+            expect(apiShaped.result?.revision).toBe('ccccccc');
+        });
     });
 });

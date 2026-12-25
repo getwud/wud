@@ -68,6 +68,8 @@ import {
     Container,
     resolveContainerMetadata,
     hasTransitionedOutOfCooldown,
+    OCI_REVISION_LABEL,
+    sanitizeOciRevision,
 } from '../../../model/container';
 import * as registry from '../../../registry';
 import {
@@ -122,6 +124,13 @@ function imageVersion(
         image.Config?.Labels?.['org.opencontainers.image.version'] ||
         image.ContainerConfig?.Labels?.['org.opencontainers.image.version'];
     return typeof raw === 'string' ? raw.trim() || undefined : undefined;
+}
+
+function imageRevision(image: Dockerode.ImageInspectInfo): string | undefined {
+    const raw =
+        image.Config?.Labels?.[OCI_REVISION_LABEL] ||
+        image.ContainerConfig?.Labels?.[OCI_REVISION_LABEL];
+    return sanitizeOciRevision(raw);
 }
 
 export interface DockerWatcherConfiguration extends ComponentConfiguration {
@@ -3410,6 +3419,7 @@ export class Docker extends Watcher {
         const created = image.Created;
         const imageId = image.Id;
         const version = imageVersion(image, imageRefToInspect, source);
+        const revision = imageRevision(image);
 
         // Parse image to get registry, organization...
         let imageNameToParse = container.Config?.Image || container.Image;
@@ -3608,6 +3618,7 @@ export class Docker extends Watcher {
                 variant,
                 created,
                 version,
+                revision,
                 upstream,
             },
             labels: containerLabels,

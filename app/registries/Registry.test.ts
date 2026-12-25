@@ -2967,4 +2967,85 @@ describe('Metadata caches & resolveUpdateCandidatesByKind custom resolver (#1685
         expect(candidates).toEqual({ major: '2.0.0', minor: '1.1.0' });
         expect(resolveKindTags).toHaveBeenCalledWith(['1.2.0', '1.1.0']);
     });
+
+    test('getImageConfig extracts sanitized org.opencontainers.image.revision in default and selection branches', async () => {
+        const registryMocked = new Registry();
+        const image = {
+            name: 'org/app',
+            registry: { name: 'hub', url: 'https://registry-1.docker.io/v2' },
+            tag: { value: '1.0.0', semver: true },
+            digest: { watch: false },
+            architecture: 'amd64',
+            os: 'linux',
+        };
+        const digest =
+            'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const configDigest =
+            'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+        // Default branch
+        jest.spyOn(registryMocked, 'callRegistry').mockResolvedValueOnce({
+            created: '2026-01-01T00:00:00Z',
+            config: {
+                Labels: {
+                    'org.opencontainers.image.version': '1.2.3',
+                    'org.opencontainers.image.revision': '  deadbeef1234  ',
+                },
+            },
+        });
+        const defaultConfig = await registryMocked.getImageConfig(
+            image as any,
+            digest,
+            configDigest,
+        );
+        expect(defaultConfig).toEqual({
+            created: '2026-01-01T00:00:00Z',
+            version: '1.2.3',
+            revision: 'deadbeef1234',
+        });
+
+        // Selection branch
+        const blobJson = JSON.stringify({
+            created: '2026-01-02T00:00:00Z',
+            os: 'linux',
+            architecture: 'amd64',
+            config: {
+                Labels: {
+                    'org.opencontainers.image.version': '1.2.4',
+                    'org.opencontainers.image.revision': 'cafebabe5678',
+                },
+            },
+        });
+        const blobBuffer = Buffer.from(blobJson, 'utf-8');
+        const blobSha =
+            'sha256:' +
+            require('crypto')
+                .createHash('sha256')
+                .update(blobBuffer)
+                .digest('hex');
+
+        jest.spyOn(registryMocked, 'callRegistry').mockResolvedValueOnce(
+            blobBuffer,
+        );
+        const selectionConfig = await registryMocked.getImageConfig(
+            image as any,
+            digest,
+            undefined,
+            {
+                source: 'label:org.opencontainers.image.version',
+                target: {
+                    config: {
+                        digest: blobSha,
+                        size: blobBuffer.length,
+                        mediaType: 'application/vnd.oci.image.config.v1+json',
+                    },
+                },
+            },
+        );
+        expect(selectionConfig).toEqual({
+            created: '2026-01-02T00:00:00.000Z',
+            version: '1.2.4',
+            revision: 'cafebabe5678',
+        });
+    });
 });

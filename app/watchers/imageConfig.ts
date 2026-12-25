@@ -68,6 +68,8 @@ export async function resolveAndCacheImageConfig(
         result.created ??= previousResult.created;
         if (!result.version && previousResult.version)
             result.version = previousResult.version;
+        if (!result.revision && previousResult.revision)
+            result.revision = previousResult.revision;
         return;
     }
     if (
@@ -83,6 +85,8 @@ export async function resolveAndCacheImageConfig(
         // Keep the same build's cooldown across selector changes and failed lookups.
         // Its date alone is not proof of a missing setting.
         result.created ??= previousResult.created;
+        if (!result.revision && previousResult.revision)
+            result.revision = previousResult.revision;
         if (
             target &&
             !target.createdOnly &&
@@ -122,6 +126,9 @@ export async function resolveAndCacheImageConfig(
         result.created = remoteConfig.created ?? result.created;
         if (!result.version && remoteConfig.version) {
             result.version = remoteConfig.version;
+        }
+        if (!result.revision && remoteConfig.revision) {
+            result.revision = remoteConfig.revision;
         }
     } catch (e: any) {
         if (logContainer && typeof logContainer.debug === 'function') {

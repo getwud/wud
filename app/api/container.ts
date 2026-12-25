@@ -68,6 +68,46 @@ export function getContainer(req, res) {
 }
 
 /**
+ * Get container results history by id.
+ * @param req
+ * @param res
+ */
+export function getContainerHistory(req, res) {
+    const { id } = req.params;
+    const rawLimit = req.query?.limit;
+    let limit = 50;
+    if (rawLimit !== undefined && rawLimit !== '') {
+        const strLimit = Array.isArray(rawLimit) ? rawLimit[0] : rawLimit;
+        if (typeof strLimit !== 'string' || !/^\d+$/.test(strLimit.trim())) {
+            return res.status(400).json({
+                error: 'Bad Request',
+                message:
+                    'Invalid limit parameter (must be an integer between 1 and 200)',
+            });
+        }
+        const parsed = parseInt(strLimit.trim(), 10);
+        if (parsed < 1 || parsed > 200) {
+            return res.status(400).json({
+                error: 'Bad Request',
+                message:
+                    'Invalid limit parameter (must be an integer between 1 and 200)',
+            });
+        }
+        limit = parsed;
+    }
+
+    const container = storeContainer.getContainer(id);
+    if (!container) {
+        return res.sendStatus(404);
+    }
+
+    const rows = storeContainer.getContainerHistory(id, limit);
+    return res
+        .status(200)
+        .json(rows.map((row) => storeContainer.formatContainerHistoryRow(row)));
+}
+
+/**
  * Delete a container by id.
  * @param req
  * @param res
@@ -345,7 +385,10 @@ export async function watchContainer(req, res) {
 
     const container = storeContainer.getContainer(id);
     if (container) {
-        const watcher = getWatchers()[`docker.${container.watcher}`];
+        const watchers = getWatchers();
+        const watcher =
+            watchers[`docker.${container.watcher}`] ||
+            Object.values(watchers).find((w) => w.name === container.watcher);
         if (!watcher) {
             res.status(500).json({
                 error: 'Provider not found',
@@ -461,6 +504,11 @@ export function init() {
         '/:id',
         requireRole(['admin', 'rw', 'ro'], 'read'),
         getContainer,
+    );
+    router.get(
+        '/:id/history',
+        requireRole(['admin', 'rw', 'ro'], 'read'),
+        getContainerHistory,
     );
     router.delete(
         '/:id',

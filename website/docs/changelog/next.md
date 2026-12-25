@@ -9,12 +9,16 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 
 ---
 
+- 🚀 [API] Add `GET /api/containers/:id/history` endpoint returning normalized container check and update history
 - 🚀 [API] Expose `GET /api/openapi.json` alongside `/api/openapi.yaml` and document Bearer API tokens, `/api/profile/tokens`, `/api/users`, and `POST /api/containers/watch?async=true` in OpenAPI 3.0.3
+- 🚀 [CORE] Add deterministic OCI metadata enrichment: extract `org.opencontainers.image.revision` on local and remote images, fall back `org.opencontainers.image.url` to `upstreamUrl` for clean GitHub/GitLab/Codeberg repositories, and derive default `changelogUrl` release links
+- 🚀 [MCP] Add opt-in embedded stateless MCP server at `/mcp` (`WUD_MCP_ENABLED=true`) with read-only tools, resources, prompts, Origin validation, stateless Bearer/OIDC/Basic auth, and per-token rate limiting
 - 🚀 [UI] Default to the system theme (`prefers-color-scheme`) when no theme preference is stored (fixes #1689)
 - 🚀 [WATCHER] Add configurable per-SemVer-kind cool-down delays (`patch`, `minor`, `major`) across Docker, Swarm, Kubernetes, and Nomad watchers (#1667)
 - 🚀 [WATCHER] Add `matured` cool-down strategy (`DELAYSTRATEGY=matured` / `watch.delay.strategy=matured` and `DELAYMAXCANDIDATES`) to offer the newest candidate tag that has already matured (#1685)
 - 🚀 [WATCHER] Add `wud.version.source` to read the version from a chosen label or environment variable built into the image
 - 🚀 [WATCHER] Add `wud.version.source=tag:semver` to identify versions by matching image digests to stable SemVer tags
+- 🐛 [API] Fix `POST /api/containers/:id/watch` watcher lookup to support non-Docker watchers (Kubernetes, Nomad, Swarm)
 - 🐛 [CORE] Report `unknown` for digest updates that change only the fourth version component and prevent the UI from showing an explicit `unknown` as a rebuild
 - 🐛 [REGISTRY] Abort tag pagination on HTTP 429 after retries instead of returning partial tag lists, and handle sub-second/duration `Retry-After` headers (ref #1552)
 - 🐛 [REGISTRY] Keep direct manifest digests and config metadata tied to the same response bytes.

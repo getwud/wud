@@ -78,6 +78,7 @@ export const containerImages = sqliteTable('container_images', {
     variant: text('variant'),
     created: text('created'),
     version: text('version'),
+    revision: text('revision'),
     // Upstream (base) image tracked by a locally built container (#664)
     upstream: text('upstream', { mode: 'json' }).$type<{
         ref: string;
@@ -101,6 +102,7 @@ export const containerResultsHistory = sqliteTable(
         created: text('created'),
         detectedAt: text('detected_at'),
         version: text('version'),
+        revision: text('revision'),
         link: text('link'),
         candidates: text('candidates', { mode: 'json' }).$type<{
             major?: string;

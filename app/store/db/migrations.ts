@@ -199,6 +199,14 @@ export const migrations: Migration[] = [
         name: '0012_container_delay_strategy',
         sql: [`ALTER TABLE containers ADD COLUMN delay_strategy TEXT;`],
     },
+    {
+        id: 13,
+        name: '0013_image_and_result_revision',
+        sql: [
+            `ALTER TABLE container_images ADD COLUMN revision TEXT;`,
+            `ALTER TABLE container_results_history ADD COLUMN revision TEXT;`,
+        ],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {

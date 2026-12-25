@@ -462,5 +462,60 @@ describe('imageConfig watcher helper', () => {
             expect(result.created).toBe('2026-11-08T11:30:00Z');
             expect(result.version).toBe('2.0.0');
         });
+
+        test('propagates and caches result.revision without extra registry round-trips', async () => {
+            mockRegistry.getImageConfig.mockResolvedValue({
+                created: '2026-11-08T11:30:00Z',
+                version: '2.0.0',
+                revision: 'deadbeef1234',
+            });
+            (storeContainer.getContainer as jest.Mock).mockReturnValue(
+                undefined,
+            );
+
+            const firstResult: Record<string, any> = {
+                tag: 'latest',
+                digest: 'sha256:new',
+            };
+            await resolveDigestConfig({
+                registryProvider: mockRegistry,
+                container: mockContainer,
+                imageToGetDigestFrom: mockContainer.image,
+                remoteDigest: {
+                    version: 2,
+                    digest: 'sha256:new',
+                    configDigest: 'sha256:new-cfg',
+                },
+                result: firstResult,
+                logContainer: mockLog,
+            });
+            expect(firstResult.revision).toBe('deadbeef1234');
+            expect(mockRegistry.getImageConfig).toHaveBeenCalledTimes(1);
+
+            // Second call with cached previousResult reuses revision without calling getImageConfig again
+            mockRegistry.getImageConfig.mockClear();
+            (storeContainer.getContainer as jest.Mock).mockReturnValue({
+                ...mockContainer,
+                result: { ...firstResult },
+            });
+            const secondResult: Record<string, any> = {
+                tag: 'latest',
+                digest: 'sha256:new',
+            };
+            await resolveDigestConfig({
+                registryProvider: mockRegistry,
+                container: mockContainer,
+                imageToGetDigestFrom: mockContainer.image,
+                remoteDigest: {
+                    version: 2,
+                    digest: 'sha256:new',
+                    configDigest: 'sha256:new-cfg',
+                },
+                result: secondResult,
+                logContainer: mockLog,
+            });
+            expect(secondResult.revision).toBe('deadbeef1234');
+            expect(mockRegistry.getImageConfig).not.toHaveBeenCalled();
+        });
     });
 });
