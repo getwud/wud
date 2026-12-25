@@ -1703,7 +1703,132 @@ Source: https://getwud.app/docs/configuration/ai
 
 # AI & LLM Integrations
 
-WUD ships machine-readable documentation, an official Agent Skill, and a structured OpenAPI 3.0.3 contract so AI coding assistants and local automation pipelines can configure, validate, and query WUD reliably.
+WUD ships an opt-in embedded **Model Context Protocol (MCP)** server, machine-readable documentation, an official Agent Skill, and a structured OpenAPI 3.0.3 contract so AI coding assistants and local automation pipelines can configure, validate, and query WUD reliably.
+
+---
+
+## Embedded MCP Server (`/mcp`)
+
+WUD includes a built-in, **stateless Streamable HTTP MCP server** (protocol versions `2025-06-18` and `2025-03-26`) mounted at `/mcp` when explicitly enabled. It requires zero extra containers or sidecars and reuses WUD's existing authentication and RBAC stack.
+
+### Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `WUD_MCP_ENABLED` | `false` | Set to `true` to mount the embedded MCP endpoint at `POST /mcp`. |
+| `WUD_MCP_MODE` | `readonly` | Controls exposed tool capabilities (`readonly`, `manage`, `full`). Phase 2 exposes read-only inspection tools. |
+| `WUD_MCP_RATELIMIT` | `60` | Maximum MCP requests per 60-second window per token/user/IP. Set to `0` to disable. |
+| `WUD_MCP_ALLOWED_ORIGINS` | *(same-origin only)* | Optional comma-separated list of allowed `Origin` headers for browser-based MCP clients (or `*` to allow all). Requests without an `Origin` header (CLI/desktop clients) are always allowed. |
+
+```yaml
+services:
+  wud:
+    image: getwud/wud
+    environment:
+      - WUD_MCP_ENABLED=true
+      - WUD_MCP_MODE=readonly
+      - WUD_MCP_RATELIMIT=60
+```
+
+### Security Model
+
+- **Opt-in & Read-Only by Default**: `/mcp` is not mounted unless `WUD_MCP_ENABLED=true`.
+- **Stateless Authentication Only**: Browser session cookies (`connect.sid`) are strictly rejected on `/mcp` to prevent CSRF. Clients must send an `Authorization` header:
+  - **Recommended**: a dedicated **`ro`** user or **`read`-scoped** Personal API Token (`Authorization: Bearer wud_...`) created in **My Profile → Personal API Tokens** (or `POST /api/profile/tokens`).
+  - OIDC `Bearer` access tokens and HTTP `Basic` credentials are also supported when configured.
+- **Origin Validation & Rate Limiting**: Cross-origin browser requests are blocked unless explicitly allowlisted via `WUD_MCP_ALLOWED_ORIGINS`, and requests are rate-limited per API token/user.
+- **Secret Masking**: Watcher, registry, and trigger configurations returned by MCP tools and resources always pass through WUD's secret-masking layer.
+
+### Client Configuration Examples
+
+#### Claude Code
+
+```bash
+claude mcp add --transport http wud http://localhost:3000/mcp \
+  --header "Authorization: Bearer ${WUD_RO_TOKEN}"
+```
+
+#### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "wud": {
+      "url": "http://localhost:3000/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:WUD_RO_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+#### Antigravity (`mcp_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "wud": {
+      "serverUrl": "http://localhost:3000/mcp",
+      "headers": {
+        "Authorization": "Bearer wud_your_readonly_token"
+      }
+    }
+  }
+}
+```
+
+#### Home Assistant (MCP Client Integration)
+
+1. Go to **Settings → Devices & Services → Add Integration → Model Context Protocol**.
+2. Set the server URL to `http://<wud-host>:3000/mcp`.
+3. Provide the header `Authorization: Bearer wud_your_readonly_token`.
+
+#### Stdio-Only Clients via `mcp-remote`
+
+```json
+{
+  "mcpServers": {
+    "wud": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://localhost:3000/mcp",
+        "--header",
+        "Authorization: Bearer wud_your_readonly_token"
+      ]
+    }
+  }
+}
+```
+
+### Available Tools, Resources & Prompts
+
+#### Tools (Read-Only)
+
+- `get_update_summary` — Fleet-wide summary of containers, pending updates by SemVer kind, snoozed/cooling-down counts, errors, and watcher/stack breakdowns (`watcher?`, `stack?`).
+- `list_containers` — Compact container listing with filters (`updateAvailable`, `watcher`, `stack`, `status`, `semverDiff`, `isSnoozed`, `isCoolingDown`, `hasError`, `search`, `includeLabels`, `limit`, `offset`).
+- `get_container` — Detailed inspection by `id` or `name` (with optional `watcher` disambiguation), including `compareUrl` (when GitHub/GitLab/Codeberg `upstreamUrl` and differing Git SHAs are available), `associatedTriggers`, and `recentHistory`.
+- `get_container_history` — Normalized check and update history for a container (`id`, `limit?`).
+- `list_watchers` — Configured watchers (secrets masked).
+- `list_triggers` — Configured triggers (secrets masked) with `supportsBatch`, `supportsSimulation`, and `isMutating` capability flags.
+- `list_registries` — Configured registries (secrets masked).
+
+#### Resources
+
+- `wud://summary` — Fleet update summary JSON.
+- `wud://containers` — Compact list of all monitored containers.
+- `wud://containers/{id}` — Detailed single container JSON with recent history.
+- `wud://watchers` — Configured watchers JSON.
+- `wud://triggers` — Configured triggers JSON.
+- `wud://registries` — Configured registries JSON.
+
+#### Prompts
+
+- `triage_updates` (`watcher?`) — Triage pending updates grouped by SemVer risk and release notes.
+- `plan_stack_update` (`stack` required) — Build an ordered update plan for a Compose stack.
+- `diagnose_errors` (`watcher?`) — Diagnose watch and registry check errors.
 
 ---
 
@@ -5195,6 +5320,8 @@ the update of the whole project becomes transactional:
    only once every service has been restored. The notification report marks the
    failing service with its verdict and the healthy-but-reverted services with
    `project-revert`.
+   A service that was not updated yet but uses `network_mode: service:<other>` is
+   restarted when the service whose network it shares is restored.
 
 ### Example
 
