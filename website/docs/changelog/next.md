@@ -25,6 +25,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [TRIGGER] Split long Discord notifications so that a large batch is no longer rejected with HTTP 400 (ref #534)
 - 🐛 [TRIGGER] Automatically remove the `wud-self-update` helper container after a successful self-update and prune the superseded WUD image when `prune` is enabled (fixes #1671)
 - 🐛 [TRIGGER] Restart Docker Compose services using `network_mode: service:<other>` when a rollback restores the service whose network they share before they were updated themselves
+- 🐛 [TRIGGER] Pull all images of a Docker Compose project before recreating its first service when rollback is enabled, so that a failed pull no longer interrupts a half-updated project
 - 🐛 [UI] Improve light mode text and color contrast to meet WCAG AA standards
 - 🐛 [WATCHER] Prevent false digest updates after a temporary failure to resolve the local manifest in Docker, Swarm, Kubernetes, and Nomad.
 - 📚 [DOCS] Add `/store` bind mount to quickstart examples (#1531)

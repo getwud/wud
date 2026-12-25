@@ -52,6 +52,7 @@ const buildTrigger = ({
     pruneFails = false,
     performUpdateFailsFor = null,
     performUpdateRolledBackFor = null,
+    preloadFailsFor = null,
 } = {}) => {
     const archives = {};
     const newContainers = {};
@@ -92,6 +93,11 @@ const buildTrigger = ({
         ),
         inspectContainer: jest.fn(() =>
             Promise.resolve({ State: { Running: true } }),
+        ),
+        preload: jest.fn((container) =>
+            container.name === preloadFailsFor
+                ? Promise.reject(new Error('HTTP 429'))
+                : Promise.resolve(),
         ),
         performUpdate: jest.fn((container) => {
             if (container.name === performUpdateFailsFor) {
@@ -1485,4 +1491,50 @@ describe('network dependents that were not swapped yet', () => {
         expect(report.status).toEqual('failed');
         expect(trigger.restoreComposeFileFromBackup).not.toHaveBeenCalled();
     });
+});
+
+test('should pull every image before swapping the first service', async () => {
+    const services = ['web', 'api', 'sidecar'].map((name) => ({
+        container: { name, rollbackEnabled: true },
+        health: 'healthy',
+    }));
+    const { trigger } = buildTrigger({ services });
+
+    const committed = await performProjectTransaction(
+        trigger,
+        composeFile,
+        services.map((s) => s.container),
+        [],
+        undefined,
+        { isRecreateOnly: (c) => c.name === 'sidecar' },
+    );
+
+    expect(committed).toBe(true);
+    expect(trigger.preload.mock.calls.map(([c]) => c.name)).toEqual([
+        'web',
+        'api',
+    ]);
+    expect(Math.max(...trigger.preload.mock.invocationCallOrder)).toBeLessThan(
+        Math.min(...trigger.performUpdate.mock.invocationCallOrder),
+    );
+});
+
+test('should abort before mutating anything when an image cannot be pulled', async () => {
+    const services = ['web', 'api'].map((name) => ({
+        container: { name, rollbackEnabled: true },
+        health: 'healthy',
+    }));
+    const { trigger } = buildTrigger({ services, preloadFailsFor: 'api' });
+
+    const committed = await performProjectTransaction(
+        trigger,
+        composeFile,
+        services.map((s) => s.container),
+        [],
+    );
+
+    expect(committed).toBe(false);
+    expect(trigger.ensureComposeBackup).not.toHaveBeenCalled();
+    expect(trigger.rewriteComposeFile).not.toHaveBeenCalled();
+    expect(trigger.performUpdate).not.toHaveBeenCalled();
 });

@@ -247,7 +247,8 @@ async function pruneService(
 /**
  * CLI-free project transaction (blueprint §2.4).
  *
- * Phase 0: implicit `.back` before any mutation (abort on write failure).
+ * Phase 0: pull every image, then implicit `.back`, before any mutation
+ *          (abort on pull or write failure).
  * Phase 1: swap every service, in dependency order, with a rename-first
  *          archive (no rollback gate yet; `service_healthy` dependencies of
  *          later services are awaited through `gateDependency`).
@@ -275,6 +276,21 @@ export async function performProjectTransaction(
             recreateOnly: options?.isRecreateOnly?.(container) === true,
         }),
     );
+
+    // PHASE 0 - pull every image first, so that a pull failure (rate limit,
+    // registry outage) cannot interrupt the swaps of a half-updated project.
+    try {
+        for (const service of services) {
+            if (!service.recreateOnly) {
+                await trigger.preload(service.container);
+            }
+        }
+    } catch (e: unknown) {
+        log.error(
+            `Unable to pull the images of ${composeFile} (${getErrorMessage(e)}); aborting before any container mutation`,
+        );
+        return false;
+    }
 
     // PHASE 0 - implicit backup before any mutation.
     try {
