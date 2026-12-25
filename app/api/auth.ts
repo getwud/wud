@@ -2,8 +2,7 @@ import crypto from 'crypto';
 import os from 'os';
 import express from 'express';
 import session from 'express-session';
-import passport from 'passport';
-import { Strategy as BearerStrategy } from 'passport-http-bearer';
+import passport, { Strategy } from 'passport';
 import * as registry from '../registry';
 import log from '../log';
 import { getVersion, wudEnvVars } from '../configuration';
@@ -20,6 +19,62 @@ import {
     UserPreferences,
 } from '../store/user';
 import { verifyToken } from '../store/token';
+
+export type BearerVerifyDone = (
+    err: unknown,
+    user?: Express.User | false,
+) => void;
+
+export type BearerVerifyFunction = (
+    token: string,
+    done: BearerVerifyDone,
+) => void;
+
+/**
+ * HTTP Bearer Token Strategy extending Passport Strategy directly.
+ */
+export class BearerStrategy extends Strategy {
+    public name = 'bearer';
+    private readonly verify: BearerVerifyFunction;
+
+    constructor(verify: BearerVerifyFunction) {
+        super();
+        this.verify = verify;
+    }
+
+    authenticate(req: express.Request): void {
+        const headers = req.headers as
+            Record<string, string | string[] | undefined> | undefined;
+        const rawAuth = headers
+            ? headers.authorization || headers.Authorization
+            : undefined;
+        const authorization = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+
+        if (!authorization) {
+            return this.fail(401);
+        }
+
+        const parts = authorization.split(' ');
+        if (parts.length !== 2) {
+            return this.fail(400);
+        }
+
+        const [scheme, token] = parts;
+        if (!/^Bearer$/i.test(scheme) || !token) {
+            return this.fail(401);
+        }
+
+        this.verify(token, (err, user) => {
+            if (err) {
+                return this.error(err);
+            }
+            if (!user) {
+                return this.fail(401);
+            }
+            this.success(user);
+        });
+    }
+}
 
 export interface SessionUser {
     id: string;

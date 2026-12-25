@@ -2,7 +2,9 @@
 import Nats from './Nats';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-jest.mock('nats', () => {
+const mockNkeyAuth = jest.fn();
+
+jest.mock('@nats-io/transport-node', () => {
     const mockNc = {
         isClosed: jest.fn().mockReturnValue(false),
         publish: jest.fn(),
@@ -10,10 +12,7 @@ jest.mock('nats', () => {
     };
     return {
         connect: jest.fn().mockResolvedValue(mockNc),
-        StringCodec: jest.fn().mockReturnValue({
-            encode: jest.fn((str) => Buffer.from(str)),
-            decode: jest.fn((buf) => buf.toString()),
-        }),
+        nkeyAuthenticator: jest.fn(() => mockNkeyAuth),
         _mockNc: mockNc,
     };
 });
@@ -63,7 +62,7 @@ describe('Nats Trigger', () => {
     });
 
     test('should publish message to subject in simple mode', async () => {
-        const nats = await import('nats');
+        const nats = await import('@nats-io/transport-node');
         natsTrigger.configuration = {
             servers: 'nats://localhost:4222,nats://localhost:4223',
             subject: 'wud.updates',
@@ -86,12 +85,19 @@ describe('Nats Trigger', () => {
         });
         expect(nats._mockNc.publish).toHaveBeenCalledWith(
             'wud.updates',
-            expect.any(Buffer),
+            expect.any(Uint8Array),
         );
+        const publishedBytes = nats._mockNc.publish.mock.calls[0][1];
+        expect(JSON.parse(new TextDecoder().decode(publishedBytes))).toEqual({
+            title: 'Redis Update',
+            message: 'New version',
+            mode: 'simple',
+            container,
+        });
     });
 
     test('should publish batch messages to subject in batch mode', async () => {
-        const nats = await import('nats');
+        const nats = await import('@nats-io/transport-node');
         natsTrigger.configuration = {
             servers: 'nats://localhost:4222',
             subject: 'wud.batch',
@@ -110,12 +116,33 @@ describe('Nats Trigger', () => {
         });
         expect(nats._mockNc.publish).toHaveBeenCalledWith(
             'wud.batch',
-            expect.any(Buffer),
+            expect.any(Uint8Array),
         );
     });
 
+    test('should connect with nkeyAuthenticator when nkey is configured', async () => {
+        const nats = await import('@nats-io/transport-node');
+        natsTrigger.configuration = {
+            servers: 'nats://localhost:4222',
+            subject: 'wud.updates',
+            nkey: 'SUACSSL3HQHUDXKFSNVGEH6GLNDMVGI765324567',
+        };
+
+        await natsTrigger.publishMessage({ test: true });
+
+        expect(nats.nkeyAuthenticator).toHaveBeenCalledWith(
+            new TextEncoder().encode(
+                'SUACSSL3HQHUDXKFSNVGEH6GLNDMVGI765324567',
+            ),
+        );
+        expect(nats.connect).toHaveBeenCalledWith({
+            servers: ['nats://localhost:4222'],
+            authenticator: mockNkeyAuth,
+        });
+    });
+
     test('should drain connection on deregisterComponent', async () => {
-        const nats = await import('nats');
+        const nats = await import('@nats-io/transport-node');
         natsTrigger.nc = nats._mockNc;
 
         await natsTrigger.deregisterComponent();

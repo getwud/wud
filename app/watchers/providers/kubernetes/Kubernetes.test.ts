@@ -38,7 +38,7 @@ jest.mock('../../../tag', () => ({
     transform: jest.fn(),
 }));
 jest.mock('../../../prometheus/watcher');
-jest.mock('parse-docker-image-name');
+jest.mock('../../../model/imageRef');
 
 import {
     Kubernetes,
@@ -63,7 +63,7 @@ import {
     BatchV1Api,
 } from '@kubernetes/client-node';
 import mockCron from 'node-cron';
-import mockParse from 'parse-docker-image-name';
+import mockParse from '../../../model/imageRef';
 import * as mockTag from '../../../tag';
 import * as mockPrometheus from '../../../prometheus/watcher';
 import { UnsupportedArtifactError } from '../../../registries/Registry';

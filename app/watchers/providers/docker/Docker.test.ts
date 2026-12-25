@@ -52,14 +52,14 @@ jest.mock('../../../tag', () => ({
     transform: jest.fn(),
 }));
 jest.mock('../../../prometheus/watcher');
-jest.mock('parse-docker-image-name');
+jest.mock('../../../model/imageRef');
 jest.mock('fs');
 
 import mockDockerode from 'dockerode';
 import mockCron from 'node-cron';
 import mockDebounce from '../../debounce';
 import mockFs from 'fs';
-import mockParse from 'parse-docker-image-name';
+import mockParse from '../../../model/imageRef';
 import * as mockTag from '../../../tag';
 import * as mockPrometheus from '../../../prometheus/watcher';
 

@@ -1,15 +1,9 @@
 // @ts-nocheck
+import axios from 'axios';
 import { ValidationError } from 'joi';
 
-jest.mock(
-    'pushover-notifications',
-    () =>
-        class Push {
-            send(message, cb) {
-                cb(undefined, message);
-            }
-        },
-);
+jest.mock('axios');
+const mockedAxios = axios as unknown as jest.Mock;
 
 import Pushover from './Pushover';
 import { testTriggerProvider } from '../TriggerTestHelper';
@@ -35,6 +29,11 @@ const configurationValid = {
 
     batchtitle: '${containers.length} updates available',
 };
+
+beforeEach(() => {
+    jest.resetAllMocks();
+    mockedAxios.mockImplementation(({ data }) => Promise.resolve({ data }));
+});
 
 testTriggerProvider(Pushover, configurationValid);
 
@@ -148,15 +147,49 @@ test('trigger should send message to pushover', async () => {
             semverDiff: 'major',
         },
     };
-    const result = await pushover.trigger(container);
-    expect(result).toStrictEqual({
-        device: undefined,
-        message:
-            'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
-        priority: 0,
-        sound: 'pushover',
-        html: 0,
-        title: 'New tag found for container container1',
+    await pushover.trigger(container);
+    expect(mockedAxios).toHaveBeenCalledWith({
+        method: 'POST',
+        url: 'https://api.pushover.net/1/messages.json',
+        data: {
+            user: 'user',
+            token: 'token',
+            message:
+                'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
+            priority: 0,
+            sound: 'pushover',
+            html: 0,
+            title: 'New tag found for container container1',
+        },
+    });
+});
+
+test('trigger should include device, ttl, expire, and retry when configured', async () => {
+    pushover.configuration = {
+        ...configurationValid,
+        device: 'iphone',
+        priority: 2,
+        retry: 60,
+        expire: 3600,
+        ttl: 600,
+    };
+    await pushover.sendMessage({ title: 'Alert', message: 'Urgent update' });
+    expect(mockedAxios).toHaveBeenCalledWith({
+        method: 'POST',
+        url: 'https://api.pushover.net/1/messages.json',
+        data: {
+            user: 'user',
+            token: 'token',
+            device: 'iphone',
+            priority: 2,
+            retry: 60,
+            expire: 3600,
+            ttl: 600,
+            sound: 'pushover',
+            html: 0,
+            title: 'Alert',
+            message: 'Urgent update',
+        },
     });
 });
 
@@ -180,14 +213,19 @@ test('triggerBatch should send batch notification', async () => {
             },
         },
     ];
-    const result = await pushover.triggerBatch(containers);
-    expect(result).toStrictEqual({
-        device: undefined,
-        message:
-            '- Container container1 running with tag 1.0.0 can be updated to tag 2.0.0\n- Container container2 running with tag 1.1.0 can be updated to tag 2.1.0',
-        priority: 0,
-        sound: 'pushover',
-        html: 0,
-        title: '2 updates available',
+    await pushover.triggerBatch(containers);
+    expect(mockedAxios).toHaveBeenCalledWith({
+        method: 'POST',
+        url: 'https://api.pushover.net/1/messages.json',
+        data: {
+            user: 'user',
+            token: 'token',
+            message:
+                '- Container container1 running with tag 1.0.0 can be updated to tag 2.0.0\n- Container container2 running with tag 1.1.0 can be updated to tag 2.1.0',
+            priority: 0,
+            sound: 'pushover',
+            html: 0,
+            title: '2 updates available',
+        },
     });
 });

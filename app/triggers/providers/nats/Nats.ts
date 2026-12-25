@@ -1,13 +1,34 @@
-// @ts-nocheck
-import { connect, StringCodec } from 'nats';
-import Trigger from '../Trigger';
+import {
+    connect,
+    nkeyAuthenticator,
+    type NatsConnection,
+    type NodeConnectionOptions,
+} from '@nats-io/transport-node';
+import Trigger, {
+    type RollbackReport,
+    type TriggerConfiguration,
+} from '../Trigger';
+import { type Container } from '../../../model/container';
 
-const sc = StringCodec();
+const encoder = new TextEncoder();
+
+export interface NatsConfiguration extends TriggerConfiguration {
+    servers?: string;
+    subject?: string;
+    user?: string;
+    password?: string;
+    token?: string;
+    nkey?: string;
+    disabletitle?: boolean;
+}
 
 /**
  * NATS Trigger implementation
  */
 class Nats extends Trigger {
+    public configuration: NatsConfiguration = {};
+    public nc?: NatsConnection;
+
     /**
      * Get the Trigger configuration schema.
      * @returns {*}
@@ -28,7 +49,7 @@ class Nats extends Trigger {
      * Sanitize sensitive data
      * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): NatsConfiguration {
         return {
             ...this.configuration,
             password: this.configuration.password
@@ -47,14 +68,14 @@ class Nats extends Trigger {
      * Get or create active NATS connection.
      * @returns {Promise<NatsConnection>}
      */
-    async getConnection() {
+    async getConnection(): Promise<NatsConnection> {
         if (!this.nc || this.nc.isClosed()) {
-            const servers = this.configuration.servers
+            const servers = (this.configuration.servers || '')
                 .split(',')
                 .map((s) => s.trim())
                 .filter((s) => s.length > 0);
 
-            const connectionOptions = {
+            const connectionOptions: NodeConnectionOptions = {
                 servers,
             };
 
@@ -64,7 +85,9 @@ class Nats extends Trigger {
             } else if (this.configuration.token) {
                 connectionOptions.token = this.configuration.token;
             } else if (this.configuration.nkey) {
-                connectionOptions.nkey = this.configuration.nkey;
+                connectionOptions.authenticator = nkeyAuthenticator(
+                    encoder.encode(this.configuration.nkey),
+                );
             }
 
             this.nc = await connect(connectionOptions);
@@ -75,9 +98,9 @@ class Nats extends Trigger {
     /**
      * Publish container update to NATS subject.
      * @param container the container
-     * @returns {Promise<*>}
+     * @returns {Promise<void>}
      */
-    async trigger(container) {
+    async trigger(container: Container): Promise<void> {
         const payload = {
             title: this.configuration.disabletitle
                 ? ''
@@ -92,9 +115,9 @@ class Nats extends Trigger {
     /**
      * Publish batch container updates to NATS subject.
      * @param containers
-     * @returns {Promise<*>}
+     * @returns {Promise<void>}
      */
-    async triggerBatch(containers) {
+    async triggerBatch(containers: Container[]): Promise<void> {
         const payload = {
             title: this.configuration.disabletitle
                 ? ''
@@ -109,13 +132,13 @@ class Nats extends Trigger {
 
     /**
      * Publish encoded message to NATS subject.
-     * @param {Object} message
+     * @param {Record<string, unknown>} message
      * @returns {Promise<void>}
      */
-    async publishMessage(message) {
+    async publishMessage(message: Record<string, unknown>): Promise<void> {
         const nc = await this.getConnection();
-        const data = sc.encode(JSON.stringify(message));
-        nc.publish(this.configuration.subject, data);
+        const data = encoder.encode(JSON.stringify(message));
+        nc.publish(this.configuration.subject || 'wud.container', data);
     }
 
     /**
@@ -130,7 +153,7 @@ class Nats extends Trigger {
      * @param rollbackReport the rollback report
      * @returns {Promise<void>}
      */
-    async triggerRollback(rollbackReport) {
+    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
         return this.publishMessage({
             title: this.configuration.disabletitle
                 ? ''
@@ -144,13 +167,14 @@ class Nats extends Trigger {
     /**
      * Drain and close NATS connection on deregistration.
      */
-    async deregisterComponent() {
+    async deregisterComponent(): Promise<void> {
         try {
             if (this.nc && !this.nc.isClosed()) {
                 await this.nc.drain();
             }
-        } catch (e) {
-            this.log.debug(`Error draining NATS connection: ${e.message}`);
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.debug(`Error draining NATS connection: ${message}`);
         }
     }
 }

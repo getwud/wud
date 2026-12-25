@@ -1,4 +1,4 @@
-import parse from 'parse-docker-image-name';
+import parse from '../../../model/imageRef';
 import Dockerode from 'dockerode';
 import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
 import * as event from '../../../event';

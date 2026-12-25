@@ -1,6 +1,13 @@
-import { GotifyClient } from 'gotify-client';
+import axios from 'axios';
 import Trigger, { RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
+
+export interface GotifyMessagePayload {
+    title: string;
+    message: string;
+    priority?: number;
+    extras?: Record<string, unknown>;
+}
 
 function isPlainObject(item: unknown): item is Record<string, unknown> {
     return (
@@ -32,8 +39,6 @@ export function deepMerge(
  * Gotify Trigger implementation
  */
 class Gotify extends Trigger {
-    public client!: GotifyClient;
-
     /**
      * Get the Trigger configuration schema.
      * @returns {*}
@@ -82,11 +87,17 @@ class Gotify extends Trigger {
     }
 
     /**
-     * Init trigger.
+     * Send a message payload to Gotify API.
      */
-    async initTrigger(): Promise<void> {
-        this.client = new GotifyClient(this.configuration.url as string, {
-            app: this.configuration.token as string,
+    async sendMessage(payload: GotifyMessagePayload): Promise<void> {
+        const baseUrl = (this.configuration.url as string).replace(/\/+$/, '');
+        await axios({
+            method: 'POST',
+            url: `${baseUrl}/message`,
+            headers: {
+                'X-Gotify-Key': this.configuration.token as string,
+            },
+            data: payload,
         });
     }
 
@@ -239,7 +250,7 @@ class Gotify extends Trigger {
         if (extras) {
             payload.extras = extras;
         }
-        await this.client.message.createMessage(payload);
+        await this.sendMessage(payload);
     }
 
     /**
@@ -249,12 +260,7 @@ class Gotify extends Trigger {
      */
     async triggerBatch(containers: Container[]): Promise<void> {
         const extras = this.getBatchExtras(containers);
-        const payload: {
-            title: string;
-            message: string;
-            priority?: number;
-            extras?: Record<string, unknown>;
-        } = {
+        const payload: GotifyMessagePayload = {
             title: this.renderBatchTitle(containers),
             message: this.renderBatchBody(containers),
             priority: this.configuration.priority as number | undefined,
@@ -262,7 +268,7 @@ class Gotify extends Trigger {
         if (extras) {
             payload.extras = extras;
         }
-        await this.client.message.createMessage(payload);
+        await this.sendMessage(payload);
     }
 
     /**
@@ -279,12 +285,7 @@ class Gotify extends Trigger {
      */
     async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
         const extras = this.getExtras(rollbackReport.container);
-        const payload: {
-            title: string;
-            message: string;
-            priority?: number;
-            extras?: Record<string, unknown>;
-        } = {
+        const payload: GotifyMessagePayload = {
             title: this.renderRollbackTitle(rollbackReport),
             message: this.renderRollbackBody(rollbackReport),
             priority: this.configuration.priority as number | undefined,
@@ -292,7 +293,7 @@ class Gotify extends Trigger {
         if (extras) {
             payload.extras = extras;
         }
-        await this.client.message.createMessage(payload);
+        await this.sendMessage(payload);
     }
 }
 

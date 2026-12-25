@@ -1,11 +1,31 @@
-// @ts-nocheck
-import { Kafka as KafkaClient } from 'kafkajs';
-import Trigger from '../Trigger';
+import type { ProducerOptions, SASLMechanismValue } from '@platformatic/kafka';
+import Trigger, {
+    type RollbackReport,
+    type TriggerConfiguration,
+} from '../Trigger';
+import { type Container } from '../../../model/container';
+
+export interface KafkaAuthConfiguration {
+    type: SASLMechanismValue;
+    user: string;
+    password: string;
+}
+
+export interface KafkaConfiguration extends TriggerConfiguration {
+    brokers?: string;
+    topic?: string;
+    clientId?: string;
+    ssl?: boolean;
+    authentication?: KafkaAuthConfiguration;
+}
 
 /**
  * Kafka Trigger implementation
  */
 class Kafka extends Trigger {
+    public configuration: KafkaConfiguration = {};
+    public producerOptions!: ProducerOptions<string, string, string, string>;
+
     /**
      * Get the Trigger configuration schema.
      * @returns {*}
@@ -33,7 +53,7 @@ class Kafka extends Trigger {
      * Sanitize sensitive data
      * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): KafkaConfiguration {
         return {
             ...this.configuration,
             brokers: this.configuration.brokers,
@@ -55,23 +75,46 @@ class Kafka extends Trigger {
     /**
      * Init trigger.
      */
-    initTrigger() {
-        const brokers = this.configuration.brokers
+    async initTrigger(): Promise<void> {
+        const bootstrapBrokers = (this.configuration.brokers || '')
             .split(/\s*,\s*/)
-            .map((broker) => broker.trim());
-        const clientConfiguration = {
-            clientId: this.configuration.clientId,
-            brokers,
-            ssl: this.configuration.ssl,
+            .map((broker) => broker.trim())
+            .filter((broker) => broker.length > 0);
+        const options: ProducerOptions<string, string, string, string> = {
+            clientId: this.configuration.clientId || 'wud',
+            bootstrapBrokers,
         };
+        if (this.configuration.ssl) {
+            options.tls = {};
+        }
         if (this.configuration.authentication) {
-            clientConfiguration.sasl = {
+            options.sasl = {
                 mechanism: this.configuration.authentication.type,
                 username: this.configuration.authentication.user,
                 password: this.configuration.authentication.password,
             };
         }
-        this.kafka = new KafkaClient(clientConfiguration);
+        this.producerOptions = options;
+    }
+
+    /**
+     * Send one or more string values to the configured Kafka topic and close the producer.
+     */
+    async sendValues(values: string[]): Promise<void> {
+        const { Producer, stringSerializers } =
+            await import('@platformatic/kafka');
+        const topic = this.configuration.topic || 'wud-container';
+        const producer = new Producer({
+            ...this.producerOptions,
+            serializers: stringSerializers,
+        });
+        try {
+            await producer.send({
+                messages: values.map((value) => ({ topic, value })),
+            });
+        } finally {
+            await producer.close();
+        }
     }
 
     /**
@@ -80,29 +123,19 @@ class Kafka extends Trigger {
      * @param container the container
      * @returns {Promise<void>}
      */
-    async trigger(container) {
-        const producer = this.kafka.producer();
-        await producer.connect();
-        return producer.send({
-            topic: this.configuration.topic,
-            messages: [{ value: JSON.stringify(container) }],
-        });
+    async trigger(container: Container): Promise<void> {
+        await this.sendValues([JSON.stringify(container)]);
     }
 
     /**
      * Send a record to a Kafka topic with new container versions details.
      * @param containers
-     * @returns {Promise<RecordMetadata[]>}
+     * @returns {Promise<void>}
      */
-    async triggerBatch(containers) {
-        const producer = this.kafka.producer();
-        await producer.connect();
-        return producer.send({
-            topic: this.configuration.topic,
-            messages: containers.map((container) => ({
-                value: JSON.stringify(container),
-            })),
-        });
+    async triggerBatch(containers: Container[]): Promise<void> {
+        await this.sendValues(
+            containers.map((container) => JSON.stringify(container)),
+        );
     }
 
     /**
@@ -115,23 +148,16 @@ class Kafka extends Trigger {
     /**
      * Send a rollback report to the Kafka topic.
      * @param rollbackReport the rollback report
-     * @returns {Promise<RecordMetadata[]>}
+     * @returns {Promise<void>}
      */
-    async triggerRollback(rollbackReport) {
-        const producer = this.kafka.producer();
-        await producer.connect();
-        return producer.send({
-            topic: this.configuration.topic,
-            messages: [
-                {
-                    value: JSON.stringify({
-                        title: this.renderRollbackTitle(rollbackReport),
-                        message: this.renderRollbackBody(rollbackReport),
-                        rollbackReport,
-                    }),
-                },
-            ],
-        });
+    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
+        await this.sendValues([
+            JSON.stringify({
+                title: this.renderRollbackTitle(rollbackReport),
+                message: this.renderRollbackBody(rollbackReport),
+                rollbackReport,
+            }),
+        ]);
     }
 }
 

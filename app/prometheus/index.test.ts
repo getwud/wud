@@ -7,8 +7,8 @@ jest.mock('../configuration', () => ({
     getPrometheusConfiguration: jest.fn(() => ({ enabled: true })),
 }));
 
-// Mock prom-client
-jest.mock('prom-client', () => ({
+// Mock @prometheus-io/client
+jest.mock('@prometheus-io/client', () => ({
     collectDefaultMetrics: jest.fn(),
     register: {
         metrics: jest.fn(() => 'mocked_metrics_output'),
@@ -48,7 +48,7 @@ describe('Prometheus Module', () => {
     });
 
     test('should initialize all prometheus components when enabled', async () => {
-        const { collectDefaultMetrics } = await import('prom-client');
+        const { collectDefaultMetrics } = await import('@prometheus-io/client');
         const container = await import('./container');
         const trigger = await import('./trigger');
         const watcher = await import('./watcher');
@@ -67,7 +67,7 @@ describe('Prometheus Module', () => {
         configuration.getPrometheusConfiguration.mockReturnValue({
             enabled: false,
         });
-        const { collectDefaultMetrics } = await import('prom-client');
+        const { collectDefaultMetrics } = await import('@prometheus-io/client');
         const container = await import('./container');
         const trigger = await import('./trigger');
         const watcher = await import('./watcher');
@@ -83,7 +83,7 @@ describe('Prometheus Module', () => {
     });
 
     test('should return metrics output', async () => {
-        const { register } = await import('prom-client');
+        const { register } = await import('@prometheus-io/client');
 
         const output = await prometheus.output();
 
