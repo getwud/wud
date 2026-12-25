@@ -680,6 +680,9 @@ class Docker extends Trigger {
                         return false;
                     }
                     const imageParsed = parse(image.RepoTags[0]);
+                    if (!imageParsed) {
+                        return false;
+                    }
                     const imageNormalized = registry.normalizeImage({
                         registry: {
                             url: imageParsed.domain ? imageParsed.domain : '',

@@ -193,6 +193,28 @@ test('trigger should include device, ttl, expire, and retry when configured', as
     });
 });
 
+test('trigger should omit ttl when ttl is 0', async () => {
+    pushover.configuration = {
+        ...configurationValid,
+        ttl: 0,
+    };
+    await pushover.sendMessage({ title: 'Alert', message: 'Body' });
+    expect(mockedAxios).toHaveBeenCalledWith({
+        method: 'POST',
+        url: 'https://api.pushover.net/1/messages.json',
+        data: {
+            user: 'user',
+            token: 'token',
+            priority: 0,
+            sound: 'pushover',
+            html: 0,
+            title: 'Alert',
+            message: 'Body',
+        },
+    });
+    expect(mockedAxios.mock.calls[0][0].data.ttl).toBeUndefined();
+});
+
 test('triggerBatch should send batch notification', async () => {
     pushover.configuration = configurationValid;
     const containers = [

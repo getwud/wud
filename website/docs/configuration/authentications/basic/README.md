@@ -49,7 +49,7 @@ Configuring users via static environment variables (`WUD_AUTH_BASIC_{auth_name}_
     name="WUD_AUTH_BASIC_{auth_name}_HASH"
     required={false}
     type="string"
-    supported="htpasswd-compliant Apache hash (MD5, SHA1, Crypt, APR1, Bcrypt)">
+    supported="htpasswd-compliant Apache hash (MD5, SHA1, APR1, Bcrypt)">
     Legacy variable: htpasswd-compliant password hash ([see htpasswd documentation](https://httpd.apache.org/docs/current/programs/htpasswd.html)).
   </ConfigOption>
 </ConfigList>

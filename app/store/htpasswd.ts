@@ -120,8 +120,13 @@ export function verifyHtpasswd(password: string, hash: string): boolean {
         return false;
     }
 
-    if (hash.startsWith('{SHA}')) {
-        const expected = hash.slice(5);
+    const normalizedHash = hash.trim();
+    if (!normalizedHash) {
+        return false;
+    }
+
+    if (normalizedHash.startsWith('{SHA}')) {
+        const expected = normalizedHash.slice(5);
         if (!expected) {
             return false;
         }
@@ -132,8 +137,8 @@ export function verifyHtpasswd(password: string, hash: string): boolean {
         return timingSafeCompareStrings(actual, expected);
     }
 
-    if (hash.startsWith('{SSHA}')) {
-        const payload = hash.slice(6);
+    if (normalizedHash.startsWith('{SSHA}')) {
+        const payload = normalizedHash.slice(6);
         if (!payload) {
             return false;
         }
@@ -151,18 +156,21 @@ export function verifyHtpasswd(password: string, hash: string): boolean {
         return crypto.timingSafeEqual(actualDigest, expectedDigest);
     }
 
-    if (hash.startsWith('$apr1$') || hash.startsWith('$1$')) {
-        const magic: '$apr1$' | '$1$' = hash.startsWith('$apr1$')
+    if (
+        normalizedHash.startsWith('$apr1$') ||
+        normalizedHash.startsWith('$1$')
+    ) {
+        const magic: '$apr1$' | '$1$' = normalizedHash.startsWith('$apr1$')
             ? '$apr1$'
             : '$1$';
-        const rest = hash.slice(magic.length);
+        const rest = normalizedHash.slice(magic.length);
         const sepIndex = rest.indexOf('$');
         if (sepIndex <= 0) {
             return false;
         }
         const salt = rest.slice(0, sepIndex);
         const computed = computeMd5Crypt(password, salt, magic);
-        return timingSafeCompareStrings(computed, hash);
+        return timingSafeCompareStrings(computed, normalizedHash);
     }
 
     return false;

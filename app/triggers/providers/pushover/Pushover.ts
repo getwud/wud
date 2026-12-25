@@ -176,7 +176,10 @@ class Pushover extends Trigger {
             messageToSend.expire = this.configuration.expire;
             messageToSend.retry = this.configuration.retry;
         }
-        if (this.configuration.ttl !== undefined) {
+        if (
+            this.configuration.ttl !== undefined &&
+            this.configuration.ttl > 0
+        ) {
             messageToSend.ttl = this.configuration.ttl;
         }
 

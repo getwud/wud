@@ -65,6 +65,23 @@ describe('htpasswd verifier', () => {
         ).toBe(false);
     });
 
+    test('trims surrounding whitespace on hashes before verifying', () => {
+        const shaDigest = crypto
+            .createHash('sha1')
+            .update('mySecretPassword', 'utf8')
+            .digest('base64');
+        expect(
+            verifyHtpasswd('mySecretPassword', `  {SHA}${shaDigest}\n`),
+        ).toBe(true);
+        expect(
+            verifyHtpasswd(
+                'mySecretPassword',
+                '  $apr1$abcd1234$Xe7QXkdY99MyN4hV8akj7/  ',
+            ),
+        ).toBe(true);
+        expect(verifyHtpasswd('mySecretPassword', '   ')).toBe(false);
+    });
+
     test('rejects empty, malformed, or unsupported hashes', () => {
         expect(
             verifyHtpasswd('', '$apr1$abcd1234$Xe7QXkdY99MyN4hV8akj7/'),
