@@ -8,9 +8,9 @@ import * as mockModule from "@/services/mock";
 
 describe("Trigger Service", () => {
   beforeEach(() => {
-    jest.clearAllMocks();
-    (global as any).fetch = jest.fn();
-    jest.spyOn(mockModule, "isDemoMode").mockReturnValue(false);
+    vi.clearAllMocks();
+    (global as any).fetch = vi.fn();
+    vi.spyOn(mockModule, "isDemoMode").mockReturnValue(false);
   });
 
   describe("getTriggerIcon", () => {
@@ -88,7 +88,7 @@ describe("Trigger Service", () => {
         },
       ];
       (global as any).fetch.mockResolvedValue({
-        json: jest.fn().mockResolvedValue(mockApiTriggers),
+        json: vi.fn().mockResolvedValue(mockApiTriggers),
       });
 
       await getAllTriggers();
@@ -115,7 +115,7 @@ describe("Trigger Service", () => {
       ];
 
       (global as any).fetch.mockResolvedValue({
-        json: jest.fn().mockResolvedValue(mockApiTriggers),
+        json: vi.fn().mockResolvedValue(mockApiTriggers),
       });
 
       const triggers = await getAllTriggers();
@@ -131,7 +131,7 @@ describe("Trigger Service", () => {
     it("should handle non-array data gracefully", async () => {
       const nonArrayData = { error: "something went wrong" };
       (global as any).fetch.mockResolvedValue({
-        json: jest.fn().mockResolvedValue(nonArrayData),
+        json: vi.fn().mockResolvedValue(nonArrayData),
       });
 
       const result = await getAllTriggers();
@@ -139,7 +139,7 @@ describe("Trigger Service", () => {
     });
 
     it("should fetch triggers from mockService in demo mode and enrich them", async () => {
-      jest.spyOn(mockModule, "isDemoMode").mockReturnValue(true);
+      vi.spyOn(mockModule, "isDemoMode").mockReturnValue(true);
       const mockDemoTriggers = [
         {
           id: "slack.general",
@@ -148,7 +148,7 @@ describe("Trigger Service", () => {
           configuration: {},
         },
       ];
-      jest.spyOn(mockModule.mockService, "getAllTriggers").mockResolvedValue(mockDemoTriggers as any);
+      vi.spyOn(mockModule.mockService, "getAllTriggers").mockResolvedValue(mockDemoTriggers as any);
 
       const triggers = await getAllTriggers();
 
@@ -162,7 +162,7 @@ describe("Trigger Service", () => {
       const responseData = { status: 200, message: "OK" };
       (global as any).fetch.mockResolvedValue({
         status: 200,
-        json: jest.fn().mockResolvedValue(responseData),
+        json: vi.fn().mockResolvedValue(responseData),
       });
 
       const container = { id: "c1", name: "nginx" };
@@ -187,7 +187,7 @@ describe("Trigger Service", () => {
     it("should prefer json.message over json.error when API response status is not 200", async () => {
       (global as any).fetch.mockResolvedValue({
         status: 403,
-        json: jest.fn().mockResolvedValue({
+        json: vi.fn().mockResolvedValue({
           error: "Forbidden",
           message: "Trigger docker.local does not support test simulation",
         }),
@@ -205,7 +205,7 @@ describe("Trigger Service", () => {
     it("should throw json.error when json.message is missing and API response status is not 200", async () => {
       (global as any).fetch.mockResolvedValue({
         status: 500,
-        json: jest.fn().mockResolvedValue({ error: "Failed to trigger" }),
+        json: vi.fn().mockResolvedValue({ error: "Failed to trigger" }),
       });
 
       await expect(
@@ -220,7 +220,7 @@ describe("Trigger Service", () => {
     it("should throw default error message when json.error is missing on failure", async () => {
       (global as any).fetch.mockResolvedValue({
         status: 404,
-        json: jest.fn().mockResolvedValue({}),
+        json: vi.fn().mockResolvedValue({}),
       });
 
       await expect(
@@ -233,9 +233,9 @@ describe("Trigger Service", () => {
     });
 
     it("should run trigger using mockService when in demo mode", async () => {
-      jest.spyOn(mockModule, "isDemoMode").mockReturnValue(true);
+      vi.spyOn(mockModule, "isDemoMode").mockReturnValue(true);
       const mockResult = { status: 200, message: "Demo run OK" };
-      jest.spyOn(mockModule.mockService, "runTrigger").mockResolvedValue(mockResult as any);
+      vi.spyOn(mockModule.mockService, "runTrigger").mockResolvedValue(mockResult as any);
 
       const result = await runTrigger({
         triggerType: "discord",

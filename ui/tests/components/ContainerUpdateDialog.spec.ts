@@ -2,9 +2,9 @@ import { mount } from '@vue/test-utils';
 import ContainerUpdateDialog from '@/components/ContainerUpdateDialog.vue';
 import * as containerService from '@/services/container';
 
-jest.mock('@/services/container', () => ({
-  getContainerTriggers: jest.fn(),
-  runTrigger: jest.fn(),
+vi.mock('@/services/container', () => ({
+  getContainerTriggers: vi.fn(),
+  runTrigger: vi.fn(),
 }));
 
 describe('ContainerUpdateDialog.vue', () => {
@@ -55,13 +55,13 @@ describe('ContainerUpdateDialog.vue', () => {
     },
   ];
 
-  let mockEventBus: { emit: jest.Mock };
+  let mockEventBus: { emit: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
-    jest.clearAllMocks();
-    mockEventBus = { emit: jest.fn() };
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue(mockTriggers);
-    (containerService.runTrigger as jest.Mock).mockResolvedValue({ ok: true });
+    vi.clearAllMocks();
+    mockEventBus = { emit: vi.fn() };
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(mockTriggers);
+    (containerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
   });
 
   it('renders correctly with container info and version transition', async () => {
@@ -110,7 +110,7 @@ describe('ContainerUpdateDialog.vue', () => {
       { id: 'smtp.mail', type: 'smtp', name: 'mail' },
       { id: 'docker.local', type: 'docker', name: 'local' },
     ];
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce(singleUpdater);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce(singleUpdater);
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -136,7 +136,7 @@ describe('ContainerUpdateDialog.vue', () => {
       { id: 'docker.local', type: 'docker', name: 'local' },
       { id: 'nomad.job', type: 'nomad', name: 'job' },
     ];
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce(multipleUpdaters);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce(multipleUpdaters);
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -159,7 +159,7 @@ describe('ContainerUpdateDialog.vue', () => {
       { id: 'command.run', type: 'command', name: 'run' },
       { id: 'dockercompose.prod', type: 'dockercompose', name: 'prod' },
     ];
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce(composeUpdaters);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce(composeUpdaters);
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -179,7 +179,7 @@ describe('ContainerUpdateDialog.vue', () => {
       { id: 'telegram.bot', type: 'telegram', name: 'bot' },
       { id: 'discord.channel', type: 'discord', name: 'channel' },
     ];
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce(notifyOnlyTriggers);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce(notifyOnlyTriggers);
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -203,7 +203,7 @@ describe('ContainerUpdateDialog.vue', () => {
   });
 
   it('handles triggers fetching failure gracefully', async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Network error'));
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -223,7 +223,7 @@ describe('ContainerUpdateDialog.vue', () => {
     const singleUpdater = [
       { id: 'docker.local', type: 'docker', name: 'local' },
     ];
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce(singleUpdater);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce(singleUpdater);
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -258,7 +258,7 @@ describe('ContainerUpdateDialog.vue', () => {
   });
 
   it('passes overrideCooldown=true when confirming update for a container in cool-down', async () => {
-    (containerService.runTrigger as jest.Mock).mockResolvedValueOnce({ success: true });
+    (containerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ success: true });
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -290,7 +290,7 @@ describe('ContainerUpdateDialog.vue', () => {
   });
 
   it('handles runTrigger error and emits error notification', async () => {
-    (containerService.runTrigger as jest.Mock).mockRejectedValueOnce(new Error('Docker daemon error'));
+    (containerService.runTrigger as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Docker daemon error'));
 
     const wrapper = mount(ContainerUpdateDialog, {
       props: {
@@ -471,7 +471,7 @@ describe('ContainerUpdateDialog.vue', () => {
     };
 
     it('does not offer pull-based triggers and explains the rebuild', async () => {
-      (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce([
+      (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
         { id: 'docker.local', type: 'docker', name: 'local' },
         { id: 'dockercompose.main', type: 'dockercompose', name: 'main' },
         { id: 'nomad.job', type: 'nomad', name: 'job' },
@@ -499,7 +499,7 @@ describe('ContainerUpdateDialog.vue', () => {
     });
 
     it('shows a rebuild hint when only pull-based triggers exist', async () => {
-      (containerService.getContainerTriggers as jest.Mock).mockResolvedValueOnce([
+      (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
         { id: 'docker.local', type: 'docker', name: 'local' },
       ]);
 

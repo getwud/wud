@@ -3,21 +3,21 @@ import NavigationDrawer from '@/components/NavigationDrawer.vue';
 import { updatePreferences } from '@/services/profile';
 import { themePreference } from '@/services/theme';
 
-jest.mock('vue-router', () => ({
-  useRoute: jest.fn(() => ({ name: 'home' })),
-  useRouter: jest.fn(() => ({ push: jest.fn() })),
+vi.mock('vue-router', () => ({
+  useRoute: vi.fn(() => ({ name: 'home' })),
+  useRouter: vi.fn(() => ({ push: vi.fn() })),
 }));
 
-jest.mock('@/services/auth', () => ({
-  logout: jest.fn(() => Promise.resolve({})),
+vi.mock('@/services/auth', () => ({
+  logout: vi.fn(() => Promise.resolve({})),
 }));
 
-jest.mock('@/services/profile', () => ({
-  updatePreferences: jest.fn(() => Promise.resolve({})),
+vi.mock('@/services/profile', () => ({
+  updatePreferences: vi.fn(() => Promise.resolve({})),
 }));
 
-jest.mock('@/services/app', () => ({
-  getAppInfos: jest.fn(() => Promise.resolve({ version: '1.2.3' })),
+vi.mock('@/services/app', () => ({
+  getAppInfos: vi.fn(() => Promise.resolve({ version: '1.2.3' })),
 }));
 
 const mockUser = {
@@ -28,7 +28,7 @@ describe('NavigationDrawer', () => {
   let wrapper: any;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
     localStorage.clear();
     themePreference.value = 'system';
     try {
@@ -39,7 +39,7 @@ describe('NavigationDrawer', () => {
         global: {
           provide: {
             eventBus: {
-              emit: jest.fn(),
+              emit: vi.fn(),
             },
           },
         },

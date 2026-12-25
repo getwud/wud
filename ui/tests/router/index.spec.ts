@@ -1,10 +1,10 @@
 // Mock dependencies before imports
-jest.mock("@/services/auth", () => ({
-  getUser: jest.fn(),
+vi.mock("@/services/auth", () => ({
+  getUser: vi.fn(),
 }));
 
-jest.mock("@/services/mock", () => ({
-  isDemoMode: jest.fn().mockReturnValue(false),
+vi.mock("@/services/mock", () => ({
+  isDemoMode: vi.fn().mockReturnValue(false),
 }));
 
 import router, {
@@ -17,13 +17,13 @@ import { isDemoMode } from "@/services/mock";
 import { RouteLocationNormalized } from "vue-router";
 
 describe("Router", () => {
-  let mockNext: jest.Mock;
+  let mockNext: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    (getUser as jest.Mock).mockReset();
-    (isDemoMode as jest.Mock).mockReset();
-    (isDemoMode as jest.Mock).mockReturnValue(false);
-    mockNext = jest.fn();
+    (getUser as ReturnType<typeof vi.fn>).mockReset();
+    (isDemoMode as ReturnType<typeof vi.fn>).mockReset();
+    (isDemoMode as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    mockNext = vi.fn();
   });
 
   describe("Route definitions", () => {
@@ -225,7 +225,7 @@ describe("Router", () => {
 
     describe("when user is NOT authenticated", () => {
       beforeEach(() => {
-        (getUser as jest.Mock).mockResolvedValue(undefined);
+        (getUser as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
       });
 
       it("allows access to the login page", async () => {
@@ -254,7 +254,7 @@ describe("Router", () => {
       const mockUser = { username: "admin", role: "admin" };
 
       beforeEach(() => {
-        (getUser as jest.Mock).mockResolvedValue(mockUser);
+        (getUser as ReturnType<typeof vi.fn>).mockResolvedValue(mockUser);
       });
 
       describe("navigating to login page", () => {
@@ -372,7 +372,7 @@ describe("Router", () => {
 
         it("redirects to home if user lacks required role", async () => {
           const standardUser = { username: "user", role: "user" };
-          (getUser as jest.Mock).mockResolvedValue(standardUser);
+          (getUser as ReturnType<typeof vi.fn>).mockResolvedValue(standardUser);
 
           const to = createMockRoute({
             name: "users",
@@ -396,7 +396,7 @@ describe("Router", () => {
         });
 
         it("emits authenticated event on eventBus if present", async () => {
-          const mockEmit = jest.fn();
+          const mockEmit = vi.fn();
           (router as any).app = {
             config: {
               globalProperties: {
@@ -420,7 +420,7 @@ describe("Router", () => {
 
     describe("in demo mode", () => {
       beforeEach(() => {
-        (isDemoMode as jest.Mock).mockReturnValue(true);
+        (isDemoMode as ReturnType<typeof vi.fn>).mockReturnValue(true);
       });
 
       it("redirects login to home in demo mode without screenshots param", async () => {

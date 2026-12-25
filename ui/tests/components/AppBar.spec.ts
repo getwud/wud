@@ -1,8 +1,8 @@
 import { mount } from '@vue/test-utils';
 import AppBar from '@/components/AppBar.vue';
 
-jest.mock('vue-router', () => ({
-  useRoute: jest.fn(() => ({ name: 'containers' })),
+vi.mock('vue-router', () => ({
+  useRoute: vi.fn(() => ({ name: 'containers' })),
 }));
 
 describe('AppBar', () => {

@@ -25,7 +25,7 @@ RUN npm prune --omit=dev \
 FROM --platform=$BUILDPLATFORM node:24-alpine AS ui-build
 WORKDIR /home/node/ui
 COPY ui/package*.json ./
-RUN npm ci --include=dev --omit=optional --no-audit --no-fund --no-update-notifier
+RUN npm ci --include=dev --no-audit --no-fund --no-update-notifier
 COPY ui/ ./
 RUN npm run build
 

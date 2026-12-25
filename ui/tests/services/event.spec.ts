@@ -1,16 +1,16 @@
 describe('Event Service', () => {
-  let MockEventSourceClass: jest.Mock;
+  let MockEventSourceClass: ReturnType<typeof vi.fn>;
   let mockEventSourceInstance: any;
 
   beforeEach(() => {
-    jest.resetModules();
+    vi.resetModules();
     mockEventSourceInstance = {
-      close: jest.fn(),
+      close: vi.fn(),
       onopen: null,
       onerror: null,
       onmessage: null,
     };
-    MockEventSourceClass = jest.fn().mockImplementation((url, init) => {
+    MockEventSourceClass = vi.fn(function (url: string, init?: EventSourceInit) {
       mockEventSourceInstance.url = url;
       mockEventSourceInstance.init = init;
       return mockEventSourceInstance;
@@ -22,15 +22,15 @@ describe('Event Service', () => {
     delete (window as any).__WUD_BASE_PATH__;
   });
 
-  it('starts offline and does not connect automatically in constructor', () => {
-    const { eventService } = require('@/services/event');
+  it('starts offline and does not connect automatically in constructor', async () => {
+    const { eventService } = await import('@/services/event');
 
     expect(MockEventSourceClass).not.toHaveBeenCalled();
     expect(eventService.connectionState.value).toBe('offline');
   });
 
-  it('connects to url("api/events") with credentials when connect() is called', () => {
-    const { eventService } = require('@/services/event');
+  it('connects to url("api/events") with credentials when connect() is called', async () => {
+    const { eventService } = await import('@/services/event');
 
     eventService.connect();
 
@@ -41,8 +41,8 @@ describe('Event Service', () => {
     expect(eventService.connectionState.value).toBe('reconnecting');
   });
 
-  it('does not create duplicate connection if connect() is called when already connected', () => {
-    const { eventService } = require('@/services/event');
+  it('does not create duplicate connection if connect() is called when already connected', async () => {
+    const { eventService } = await import('@/services/event');
 
     eventService.connect();
     expect(MockEventSourceClass).toHaveBeenCalledTimes(1);
@@ -51,9 +51,9 @@ describe('Event Service', () => {
     expect(MockEventSourceClass).toHaveBeenCalledTimes(1);
   });
 
-  it('respects __WUD_BASE_PATH__ when constructing url', () => {
+  it('respects __WUD_BASE_PATH__ when constructing url', async () => {
     (window as any).__WUD_BASE_PATH__ = '/custom-path';
-    const { eventService } = require('@/services/event');
+    const { eventService } = await import('@/services/event');
 
     eventService.connect();
 
@@ -62,8 +62,8 @@ describe('Event Service', () => {
     });
   });
 
-  it('handles connection lifecycle events', () => {
-    const { eventService } = require('@/services/event');
+  it('handles connection lifecycle events', async () => {
+    const { eventService } = await import('@/services/event');
     eventService.connect();
 
     // Simulate onopen
@@ -75,8 +75,8 @@ describe('Event Service', () => {
     expect(eventService.connectionState.value).toBe('offline');
   });
 
-  it('disconnect closes the EventSource and sets state to offline', () => {
-    const { eventService } = require('@/services/event');
+  it('disconnect closes the EventSource and sets state to offline', async () => {
+    const { eventService } = await import('@/services/event');
     eventService.connect();
 
     mockEventSourceInstance.onopen();
@@ -92,10 +92,10 @@ describe('Event Service', () => {
     expect(eventService.connectionState.value).toBe('offline');
   });
 
-  it('dispatches messages to handlers and updates lastEvent', () => {
-    const { eventService } = require('@/services/event');
+  it('dispatches messages to handlers and updates lastEvent', async () => {
+    const { eventService } = await import('@/services/event');
     eventService.connect();
-    const handler = jest.fn();
+    const handler = vi.fn();
 
     eventService.on('container.update', handler);
 
@@ -116,8 +116,8 @@ describe('Event Service', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  it('supports reconnecting', () => {
-    const { eventService } = require('@/services/event');
+  it('supports reconnecting', async () => {
+    const { eventService } = await import('@/services/event');
     eventService.connect();
     expect(MockEventSourceClass).toHaveBeenCalledTimes(1);
 

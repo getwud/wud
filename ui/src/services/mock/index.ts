@@ -15,7 +15,10 @@ import type { UserItem } from "../user";
 import type { ApiTokenItem } from "../profile";
 
 export function isDemoMode(): boolean {
-  if (process.env.VUE_APP_DEMO_MODE === "true") {
+  if (
+    import.meta.env?.VUE_APP_DEMO_MODE === "true" ||
+    (typeof process !== "undefined" && process.env?.VUE_APP_DEMO_MODE === "true")
+  ) {
     return true;
   }
   if (typeof window !== "undefined") {

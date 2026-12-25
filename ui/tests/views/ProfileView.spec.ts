@@ -3,14 +3,14 @@ import ProfileView from '@/views/ProfileView.vue';
 import * as profileService from '@/services/profile';
 import { storeThemePreference, themePreference } from '@/services/theme';
 
-jest.mock('@/services/profile', () => ({
-  getProfile: jest.fn(),
-  updatePreferences: jest.fn(),
-  updatePassword: jest.fn(),
-  revokeOtherSessions: jest.fn(),
-  listTokens: jest.fn(),
-  createToken: jest.fn(),
-  deleteToken: jest.fn(),
+vi.mock('@/services/profile', () => ({
+  getProfile: vi.fn(),
+  updatePreferences: vi.fn(),
+  updatePassword: vi.fn(),
+  revokeOtherSessions: vi.fn(),
+  listTokens: vi.fn(),
+  createToken: vi.fn(),
+  deleteToken: vi.fn(),
 }));
 
 const mockProfile: any = {
@@ -34,29 +34,29 @@ const mockTokens: any[] = [
 
 describe('ProfileView.vue', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
     localStorage.clear();
     themePreference.value = 'system';
-    (profileService.getProfile as jest.Mock).mockResolvedValue({ ...mockProfile });
-    (profileService.listTokens as jest.Mock).mockResolvedValue([...mockTokens]);
-    (profileService.updatePreferences as jest.Mock).mockResolvedValue({ ...mockProfile });
-    (profileService.updatePassword as jest.Mock).mockResolvedValue({ message: 'Success' });
-    (profileService.revokeOtherSessions as jest.Mock).mockResolvedValue({
+    (profileService.getProfile as ReturnType<typeof vi.fn>).mockResolvedValue({ ...mockProfile });
+    (profileService.listTokens as ReturnType<typeof vi.fn>).mockResolvedValue([...mockTokens]);
+    (profileService.updatePreferences as ReturnType<typeof vi.fn>).mockResolvedValue({ ...mockProfile });
+    (profileService.updatePassword as ReturnType<typeof vi.fn>).mockResolvedValue({ message: 'Success' });
+    (profileService.revokeOtherSessions as ReturnType<typeof vi.fn>).mockResolvedValue({
       message: 'Other sessions revoked successfully',
       revokedCount: 2,
     });
-    (profileService.createToken as jest.Mock).mockResolvedValue({
+    (profileService.createToken as ReturnType<typeof vi.fn>).mockResolvedValue({
       token: { id: 'tok2', name: 'CI', scopes: ['read'] },
       rawSecret: 'wud_secret123',
     });
-    (profileService.deleteToken as jest.Mock).mockResolvedValue(undefined);
+    (profileService.deleteToken as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
   });
 
   it('loads profile and tokens on mount', async () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -72,7 +72,7 @@ describe('ProfileView.vue', () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -86,7 +86,7 @@ describe('ProfileView.vue', () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -99,14 +99,14 @@ describe('ProfileView.vue', () => {
   });
 
   it('shows the system theme preference from the profile', async () => {
-    (profileService.getProfile as jest.Mock).mockResolvedValue({
+    (profileService.getProfile as ReturnType<typeof vi.fn>).mockResolvedValue({
       ...mockProfile,
       preferences: { theme: 'system' },
     });
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -117,14 +117,14 @@ describe('ProfileView.vue', () => {
   });
 
   it('applies and saves the profile theme preference when loading', async () => {
-    (profileService.getProfile as jest.Mock).mockResolvedValue({
+    (profileService.getProfile as ReturnType<typeof vi.fn>).mockResolvedValue({
       ...mockProfile,
       preferences: { theme: 'system' },
     });
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -139,7 +139,7 @@ describe('ProfileView.vue', () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -155,7 +155,7 @@ describe('ProfileView.vue', () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -170,11 +170,11 @@ describe('ProfileView.vue', () => {
   });
 
   it('submits password change with revokeTokens enabled and reloads tokens', async () => {
-    (profileService.listTokens as jest.Mock).mockResolvedValue([]);
+    (profileService.listTokens as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -196,7 +196,7 @@ describe('ProfileView.vue', () => {
   });
 
   it('signs out other active sessions and closes dialog', async () => {
-    const emit = jest.fn();
+    const emit = vi.fn();
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
@@ -218,7 +218,7 @@ describe('ProfileView.vue', () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });
@@ -244,7 +244,7 @@ describe('ProfileView.vue', () => {
     const wrapper = mount(ProfileView, {
       global: {
         provide: {
-          eventBus: { emit: jest.fn() },
+          eventBus: { emit: vi.fn() },
         },
       },
     });

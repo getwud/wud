@@ -4,19 +4,19 @@ import * as serverService from '@/services/server';
 import * as logService from '@/services/log';
 import * as storeService from '@/services/store';
 
-jest.mock('@/services/server', () => ({
-  getServer: jest.fn(),
-  getServerIcon: jest.fn(() => 'mdi-connection'),
+vi.mock('@/services/server', () => ({
+  getServer: vi.fn(),
+  getServerIcon: vi.fn(() => 'mdi-connection'),
 }));
 
-jest.mock('@/services/log', () => ({
-  getLog: jest.fn(),
-  getLogIcon: jest.fn(() => 'mdi-bug'),
+vi.mock('@/services/log', () => ({
+  getLog: vi.fn(),
+  getLogIcon: vi.fn(() => 'mdi-bug'),
 }));
 
-jest.mock('@/services/store', () => ({
-  getStore: jest.fn(),
-  getStoreIcon: jest.fn(() => 'mdi-file-multiple'),
+vi.mock('@/services/store', () => ({
+  getStore: vi.fn(),
+  getStoreIcon: vi.fn(() => 'mdi-file-multiple'),
 }));
 
 const mockServer = {
@@ -47,12 +47,12 @@ describe('ConfigurationServerView.vue', () => {
   let mockClipboard: any;
 
   beforeEach(() => {
-    (serverService.getServer as jest.Mock).mockResolvedValue(mockServer);
-    (logService.getLog as jest.Mock).mockResolvedValue(mockLog);
-    (storeService.getStore as jest.Mock).mockResolvedValue(mockStore);
+    (serverService.getServer as ReturnType<typeof vi.fn>).mockResolvedValue(mockServer);
+    (logService.getLog as ReturnType<typeof vi.fn>).mockResolvedValue(mockLog);
+    (storeService.getStore as ReturnType<typeof vi.fn>).mockResolvedValue(mockStore);
 
     mockClipboard = {
-      writeText: jest.fn().mockResolvedValue(undefined),
+      writeText: vi.fn().mockResolvedValue(undefined),
     };
     Object.assign(navigator, {
       clipboard: mockClipboard,
@@ -114,7 +114,7 @@ describe('ConfigurationServerView.vue', () => {
   });
 
   it('copies value to clipboard and emits notification', async () => {
-    const emitMock = jest.fn();
+    const emitMock = vi.fn();
     const wrapper = mount(ConfigurationServerView, {
       global: {
         mocks: {

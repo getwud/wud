@@ -2,8 +2,8 @@ import { mount, flushPromises } from "@vue/test-utils";
 import ContainerTriggers from "@/components/ContainerTriggers.vue";
 import * as containerService from "@/services/container";
 
-jest.mock("@/services/container", () => ({
-  getContainerTriggers: jest.fn(),
+vi.mock("@/services/container", () => ({
+  getContainerTriggers: vi.fn(),
 }));
 
 describe("ContainerTriggers.vue", () => {
@@ -52,11 +52,11 @@ describe("ContainerTriggers.vue", () => {
   };
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
   });
 
   it("fetches triggers on creation for the initial container", async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue(triggersA);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(triggersA);
 
     const wrapper = mount(ContainerTriggers, {
       ...mountOptions,
@@ -78,7 +78,7 @@ describe("ContainerTriggers.vue", () => {
     const pendingPromise = new Promise((resolve) => {
       resolvePromise = resolve;
     });
-    (containerService.getContainerTriggers as jest.Mock).mockReturnValue(pendingPromise);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockReturnValue(pendingPromise);
 
     const wrapper = mount(ContainerTriggers, {
       ...mountOptions,
@@ -98,7 +98,7 @@ describe("ContainerTriggers.vue", () => {
   });
 
   it("displays empty message when container has no triggers", async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue([]);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue([]);
 
     const wrapper = mount(ContainerTriggers, {
       ...mountOptions,
@@ -114,7 +114,7 @@ describe("ContainerTriggers.vue", () => {
   });
 
   it("re-fetches triggers when container prop changes to a different container", async () => {
-    (containerService.getContainerTriggers as jest.Mock)
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(triggersA)
       .mockResolvedValueOnce(triggersB);
 
@@ -145,7 +145,7 @@ describe("ContainerTriggers.vue", () => {
   });
 
   it("does not re-fetch triggers if container prop is updated with same id", async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue(triggersA);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(triggersA);
 
     const wrapper = mount(ContainerTriggers, {
       ...mountOptions,
@@ -166,7 +166,7 @@ describe("ContainerTriggers.vue", () => {
   });
 
   it("clears triggers when container prop is updated without an id", async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue(triggersA);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(triggersA);
 
     const wrapper = mount(ContainerTriggers, {
       ...mountOptions,
@@ -188,7 +188,7 @@ describe("ContainerTriggers.vue", () => {
   });
 
   it("handles getContainerTriggers error gracefully", async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockRejectedValue(
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockRejectedValue(
       new Error("Network Error")
     );
 

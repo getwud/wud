@@ -319,7 +319,7 @@ describe("services/version", () => {
     });
 
     it("preserves result.created dateTime fallback when no tag or digest is present", () => {
-      const customDateTime = jest.fn(() => "2026-11-20 10:00:00");
+      const customDateTime = vi.fn(() => "2026-11-20 10:00:00");
       const formatted = formatNewVersion(
         {
           image: { created: "2026-11-01T00:00:00Z" },
@@ -335,7 +335,7 @@ describe("services/version", () => {
     });
 
     it("respects custom shortDigestLength and custom short filter", () => {
-      const customShort = jest.fn((v: string, len: number) => `${v.substring(0, len)}...`);
+      const customShort = vi.fn((v: string, len: number) => `${v.substring(0, len)}...`);
       const formatted = formatNewVersion(
         {
           image: { tag: { value: "latest" } },

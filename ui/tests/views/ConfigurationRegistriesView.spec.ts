@@ -2,10 +2,10 @@ import { mount } from '@vue/test-utils';
 import ConfigurationRegistriesView from '@/views/ConfigurationRegistriesView.vue';
 import * as registryService from '@/services/registry';
 
-jest.mock('@/services/registry', () => ({
-  getAllRegistries: jest.fn(),
-  getRegistryIcon: jest.fn(() => 'mdi-database-search'),
-  getRegistryProviderIcon: jest.fn(() => 'si-docker'),
+vi.mock('@/services/registry', () => ({
+  getAllRegistries: vi.fn(),
+  getRegistryIcon: vi.fn(() => 'mdi-database-search'),
+  getRegistryProviderIcon: vi.fn(() => 'si-docker'),
 }));
 
 const mockRegistries = [
@@ -25,7 +25,7 @@ const mockRegistries = [
 
 describe('ConfigurationRegistriesView.vue', () => {
   beforeEach(() => {
-    (registryService.getAllRegistries as jest.Mock).mockResolvedValue(mockRegistries);
+    (registryService.getAllRegistries as ReturnType<typeof vi.fn>).mockResolvedValue(mockRegistries);
   });
 
   it('renders table and handles search filtering', async () => {
@@ -78,7 +78,7 @@ describe('ConfigurationRegistriesView.vue', () => {
         configuration: { url: 'https://hub.docker.com' },
       },
     ];
-    (registryService.getAllRegistries as jest.Mock).mockResolvedValue(customRegistries);
+    (registryService.getAllRegistries as ReturnType<typeof vi.fn>).mockResolvedValue(customRegistries);
 
     const wrapper = mount(ConfigurationRegistriesView);
     const vm = wrapper.vm as any;
