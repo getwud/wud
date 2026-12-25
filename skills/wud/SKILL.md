@@ -140,12 +140,20 @@ The JSON output contract is byte-compatible with `GET /api/containers`.
    curl -fsS -H "Authorization: Bearer $WUD_TOKEN" \
      "http://localhost:3000/api/containers?watcher=local&stack=media"
 
+   # Inspect container check and update history (1-200 entries, default 50)
+   curl -fsS -H "Authorization: Bearer $WUD_TOKEN" \
+     "http://localhost:3000/api/containers/<id>/history?limit=20"
+
    # Inspect configured watchers, registries, and triggers
    curl -fsS -H "Authorization: Bearer $WUD_TOKEN" "http://localhost:3000/api/watchers"
    curl -fsS -H "Authorization: Bearer $WUD_TOKEN" "http://localhost:3000/api/registries"
    curl -fsS -H "Authorization: Bearer $WUD_TOKEN" "http://localhost:3000/api/triggers"
    ```
-4. **Triggering an async refresh (requires `rw`/`admin` role + `write` scope)**:
+4. **Built-in Stateless MCP Server (`/mcp`)**:
+   - Enable with `WUD_MCP_ENABLED=true` (optional `WUD_MCP_MODE=readonly`, `WUD_MCP_RATELIMIT=60`, `WUD_MCP_ALLOWED_ORIGINS=...`).
+   - Connect any Streamable HTTP MCP client (Claude Code, Cursor, Antigravity, Home Assistant, or `mcp-remote`) to `http://localhost:3000/mcp` with `Authorization: Bearer wud_...` (read-only token recommended; browser cookies are rejected).
+   - Provides read-only tools (`get_update_summary`, `list_containers`, `get_container`, `get_container_history`, `list_watchers`, `list_triggers`, `list_registries`), `wud://*` resources, and triage/planning/diagnosis prompts.
+5. **Triggering an async refresh (requires `rw`/`admin` role + `write` scope)**:
    ```bash
    # Returns 202 Accepted with { "status": "started", "jobId": "..." }
    curl -fsS -X POST -H "Authorization: Bearer $WUD_WRITE_TOKEN" \

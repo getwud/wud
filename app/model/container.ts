@@ -117,6 +117,7 @@ export interface ContainerImage {
     variant?: string;
     created?: string;
     version?: string;
+    revision?: string;
     /**
      * Upstream (base) image to look up in the registry instead of the
      * container's own image. Set for locally built images that declare their
@@ -179,6 +180,7 @@ export interface ContainerResult {
     /** When the watcher first saw this exact result (tag + digest). */
     detectedAt?: string;
     version?: string;
+    revision?: string;
     link?: string;
     changelogUrl?: string;
     preloaded?: boolean;
@@ -389,6 +391,7 @@ const schema = joi.object({
             variant: joi.string(),
             created: joi.string().isoDate(),
             version: joi.string().optional().allow(null, ''),
+            revision: joi.string().max(128).optional().allow(null, ''),
             upstream: joi
                 .object({
                     ref: joi.string().min(1).required(),
@@ -412,6 +415,7 @@ const schema = joi.object({
         created: joi.string().isoDate(),
         detectedAt: joi.string().isoDate(),
         version: joi.string(),
+        revision: joi.string().max(128).optional().allow(null, ''),
         link: httpUriSchema.optional().allow(''),
         changelogUrl: httpUriSchema.optional().allow(''),
         preloaded: joi.boolean().optional(),
@@ -486,7 +490,121 @@ export const OCI_SOURCE_LABEL = 'org.opencontainers.image.source';
 export const LEGACY_VCS_URL_LABEL = 'org.label-schema.vcs-url';
 export const OCI_DOCUMENTATION_LABEL = 'org.opencontainers.image.documentation';
 export const OCI_URL_LABEL = 'org.opencontainers.image.url';
+export const OCI_REVISION_LABEL = 'org.opencontainers.image.revision';
 export const OCI_UPSTREAM_LABEL_KEYS = [OCI_SOURCE_LABEL, LEGACY_VCS_URL_LABEL];
+
+export interface ForgeInfo {
+    provider: 'github' | 'gitlab' | 'codeberg';
+    repoUrl: string;
+    releasesUrl: string;
+    compareUrlTemplate: (fromRev: string, toRev: string) => string;
+}
+
+const MAX_OCI_REVISION_LENGTH = 128;
+const FORGE_SEGMENT_REGEX = /^[a-zA-Z0-9._-]+$/;
+
+/**
+ * Sanitize an untrusted OCI revision value (e.g. `org.opencontainers.image.revision`).
+ * Rejects non-strings, empty values, ASCII control characters, and values > 128 chars.
+ */
+export function sanitizeOciRevision(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed.length > MAX_OCI_REVISION_LENGTH) {
+        return undefined;
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+            return undefined;
+        }
+    }
+    return trimmed;
+}
+
+/**
+ * Derive forge metadata from a clean repository root URL on GitHub, GitLab (including subgroups), or Codeberg.
+ * Returns undefined for non-forge URLs or non-root paths (e.g. /releases, /blob, /tree, query params, fragments).
+ */
+export function deriveForgeInfo(rawUrl: unknown): ForgeInfo | undefined {
+    const sanitized = sanitizeHttpUrl(rawUrl, { stripGitSuffix: true });
+    if (!sanitized) {
+        return undefined;
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(sanitized);
+    } catch {
+        return undefined;
+    }
+    if (parsed.search !== '' || parsed.hash !== '' || parsed.port !== '') {
+        return undefined;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+    if (segments.length < 2) {
+        return undefined;
+    }
+    if (
+        segments.some(
+            (segment) =>
+                segment === '.' ||
+                segment === '..' ||
+                !FORGE_SEGMENT_REGEX.test(segment),
+        )
+    ) {
+        return undefined;
+    }
+
+    if (host === 'github.com') {
+        if (segments.length !== 2) {
+            return undefined;
+        }
+        const [owner, repo] = segments;
+        const repoUrl = `https://github.com/${owner}/${repo}`;
+        return {
+            provider: 'github',
+            repoUrl,
+            releasesUrl: `${repoUrl}/releases`,
+            compareUrlTemplate: (fromRev: string, toRev: string) =>
+                `${repoUrl}/compare/${encodeURIComponent(fromRev)}...${encodeURIComponent(toRev)}`,
+        };
+    }
+
+    if (host === 'gitlab.com') {
+        if (segments.includes('-')) {
+            return undefined;
+        }
+        const repoPath = segments.join('/');
+        const repoUrl = `https://gitlab.com/${repoPath}`;
+        return {
+            provider: 'gitlab',
+            repoUrl,
+            releasesUrl: `${repoUrl}/-/releases`,
+            compareUrlTemplate: (fromRev: string, toRev: string) =>
+                `${repoUrl}/-/compare/${encodeURIComponent(fromRev)}...${encodeURIComponent(toRev)}`,
+        };
+    }
+
+    if (host === 'codeberg.org') {
+        if (segments.length !== 2) {
+            return undefined;
+        }
+        const [owner, repo] = segments;
+        const repoUrl = `https://codeberg.org/${owner}/${repo}`;
+        return {
+            provider: 'codeberg',
+            repoUrl,
+            releasesUrl: `${repoUrl}/releases`,
+            compareUrlTemplate: (fromRev: string, toRev: string) =>
+                `${repoUrl}/compare/${encodeURIComponent(fromRev)}...${encodeURIComponent(toRev)}`,
+        };
+    }
+
+    return undefined;
+}
 
 function getFirstLabel(
     labels: Record<string, string> | undefined,
@@ -775,6 +893,9 @@ export function renderLinkTemplate(
         if (containerParam.result.version !== undefined) {
             result.version = containerParam.result.version;
         }
+        if (containerParam.result.revision !== undefined) {
+            result.revision = containerParam.result.revision;
+        }
         if (containerParam.result.changelogUrl !== undefined) {
             result.changelogUrl = containerParam.result.changelogUrl;
         }
@@ -860,15 +981,59 @@ export function resolveContainerMetadata(container: Container): Container {
         container.labels = labels;
     }
 
-    // 2. changelogUrl resolution
+    // 2. upstreamUrl resolution (resolved before changelogUrl to enable deterministic forge releases fallback)
+    const containerIdentifier = container.name || container.id;
+    const explicitUpstream =
+        getFirstLabel(labels, UPSTREAM_LABEL_KEYS) ||
+        (typeof container.upstreamUrl === 'string' &&
+        container.upstreamUrl.trim() !== ''
+            ? container.upstreamUrl.trim()
+            : undefined);
+    let resolvedUpstream: string | undefined;
+    if (explicitUpstream) {
+        resolvedUpstream = renderLinkTemplate(explicitUpstream, container);
+        if (resolvedUpstream && !isValidUri(resolvedUpstream)) {
+            log.warn(
+                `Invalid upstream URL "${resolvedUpstream}" for container ${containerIdentifier}, ignoring`,
+            );
+            resolvedUpstream = undefined;
+        }
+    } else {
+        resolvedUpstream = getFirstValidOciUrl(
+            labels,
+            OCI_UPSTREAM_LABEL_KEYS,
+            containerIdentifier,
+            { stripGitSuffix: true },
+        );
+        if (!resolvedUpstream) {
+            const ociUrlCandidate = getFirstValidOciUrl(
+                labels,
+                [OCI_URL_LABEL],
+                containerIdentifier,
+                { stripGitSuffix: true },
+            );
+            if (ociUrlCandidate && deriveForgeInfo(ociUrlCandidate)) {
+                resolvedUpstream = ociUrlCandidate;
+            }
+        }
+    }
+    container.upstreamUrl = resolvedUpstream || undefined;
+
+    // 3. changelogUrl resolution
     const rawChangelog =
         getFirstLabel(labels, CHANGELOG_LABEL_KEYS) || container.changelogUrl;
     let resolvedChangelog = renderLinkTemplate(rawChangelog, container);
     if (resolvedChangelog && !isValidUri(resolvedChangelog)) {
         log.warn(
-            `Invalid changelog URL "${resolvedChangelog}" for container ${container.name || container.id}, ignoring`,
+            `Invalid changelog URL "${resolvedChangelog}" for container ${containerIdentifier}, ignoring`,
         );
         resolvedChangelog = undefined;
+    }
+    if (!resolvedChangelog && !rawChangelog && container.upstreamUrl) {
+        const forgeInfo = deriveForgeInfo(container.upstreamUrl);
+        if (forgeInfo && isValidUri(forgeInfo.releasesUrl)) {
+            resolvedChangelog = forgeInfo.releasesUrl;
+        }
     }
     container.changelogUrl = resolvedChangelog || undefined;
 
@@ -906,33 +1071,6 @@ export function resolveContainerMetadata(container: Container): Container {
             container.result.link = undefined;
         }
     }
-
-    // 3. upstreamUrl resolution
-    const containerIdentifier = container.name || container.id;
-    const explicitUpstream =
-        getFirstLabel(labels, UPSTREAM_LABEL_KEYS) ||
-        (typeof container.upstreamUrl === 'string' &&
-        container.upstreamUrl.trim() !== ''
-            ? container.upstreamUrl.trim()
-            : undefined);
-    let resolvedUpstream: string | undefined;
-    if (explicitUpstream) {
-        resolvedUpstream = renderLinkTemplate(explicitUpstream, container);
-        if (resolvedUpstream && !isValidUri(resolvedUpstream)) {
-            log.warn(
-                `Invalid upstream URL "${resolvedUpstream}" for container ${containerIdentifier}, ignoring`,
-            );
-            resolvedUpstream = undefined;
-        }
-    } else {
-        resolvedUpstream = getFirstValidOciUrl(
-            labels,
-            OCI_UPSTREAM_LABEL_KEYS,
-            containerIdentifier,
-            { stripGitSuffix: true },
-        );
-    }
-    container.upstreamUrl = resolvedUpstream || undefined;
 
     // 4. documentationUrl resolution
     const explicitDoc =

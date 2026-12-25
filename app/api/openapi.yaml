@@ -497,6 +497,45 @@ paths:
                 '404':
                     description: Not Found
             x-eov-operation-handler: app
+    '/api/containers/{id}/history':
+        get:
+            tags:
+                - Containers
+            summary: Get container check and update history
+            operationId: getContainerHistory
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                      type: string
+                - in: query
+                  name: limit
+                  required: false
+                  description: Maximum number of history entries to return (1-200, default 50).
+                  schema:
+                      type: integer
+                      minimum: 1
+                      maximum: 200
+                      default: 50
+            responses:
+                '200':
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    $ref: '#/components/schemas/ContainerHistoryEntry'
+                '400':
+                    description: Invalid limit parameter
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                '404':
+                    description: Container not found
+            x-eov-operation-handler: app
     '/api/containers/{id}/watch':
         post:
             tags:
@@ -1474,11 +1513,11 @@ components:
                 changelogUrl:
                     type: string
                     format: uri
-                    description: Changelog or release notes URL resolved from explicit WUD labels (`wud.link.changelog`).
+                    description: Changelog or release notes URL resolved from explicit WUD labels (`wud.link.changelog`), or deterministically derived from a clean GitHub, GitLab, or Codeberg `upstreamUrl` repository root when absent.
                 upstreamUrl:
                     type: string
                     format: uri
-                    description: Upstream source repository URL resolved from explicit WUD labels (`wud.link.upstream`), or auto-discovered from `org.opencontainers.image.source` or `org.label-schema.vcs-url` (with trailing `.git` stripped).
+                    description: Upstream source repository URL resolved from explicit WUD labels (`wud.link.upstream`), or auto-discovered from `org.opencontainers.image.source`, `org.label-schema.vcs-url`, or `org.opencontainers.image.url` (only when it is a clean GitHub, GitLab, or Codeberg repository root; trailing `.git` stripped).
                 stack:
                     type: string
                     description: Docker Compose project / stack name
@@ -1537,6 +1576,10 @@ components:
                                 `wud.version.source` selects a static image label, environment
                                 setting or verified stable SemVer tag alias (`tag:semver`).
                                 The version stays unset if the selection cannot be verified.
+                        revision:
+                            type: string
+                            maxLength: 128
+                            description: Source control revision (for example a Git commit SHA) extracted from the installed image's `org.opencontainers.image.revision` OCI label.
                         upstream:
                             type: object
                             description: |
@@ -1649,6 +1692,10 @@ components:
                                 selector, images whose label is a floating value such as `latest` or
                                 `nightly` report that value verbatim, so compare `created` against the
                                 local `image.created` in that case.
+                        revision:
+                            type: string
+                            maxLength: 128
+                            description: Source control revision extracted from the remote image config's `org.opencontainers.image.revision` OCI label when the remote config blob is fetched.
                         detectedAt:
                             type: string
                             format: date-time
@@ -1684,6 +1731,59 @@ components:
                 - name
                 - watcher
                 - image
+        ContainerHistoryEntry:
+            type: object
+            properties:
+                id:
+                    type: integer
+                containerId:
+                    type: string
+                tag:
+                    type: string
+                digest:
+                    type: string
+                created:
+                    type: string
+                detectedAt:
+                    type: string
+                    format: date-time
+                version:
+                    type: string
+                revision:
+                    type: string
+                link:
+                    type: string
+                candidates:
+                    type: object
+                    properties:
+                        major:
+                            type: string
+                        minor:
+                            type: string
+                        patch:
+                            type: string
+                preloaded:
+                    type: boolean
+                updateAvailable:
+                    type: boolean
+                updateKind:
+                    type: string
+                    enum: [tag, digest, unknown]
+                localValue:
+                    type: string
+                remoteValue:
+                    type: string
+                semverDiff:
+                    type: string
+                errorMessage:
+                    type: string
+                checkedAt:
+                    type: string
+                    format: date-time
+            required:
+                - id
+                - containerId
+                - updateAvailable
         ErrorResponse:
             type: object
             properties:

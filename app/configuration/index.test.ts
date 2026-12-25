@@ -408,3 +408,77 @@ test('watcher tag filters preserve JSON escaping through __FILE and environment 
         fs.rmSync(directory, { recursive: true });
     }
 });
+
+describe('getMcpConfiguration', () => {
+    const savedMcpVars: Record<string, string | undefined> = {};
+    const mcpKeys = [
+        'WUD_MCP_ENABLED',
+        'WUD_MCP_MODE',
+        'WUD_MCP_RATELIMIT',
+        'WUD_MCP_ALLOWED_ORIGINS',
+        'WUD_MCP_ALLOWEDORIGINS',
+    ];
+
+    beforeEach(() => {
+        for (const key of mcpKeys) {
+            savedMcpVars[key] = (configuration.wudEnvVars as any)[key];
+            delete (configuration.wudEnvVars as any)[key];
+        }
+    });
+
+    afterEach(() => {
+        for (const key of mcpKeys) {
+            if (savedMcpVars[key] === undefined) {
+                delete (configuration.wudEnvVars as any)[key];
+            } else {
+                (configuration.wudEnvVars as any)[key] = savedMcpVars[key];
+            }
+        }
+    });
+
+    test('returns safe defaults when unset', () => {
+        expect(configuration.getMcpConfiguration()).toEqual({
+            enabled: false,
+            mode: 'readonly',
+            ratelimit: 60,
+            allowedOrigins: [],
+        });
+    });
+
+    test('parses WUD_MCP_ENABLED, WUD_MCP_MODE, WUD_MCP_RATELIMIT, and WUD_MCP_ALLOWED_ORIGINS', () => {
+        (configuration.wudEnvVars as any).WUD_MCP_ENABLED = 'true';
+        (configuration.wudEnvVars as any).WUD_MCP_MODE = 'MANAGE';
+        (configuration.wudEnvVars as any).WUD_MCP_RATELIMIT = '120';
+        (configuration.wudEnvVars as any).WUD_MCP_ALLOWED_ORIGINS =
+            'https://a.example.com, https://b.example.com, https://a.example.com';
+
+        expect(configuration.getMcpConfiguration()).toEqual({
+            enabled: true,
+            mode: 'manage',
+            ratelimit: 120,
+            allowedOrigins: ['https://a.example.com', 'https://b.example.com'],
+        });
+    });
+
+    test('supports WUD_MCP_ALLOWEDORIGINS alias and ratelimit=0', () => {
+        (configuration.wudEnvVars as any).WUD_MCP_ENABLED = 'true';
+        (configuration.wudEnvVars as any).WUD_MCP_RATELIMIT = '0';
+        (configuration.wudEnvVars as any).WUD_MCP_ALLOWEDORIGINS = '*';
+
+        expect(configuration.getMcpConfiguration()).toEqual({
+            enabled: true,
+            mode: 'readonly',
+            ratelimit: 0,
+            allowedOrigins: ['*'],
+        });
+    });
+
+    test('throws on invalid mode or negative ratelimit', () => {
+        (configuration.wudEnvVars as any).WUD_MCP_MODE = 'invalid';
+        expect(() => configuration.getMcpConfiguration()).toThrow();
+
+        delete (configuration.wudEnvVars as any).WUD_MCP_MODE;
+        (configuration.wudEnvVars as any).WUD_MCP_RATELIMIT = '-5';
+        expect(() => configuration.getMcpConfiguration()).toThrow();
+    });
+});

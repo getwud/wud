@@ -8,7 +8,12 @@ import axios, {
 import log from '../log';
 import Component, { ComponentConfiguration } from '../registry/Component';
 import { getSummaryTags } from '../prometheus/registry';
-import { Container, ContainerImage } from '../model/container';
+import {
+    Container,
+    ContainerImage,
+    OCI_REVISION_LABEL,
+    sanitizeOciRevision,
+} from '../model/container';
 import { getImageVersion } from '../model/versionSource';
 import {
     CONFIG_LIMIT,
@@ -76,6 +81,7 @@ export interface RegistryManifest {
 export interface RegistryImageConfig {
     created?: string;
     version?: string;
+    revision?: string;
 }
 
 /**
@@ -1497,6 +1503,9 @@ export class Registry extends Component {
                 CONFIG_LIMIT,
                 descriptor,
             );
+            const revision = sanitizeOciRevision(
+                blob?.config?.Labels?.[OCI_REVISION_LABEL],
+            );
             return {
                 created:
                     typeof blob?.created === 'string' &&
@@ -1508,12 +1517,16 @@ export class Registry extends Component {
                     matchesPlatform(image, blob)
                         ? getImageVersion(selection.source, blob.config)
                         : undefined,
+                ...(revision !== undefined ? { revision } : {}),
             };
         }
         const configBlob = data as RegistryConfigBlobResponse;
 
         const rawVersion =
             configBlob?.config?.Labels?.['org.opencontainers.image.version'];
+        const revision = sanitizeOciRevision(
+            configBlob?.config?.Labels?.[OCI_REVISION_LABEL],
+        );
         const imageConfig: RegistryImageConfig = {
             created: configBlob?.created || undefined,
             // Images built with `ARG VERSION` + `LABEL ...version=$VERSION` and no
@@ -1523,6 +1536,7 @@ export class Registry extends Component {
                 typeof rawVersion === 'string' && rawVersion.trim() !== ''
                     ? rawVersion.trim()
                     : undefined,
+            ...(revision !== undefined ? { revision } : {}),
         };
         this.log.debug(
             `Image config found with [created=${imageConfig.created}, version=${imageConfig.version}]`,

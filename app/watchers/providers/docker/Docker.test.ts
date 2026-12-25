@@ -8621,7 +8621,9 @@ describe('Docker Watcher', () => {
                     .mock.calls[0][0];
                 expect(updated.upstreamUrl).toBe('https://github.com/org/repo');
                 expect(updated.documentationUrl).toBe('https://docs.org.io/');
-                expect(updated.changelogUrl).toBeUndefined();
+                expect(updated.changelogUrl).toBe(
+                    'https://github.com/org/repo/releases',
+                );
                 expect(updated.link).toBe('https://docs.org.io/');
             });
 
@@ -8672,7 +8674,9 @@ describe('Docker Watcher', () => {
                     .mock.calls[0][0];
                 expect(updated.upstreamUrl).toBe('https://github.com/org/repo');
                 expect(updated.documentationUrl).toBeUndefined();
-                expect(updated.changelogUrl).toBeUndefined();
+                expect(updated.changelogUrl).toBe(
+                    'https://github.com/org/repo/releases',
+                );
                 expect(updated.link).toBe('https://github.com/org/repo');
             });
 
@@ -10152,6 +10156,43 @@ describe('Docker Watcher', () => {
             );
             expect(updated.delayStrategy).toBe('latest');
             expect(storeContainer.updateContainer).toHaveBeenCalled();
+        });
+
+        test('extracts sanitized org.opencontainers.image.revision from image inspect metadata', async () => {
+            await docker.register('watcher', 'docker', 'test', {});
+            const containerModule = await import('../../../model/container');
+            (containerModule.validate as jest.Mock).mockImplementation(
+                (c) => c,
+            );
+            storeContainer.getContainer.mockReturnValue(undefined);
+            mockImage.inspect.mockResolvedValue({
+                Id: 'sha256:rev123',
+                Architecture: 'amd64',
+                Os: 'linux',
+                Created: '2026-01-01T00:00:00Z',
+                RepoDigests: [],
+                Config: {
+                    Labels: {
+                        'org.opencontainers.image.revision':
+                            '  1234567890abcdef  ',
+                    },
+                },
+            });
+
+            const rawContainer = {
+                Id: 'container-rev-1',
+                Names: ['/app-rev'],
+                Image: 'org/app:1.0.0',
+                ImageID: 'sha256:rev123',
+                State: 'running',
+                Labels: { 'wud.watch': 'true' },
+            };
+
+            const created = await docker.addImageDetailsToContainer(
+                rawContainer,
+                { sanitizedLabels: rawContainer.Labels },
+            );
+            expect(created.image.revision).toBe('1234567890abcdef');
         });
     });
 });
