@@ -18,7 +18,7 @@ WUD includes a built-in, **stateless Streamable HTTP MCP server** (protocol vers
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `WUD_MCP_ENABLED` | `false` | Set to `true` to mount the embedded MCP endpoint at `POST /mcp`. |
-| `WUD_MCP_MODE` | `readonly` | Controls exposed tool capabilities (`readonly`, `manage`, `full`). Phase 2 exposes read-only inspection tools. |
+| `WUD_MCP_MODE` | `readonly` | Controls the maximum exposed tool tier: `readonly` (inspection only), `manage` (adds watch & snooze management), or `full` (adds trigger execution with `dryRun: true` by default). |
 | `WUD_MCP_RATELIMIT` | `60` | Maximum MCP requests per 60-second window per token/user/IP. Set to `0` to disable. |
 | `WUD_MCP_ALLOWED_ORIGINS` | *(same-origin only)* | Optional comma-separated list of allowed `Origin` headers for browser-based MCP clients (or `*` to allow all). Requests without an `Origin` header (CLI/desktop clients) are always allowed. |
 
@@ -38,8 +38,10 @@ services:
 - **Stateless Authentication Only**: Browser session cookies (`connect.sid`) are strictly rejected on `/mcp` to prevent CSRF. Clients must send an `Authorization` header:
   - **Recommended**: a dedicated **`ro`** user or **`read`-scoped** Personal API Token (`Authorization: Bearer wud_...`) created in **My Profile → Personal API Tokens** (or `POST /api/profile/tokens`).
   - OIDC `Bearer` access tokens and HTTP `Basic` credentials are also supported when configured.
+- **Defense-in-Depth RBAC & Scopes**: Write tools (`manage` and `full` tiers) require **both** the server `WUD_MCP_MODE` to allow the tier **and** an authenticated caller with `rw` or `admin` role plus a `write`-scoped Personal API Token (or OIDC/Basic write credentials). Callers with a `ro` role or a `read`-only token never see write tools in `tools/list` and are refused if they invoke them directly.
+- **Safe-by-Default Trigger Execution (`dryRun: true`)**: Both `run_container_trigger` and `run_batch_trigger` default to `dryRun: true`, returning a full eligibility preview (snooze state, cool-down state, upstream-tracking refusal, and resolved rollback configuration) with zero side effects. Triggers must also be explicitly associated with the target container(s) (`wud.trigger.include` / `exclude`), and concurrent operations on the same targets are prevented by in-flight locks.
 - **Origin Validation & Rate Limiting**: Cross-origin browser requests are blocked unless explicitly allowlisted via `WUD_MCP_ALLOWED_ORIGINS`, and requests are rate-limited per API token/user.
-- **Secret Masking**: Watcher, registry, and trigger configurations returned by MCP tools and resources always pass through WUD's secret-masking layer.
+- **Secret Masking & Structured Audit Logs**: Watcher, registry, and trigger configurations returned by MCP tools and resources always pass through WUD's secret-masking layer, and every MCP request is logged with structured audit metadata (`user`, `role`, `tokenId`, `tool`, `dryRun`, `targetIds`, `triggerId`, `overrideCooldown`) without logging raw secrets or container labels.
 
 ### Client Configuration Examples
 
@@ -116,6 +118,17 @@ claude mcp add --transport http wud http://localhost:3000/mcp \
 - `list_watchers` — Configured watchers (secrets masked).
 - `list_triggers` — Configured triggers (secrets masked) with `supportsBatch`, `supportsSimulation`, and `isMutating` capability flags.
 - `list_registries` — Configured registries (secrets masked).
+
+#### Tools (`manage` Mode — Requires `rw`/`admin` + `write` Scope)
+
+- `run_watch` — Trigger a fresh update check globally, for a specific watcher (`watcher`), or for a single container (`containerId`, mutually exclusive with `watcher`). Supports synchronous execution (`async: false`, default) and deduplicated background execution (`async: true`).
+- `snooze_container` — Snooze updates for a container (`id`) using a relative `duration` (e.g. `"24h"`, `"7d"`) or a future epoch timestamp `until` (mutually exclusive), with optional `version` (defaults to `result.tag` or `result.digest`).
+- `unsnooze_container` — Clear an active snooze for a container (`id`).
+
+#### Tools (`full` Mode — Requires `rw`/`admin` + `write` Scope)
+
+- `run_container_trigger` — Preview (`dryRun: true`, default) or execute (`dryRun: false`) an associated trigger (`triggerType`, `triggerName`) for a single container (`containerId`), with optional `overrideCooldown` (default `false`). Refuses unassociated triggers, snoozed containers, active cool-downs (unless overridden), and pull-based triggers on upstream-tracked local images.
+- `run_batch_trigger` — Preview (`dryRun: true`, default) or execute (`dryRun: false`) a batch-capable trigger (`triggerType`, `triggerName`) across 1–100 containers (`containerIds`), partitioning targets into `eligible` and `skipped` with reasons, with optional `overrideCooldown` (default `false`).
 
 #### Resources
 

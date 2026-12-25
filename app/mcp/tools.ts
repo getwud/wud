@@ -2,26 +2,49 @@ import joi from 'joi';
 import { byString, byValues } from 'sort-es';
 import { mapComponentsToList } from '../api/component';
 import { McpMode } from '../configuration';
-import { Container } from '../model/container';
+import logger from '../log';
+import { Container, parseDurationMs } from '../model/container';
 import * as registry from '../registry';
 import * as storeContainer from '../store/container';
 import { ApiTokenScope } from '../store/token';
 import { getAssociatedTriggerIds } from '../triggers/associatedTriggers';
+import {
+    RollbackConfig,
+    resolveRollbackConfig,
+} from '../triggers/providers/docker/rollback';
 import Trigger from '../triggers/providers/Trigger';
+import {
+    PULL_BASED_TRIGGER_TYPES,
+    getUpstreamRefusalReason,
+} from '../triggers/providers/upstream';
+import {
+    ContainerNotFoundInWatcherError,
+    WatcherNotFoundError,
+    findWatcherByNameOrId,
+    findWatcherForContainer,
+    isWatchActive,
+    runSyncWatch,
+    startAsyncWatch,
+    watchSingleContainer,
+} from '../watchers/watchOperations';
 import { hasMcpScope } from './auth';
 import {
     buildUpdateSummary,
     formatCompactContainer,
     normalizeHistoryRows,
 } from './formatters';
+import { mcpLocks } from './locks';
 import {
     JSON_RPC_INVALID_PARAMS,
+    McpAuthenticatedUser,
     McpContext,
     McpProtocolError,
     McpToolAnnotations,
     McpToolCallResult,
     McpToolDefinition,
 } from './types';
+
+const log = logger.child({ component: 'mcp.tools' });
 
 export const MCP_MODE_RANK: Record<McpMode, number> = {
     readonly: 1,
@@ -197,6 +220,177 @@ const getContainerHistorySchema = joi.object({
     id: joi.string().trim().min(1).required(),
     limit: joi.number().integer().min(1).max(200).default(20),
 });
+
+const runWatchSchema = joi
+    .object({
+        watcher: joi.string().trim().min(1).optional(),
+        containerId: joi.string().trim().min(1).optional(),
+        async: joi.boolean().default(false),
+    })
+    .nand('watcher', 'containerId')
+    .default({});
+
+const snoozeContainerSchema = joi
+    .object({
+        id: joi.string().trim().min(1).required(),
+        duration: joi
+            .string()
+            .trim()
+            .min(1)
+            .custom((value: string, helpers: joi.CustomHelpers) => {
+                const ms = parseDurationMs(value);
+                if (ms === undefined || ms <= 0) {
+                    return helpers.error('any.invalid');
+                }
+                return value;
+            }, 'positive duration')
+            .optional(),
+        until: joi
+            .number()
+            .integer()
+            .custom((value: number, helpers: joi.CustomHelpers) => {
+                if (value <= Date.now()) {
+                    return helpers.error('number.greater', {
+                        limit: Date.now(),
+                    });
+                }
+                return value;
+            }, 'future timestamp')
+            .optional(),
+        version: joi.string().trim().min(1).optional(),
+    })
+    .nand('duration', 'until');
+
+const unsnoozeContainerSchema = joi.object({
+    id: joi.string().trim().min(1).required(),
+});
+
+const runContainerTriggerSchema = joi.object({
+    containerId: joi.string().trim().min(1).required(),
+    triggerType: joi.string().trim().min(1).required(),
+    triggerName: joi.string().trim().min(1).required(),
+    dryRun: joi.boolean().default(true),
+    overrideCooldown: joi.boolean().default(false),
+});
+
+const runBatchTriggerSchema = joi.object({
+    containerIds: joi
+        .array()
+        .items(joi.string().trim().min(1))
+        .min(1)
+        .max(100)
+        .required(),
+    triggerType: joi.string().trim().min(1).required(),
+    triggerName: joi.string().trim().min(1).required(),
+    dryRun: joi.boolean().default(true),
+    overrideCooldown: joi.boolean().default(false),
+});
+
+interface TriggerContainerPreview {
+    containerId: string;
+    containerName: string;
+    watcher: string;
+    stack?: string;
+    currentTag?: string;
+    targetTag?: string;
+    currentDigest?: string;
+    targetDigest?: string;
+    semverDiff?: string;
+    eligible: boolean;
+    blockedReason?: string;
+    isSnoozed: boolean;
+    isCoolingDown: boolean;
+    overrideCooldown: boolean;
+    rollback?: RollbackConfig;
+}
+
+function getRegisteredTrigger(triggerId: string): Trigger | undefined {
+    const triggers = (registry.getState().trigger || {}) as Record<
+        string,
+        Trigger
+    >;
+    return Object.prototype.hasOwnProperty.call(triggers, triggerId)
+        ? triggers[triggerId]
+        : undefined;
+}
+
+function resolveTriggerRollbackPreview(
+    container: Container,
+    trigger: Trigger,
+): RollbackConfig | undefined {
+    if (trigger.type !== 'docker' && trigger.type !== 'dockercompose') {
+        return undefined;
+    }
+    const config = trigger.configuration || {};
+    return resolveRollbackConfig(container, {
+        rollback: config.rollback === true,
+        rollbackwindow:
+            typeof config.rollbackwindow === 'number'
+                ? config.rollbackwindow
+                : 300_000,
+        rollbackinterval:
+            typeof config.rollbackinterval === 'number'
+                ? config.rollbackinterval
+                : 10_000,
+        rollbackgrace:
+            typeof config.rollbackgrace === 'number'
+                ? config.rollbackgrace
+                : 10_000,
+    });
+}
+
+function evaluateTriggerEligibility(
+    container: Container,
+    trigger: Trigger,
+    overrideCooldown: boolean,
+): TriggerContainerPreview {
+    const isSnoozed = Boolean(container.isSnoozed);
+    const isCoolingDown = Boolean(container.isCoolingDown);
+    const hasPendingUpdate = overrideCooldown
+        ? Boolean(container.updateAvailable) || isCoolingDown
+        : Boolean(container.updateAvailable);
+
+    let blockedReason: string | undefined;
+    if (isSnoozed) {
+        blockedReason = container.snoozedVersion
+            ? `Container "${container.name}" is snoozed for version "${container.snoozedVersion}".`
+            : `Container "${container.name}" is currently snoozed.`;
+    } else if (isCoolingDown && !overrideCooldown) {
+        blockedReason = container.coolingDownUntil
+            ? `Container "${container.name}" is in cool-down until ${new Date(container.coolingDownUntil).toISOString()}. Pass overrideCooldown: true to bypass.`
+            : `Container "${container.name}" is in cool-down. Pass overrideCooldown: true to bypass.`;
+    } else if (!hasPendingUpdate) {
+        blockedReason = `Container "${container.name}" has no pending update available.`;
+    } else if (PULL_BASED_TRIGGER_TYPES.includes(trigger.type)) {
+        const upstreamRefusal = getUpstreamRefusalReason(
+            container,
+            trigger.type,
+        );
+        if (upstreamRefusal) {
+            blockedReason = upstreamRefusal;
+        }
+    }
+
+    const rollback = resolveTriggerRollbackPreview(container, trigger);
+
+    return {
+        containerId: container.id,
+        containerName: container.name,
+        watcher: container.watcher,
+        stack: container.stack,
+        currentTag: container.image?.tag?.value,
+        targetTag: container.result?.tag,
+        currentDigest: container.image?.digest?.value,
+        targetDigest: container.result?.digest,
+        semverDiff: container.updateKind?.semverDiff,
+        eligible: blockedReason === undefined,
+        blockedReason,
+        isSnoozed,
+        isCoolingDown,
+        overrideCooldown,
+        rollback,
+    };
+}
 
 const MCP_TOOLS: RegisteredMcpTool[] = [
     {
@@ -590,6 +784,726 @@ const MCP_TOOLS: RegisteredMcpTool[] = [
         schema: emptyArgsSchema,
         handler: () => toJsonTextResult(listFormattedRegistries()),
     },
+    {
+        definition: {
+            name: 'run_watch',
+            description:
+                'Trigger a fresh container update check across all watchers, a specific watcher, or a single container. Supports synchronous (default) and asynchronous execution with deduplication.',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    watcher: {
+                        type: 'string',
+                        description:
+                            'Optional watcher ID (e.g. "docker.local", "kubernetes.prod") or shorthand watcher name. Cannot be combined with containerId.',
+                    },
+                    containerId: {
+                        type: 'string',
+                        description:
+                            'Optional single container ID to check. Cannot be combined with watcher.',
+                    },
+                    async: {
+                        type: 'boolean',
+                        default: false,
+                        description:
+                            'Run the watch asynchronously in the background and return immediately with a jobId.',
+                    },
+                },
+                additionalProperties: false,
+            },
+            annotations: {
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: true,
+            },
+        },
+        requiredMode: 'manage',
+        requiredScope: 'write',
+        schema: runWatchSchema,
+        handler: async (args, context) => {
+            const watcherRef = args.watcher as string | undefined;
+            const containerId = args.containerId as string | undefined;
+            const isAsync = Boolean(args.async);
+
+            if (context.audit) {
+                context.audit.async = isAsync;
+                if (watcherRef) {
+                    context.audit.watcher = watcherRef;
+                }
+                if (containerId) {
+                    context.audit.targetIds = [containerId];
+                }
+            }
+
+            if (containerId) {
+                const container = storeContainer.getContainer(containerId);
+                if (!container) {
+                    return toErrorResult(
+                        `Container not found for id "${containerId}".`,
+                    );
+                }
+
+                const lockKey = `watch:container:${containerId}`;
+                if (isAsync) {
+                    const watcher = findWatcherForContainer(container);
+                    if (!watcher) {
+                        return toErrorResult(
+                            `No provider found for container "${containerId}" and provider "${container.watcher}".`,
+                        );
+                    }
+                    if (!mcpLocks.tryAcquire([lockKey])) {
+                        return toJsonTextResult({
+                            status: 'started',
+                            scope: 'container',
+                            containerId,
+                            deduplicated: true,
+                        });
+                    }
+                    (async () => {
+                        try {
+                            await watchSingleContainer(container);
+                        } catch (err: unknown) {
+                            const message =
+                                err instanceof Error
+                                    ? err.message
+                                    : String(err);
+                            log.error(
+                                `Error in background container watch (${containerId}): ${message}`,
+                            );
+                        } finally {
+                            mcpLocks.release([lockKey]);
+                        }
+                    })();
+                    return toJsonTextResult({
+                        status: 'started',
+                        scope: 'container',
+                        containerId,
+                        deduplicated: false,
+                    });
+                }
+
+                try {
+                    const lockResult = await mcpLocks.withLocks([lockKey], () =>
+                        watchSingleContainer(container),
+                    );
+                    if (!lockResult.acquired) {
+                        return toErrorResult(
+                            `Watch already in progress for container "${containerId}".`,
+                        );
+                    }
+                    return toJsonTextResult({
+                        status: 'completed',
+                        scope: 'container',
+                        containerId,
+                        changed: lockResult.value.changed,
+                        container: formatCompactContainer(
+                            lockResult.value.container,
+                        ),
+                    });
+                } catch (err: unknown) {
+                    if (
+                        err instanceof WatcherNotFoundError ||
+                        err instanceof ContainerNotFoundInWatcherError
+                    ) {
+                        return toErrorResult(err.message);
+                    }
+                    const message =
+                        err instanceof Error ? err.message : String(err);
+                    return toErrorResult(
+                        `Error watching container "${containerId}": ${message}`,
+                    );
+                }
+            }
+
+            if (watcherRef) {
+                const resolved = findWatcherByNameOrId(watcherRef);
+                if (resolved.status !== 'found') {
+                    return toErrorResult(resolved.message);
+                }
+                const watcherId =
+                    typeof resolved.watcher.getId === 'function'
+                        ? resolved.watcher.getId()
+                        : resolved.id;
+                const scopeKey = `watcher:${watcherId}`;
+                if (context.audit) {
+                    context.audit.watcher = watcherId;
+                }
+
+                if (isAsync) {
+                    const result = startAsyncWatch(
+                        [resolved.watcher],
+                        scopeKey,
+                    );
+                    return toJsonTextResult({
+                        status: result.status,
+                        scope: 'watcher',
+                        watcher: watcherId,
+                        jobId: result.jobId,
+                        deduplicated: result.deduplicated,
+                    });
+                }
+
+                if (isWatchActive(scopeKey)) {
+                    return toErrorResult(
+                        `Watch already in progress for watcher "${watcherId}".`,
+                    );
+                }
+
+                try {
+                    const lockResult = await mcpLocks.withLocks(
+                        [`watch:${scopeKey}`],
+                        () => runSyncWatch([resolved.watcher], scopeKey),
+                    );
+                    if (!lockResult.acquired) {
+                        return toErrorResult(
+                            `Watch already in progress for watcher "${watcherId}".`,
+                        );
+                    }
+                    const containers = storeContainer.getContainers({
+                        watcher: resolved.watcher.name,
+                    });
+                    return toJsonTextResult({
+                        status: 'completed',
+                        scope: 'watcher',
+                        watcher: watcherId,
+                        summary: buildUpdateSummary(containers),
+                    });
+                } catch (err: unknown) {
+                    const message =
+                        err instanceof Error ? err.message : String(err);
+                    return toErrorResult(
+                        `Error watching watcher "${watcherId}": ${message}`,
+                    );
+                }
+            }
+
+            const watchers = Object.values(registry.getState().watcher || {});
+            const scopeKey = 'all';
+
+            if (isAsync) {
+                const result = startAsyncWatch(watchers, scopeKey);
+                return toJsonTextResult({
+                    status: result.status,
+                    scope: 'all',
+                    watchersCount: watchers.length,
+                    jobId: result.jobId,
+                    deduplicated: result.deduplicated,
+                });
+            }
+
+            if (isWatchActive(scopeKey)) {
+                return toErrorResult('A global watch is already in progress.');
+            }
+
+            try {
+                const lockResult = await mcpLocks.withLocks(['watch:all'], () =>
+                    runSyncWatch(watchers, scopeKey),
+                );
+                if (!lockResult.acquired) {
+                    return toErrorResult(
+                        'A global watch is already in progress.',
+                    );
+                }
+                return toJsonTextResult({
+                    status: 'completed',
+                    scope: 'all',
+                    watchersCount: watchers.length,
+                    summary: buildUpdateSummary(storeContainer.getContainers()),
+                });
+            } catch (err: unknown) {
+                const message =
+                    err instanceof Error ? err.message : String(err);
+                return toErrorResult(`Error watching containers: ${message}`);
+            }
+        },
+    },
+    {
+        definition: {
+            name: 'snooze_container',
+            description:
+                'Snooze update notifications and triggers for a container until a future timestamp, for a relative duration, or until a newer version is released.',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    id: {
+                        type: 'string',
+                        description: 'Container ID to snooze.',
+                    },
+                    duration: {
+                        type: 'string',
+                        description:
+                            'Optional positive duration string (e.g. "24h", "7d", "1w"). Cannot be combined with until.',
+                    },
+                    until: {
+                        type: 'integer',
+                        description:
+                            'Optional future epoch timestamp in milliseconds. Cannot be combined with duration.',
+                    },
+                    version: {
+                        type: 'string',
+                        description:
+                            'Optional candidate version/tag/digest to snooze. Defaults to the container result tag or digest.',
+                    },
+                },
+                required: ['id'],
+                additionalProperties: false,
+            },
+            annotations: {
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false,
+            },
+        },
+        requiredMode: 'manage',
+        requiredScope: 'write',
+        schema: snoozeContainerSchema,
+        handler: (args, context) => {
+            const id = args.id as string;
+            const duration = args.duration as string | undefined;
+            const until = args.until as number | undefined;
+            const version = args.version as string | undefined;
+
+            if (context.audit) {
+                context.audit.targetIds = [id];
+            }
+
+            const container = storeContainer.getContainer(id);
+            if (!container) {
+                return toErrorResult(`Container not found for id "${id}".`);
+            }
+
+            const targetVersion =
+                version || container.result?.tag || container.result?.digest;
+            if (!targetVersion) {
+                return toErrorResult(
+                    `No candidate version to snooze for container "${id}". Provide an explicit "version" or wait for an available update.`,
+                );
+            }
+
+            let resolvedUntil: number | undefined;
+            if (duration) {
+                const durationMs = parseDurationMs(duration);
+                if (durationMs === undefined || durationMs <= 0) {
+                    return toErrorResult(
+                        `Invalid snooze duration "${duration}".`,
+                    );
+                }
+                resolvedUntil = Date.now() + durationMs;
+            } else if (until !== undefined) {
+                resolvedUntil = until;
+            }
+
+            const updated = storeContainer.snoozeContainer(
+                id,
+                targetVersion,
+                resolvedUntil,
+            );
+            return toJsonTextResult({
+                snoozed: true,
+                container: formatCompactContainer(updated),
+            });
+        },
+    },
+    {
+        definition: {
+            name: 'unsnooze_container',
+            description:
+                'Clear an active snooze on a container so pending updates surface again.',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    id: {
+                        type: 'string',
+                        description: 'Container ID to unsnooze.',
+                    },
+                },
+                required: ['id'],
+                additionalProperties: false,
+            },
+            annotations: {
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false,
+            },
+        },
+        requiredMode: 'manage',
+        requiredScope: 'write',
+        schema: unsnoozeContainerSchema,
+        handler: (args, context) => {
+            const id = args.id as string;
+            if (context.audit) {
+                context.audit.targetIds = [id];
+            }
+
+            const container = storeContainer.getContainer(id);
+            if (!container) {
+                return toErrorResult(`Container not found for id "${id}".`);
+            }
+
+            const updated = storeContainer.unsnoozeContainer(id);
+            return toJsonTextResult({
+                snoozed: false,
+                container: formatCompactContainer(updated),
+            });
+        },
+    },
+    {
+        definition: {
+            name: 'run_container_trigger',
+            description:
+                'Preview (dryRun: true, default) or execute (dryRun: false) an associated trigger for a single container. Enforces trigger association, snooze, cool-down, upstream-tracking refusal, and concurrency locking.',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    containerId: {
+                        type: 'string',
+                        description: 'Target container ID.',
+                    },
+                    triggerType: {
+                        type: 'string',
+                        description:
+                            'Trigger type (e.g. "docker", "dockercompose", "discord").',
+                    },
+                    triggerName: {
+                        type: 'string',
+                        description: 'Configured trigger name.',
+                    },
+                    dryRun: {
+                        type: 'boolean',
+                        default: true,
+                        description:
+                            'When true (default), returns an execution preview with zero side effects. Set false to execute.',
+                    },
+                    overrideCooldown: {
+                        type: 'boolean',
+                        default: false,
+                        description:
+                            'When true, bypasses an active update cool-down window.',
+                    },
+                },
+                required: ['containerId', 'triggerType', 'triggerName'],
+                additionalProperties: false,
+            },
+            annotations: {
+                readOnlyHint: false,
+                destructiveHint: true,
+                idempotentHint: false,
+                openWorldHint: true,
+            },
+        },
+        requiredMode: 'full',
+        requiredScope: 'write',
+        schema: runContainerTriggerSchema,
+        handler: async (args, context) => {
+            const containerId = args.containerId as string;
+            const triggerType = args.triggerType as string;
+            const triggerName = args.triggerName as string;
+            const dryRun = args.dryRun !== false;
+            const overrideCooldown = Boolean(args.overrideCooldown);
+            const triggerId = `${triggerType}.${triggerName}`;
+
+            if (context.audit) {
+                context.audit.dryRun = dryRun;
+                context.audit.targetIds = [containerId];
+                context.audit.triggerId = triggerId;
+                context.audit.overrideCooldown = overrideCooldown;
+            }
+
+            const container = storeContainer.getContainer(containerId);
+            if (!container) {
+                return toErrorResult(
+                    `Container not found for id "${containerId}".`,
+                );
+            }
+
+            const trigger = getRegisteredTrigger(triggerId);
+            if (!trigger) {
+                return toErrorResult(`Trigger not found: "${triggerId}".`);
+            }
+
+            const associatedTriggerIds = getAssociatedTriggerIds(container);
+            if (!associatedTriggerIds.has(triggerId)) {
+                return toErrorResult(
+                    `Trigger "${triggerId}" is not associated with container "${containerId}".`,
+                );
+            }
+
+            const isMutating =
+                typeof trigger.isMutating === 'function'
+                    ? trigger.isMutating()
+                    : false;
+            const preview = evaluateTriggerEligibility(
+                container,
+                trigger,
+                overrideCooldown,
+            );
+
+            if (dryRun) {
+                return toJsonTextResult({
+                    dryRun: true,
+                    executed: false,
+                    triggerId,
+                    triggerType,
+                    triggerName,
+                    isMutating,
+                    canExecute: preview.eligible,
+                    blockedReason: preview.blockedReason,
+                    preview,
+                });
+            }
+
+            if (!preview.eligible) {
+                return toErrorResult(
+                    `Cannot execute trigger "${triggerId}" for container "${containerId}": ${preview.blockedReason}`,
+                );
+            }
+
+            const lockKey = isMutating
+                ? `mutating:container:${containerId}`
+                : `trigger:${triggerId}:container:${containerId}`;
+
+            try {
+                const lockResult = await mcpLocks.withLocks(
+                    [lockKey],
+                    async () => {
+                        if (overrideCooldown) {
+                            container.overrideCooldown = true;
+                        }
+                        await trigger.trigger(container);
+                    },
+                );
+
+                if (!lockResult.acquired) {
+                    return toErrorResult(
+                        `Another operation is already in progress for container "${containerId}".`,
+                    );
+                }
+
+                return toJsonTextResult({
+                    dryRun: false,
+                    executed: true,
+                    triggerId,
+                    triggerType,
+                    triggerName,
+                    isMutating,
+                    canExecute: true,
+                    preview,
+                });
+            } catch (err: unknown) {
+                const message =
+                    err instanceof Error ? err.message : String(err);
+                return toErrorResult(
+                    `Error executing trigger "${triggerId}" for container "${containerId}": ${message}`,
+                );
+            }
+        },
+    },
+    {
+        definition: {
+            name: 'run_batch_trigger',
+            description:
+                'Preview (dryRun: true, default) or execute (dryRun: false) a batch-capable trigger across multiple containers in a single atomic batch.',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    containerIds: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        minItems: 1,
+                        maxItems: 100,
+                        description:
+                            'List of target container IDs (1-100, automatically deduplicated).',
+                    },
+                    triggerType: {
+                        type: 'string',
+                        description:
+                            'Batch-capable trigger type (e.g. "dockercompose", "discord").',
+                    },
+                    triggerName: {
+                        type: 'string',
+                        description: 'Configured trigger name.',
+                    },
+                    dryRun: {
+                        type: 'boolean',
+                        default: true,
+                        description:
+                            'When true (default), previews eligible and skipped containers with zero side effects. Set false to execute.',
+                    },
+                    overrideCooldown: {
+                        type: 'boolean',
+                        default: false,
+                        description:
+                            'When true, bypasses active update cool-down windows.',
+                    },
+                },
+                required: ['containerIds', 'triggerType', 'triggerName'],
+                additionalProperties: false,
+            },
+            annotations: {
+                readOnlyHint: false,
+                destructiveHint: true,
+                idempotentHint: false,
+                openWorldHint: true,
+            },
+        },
+        requiredMode: 'full',
+        requiredScope: 'write',
+        schema: runBatchTriggerSchema,
+        handler: async (args, context) => {
+            const rawIds = args.containerIds as string[];
+            const containerIds = [...new Set(rawIds)];
+            const triggerType = args.triggerType as string;
+            const triggerName = args.triggerName as string;
+            const dryRun = args.dryRun !== false;
+            const overrideCooldown = Boolean(args.overrideCooldown);
+            const triggerId = `${triggerType}.${triggerName}`;
+
+            if (context.audit) {
+                context.audit.dryRun = dryRun;
+                context.audit.targetIds = containerIds;
+                context.audit.triggerId = triggerId;
+                context.audit.overrideCooldown = overrideCooldown;
+            }
+
+            const trigger = getRegisteredTrigger(triggerId);
+            if (!trigger) {
+                return toErrorResult(`Trigger not found: "${triggerId}".`);
+            }
+
+            if (
+                typeof trigger.supportsBatch !== 'function' ||
+                !trigger.supportsBatch()
+            ) {
+                return toErrorResult(
+                    `Trigger "${triggerId}" does not support batch execution.`,
+                );
+            }
+
+            const containers: Container[] = [];
+            const missingIds: string[] = [];
+            for (const id of containerIds) {
+                const container = storeContainer.getContainer(id);
+                if (container) {
+                    containers.push(container);
+                } else {
+                    missingIds.push(id);
+                }
+            }
+            if (missingIds.length > 0) {
+                return toErrorResult(
+                    `Container(s) not found: ${missingIds.join(', ')}.`,
+                );
+            }
+
+            const unassociatedIds = containers
+                .filter((c) => !getAssociatedTriggerIds(c).has(triggerId))
+                .map((c) => c.id);
+            if (unassociatedIds.length > 0) {
+                return toErrorResult(
+                    `Trigger "${triggerId}" is not associated with container(s): ${unassociatedIds.join(', ')}.`,
+                );
+            }
+
+            const isMutating =
+                typeof trigger.isMutating === 'function'
+                    ? trigger.isMutating()
+                    : false;
+
+            const eligibleContainers: Container[] = [];
+            const eligiblePreviews: TriggerContainerPreview[] = [];
+            const skippedPreviews: TriggerContainerPreview[] = [];
+
+            for (const container of containers) {
+                const preview = evaluateTriggerEligibility(
+                    container,
+                    trigger,
+                    overrideCooldown,
+                );
+                if (preview.eligible) {
+                    eligibleContainers.push(container);
+                    eligiblePreviews.push(preview);
+                } else {
+                    skippedPreviews.push(preview);
+                }
+            }
+
+            if (dryRun) {
+                return toJsonTextResult({
+                    dryRun: true,
+                    executed: false,
+                    triggerId,
+                    triggerType,
+                    triggerName,
+                    isMutating,
+                    canExecute: eligibleContainers.length > 0,
+                    counts: {
+                        requested: containerIds.length,
+                        eligible: eligiblePreviews.length,
+                        skipped: skippedPreviews.length,
+                    },
+                    eligible: eligiblePreviews,
+                    skipped: skippedPreviews,
+                });
+            }
+
+            if (eligibleContainers.length === 0) {
+                return toErrorResult(
+                    `No eligible containers to execute trigger "${triggerId}" (${skippedPreviews.length} skipped).`,
+                );
+            }
+
+            const lockKeys = eligibleContainers.map((c) =>
+                isMutating
+                    ? `mutating:container:${c.id}`
+                    : `trigger:${triggerId}:container:${c.id}`,
+            );
+
+            try {
+                const lockResult = await mcpLocks.withLocks(
+                    lockKeys,
+                    async () => {
+                        if (overrideCooldown) {
+                            eligibleContainers.forEach((c) => {
+                                c.overrideCooldown = true;
+                            });
+                        }
+                        await trigger.triggerBatch(eligibleContainers);
+                    },
+                );
+
+                if (!lockResult.acquired) {
+                    return toErrorResult(
+                        'Another operation is already in progress for one or more target containers.',
+                    );
+                }
+
+                return toJsonTextResult({
+                    dryRun: false,
+                    executed: true,
+                    triggerId,
+                    triggerType,
+                    triggerName,
+                    isMutating,
+                    counts: {
+                        requested: containerIds.length,
+                        eligible: eligiblePreviews.length,
+                        skipped: skippedPreviews.length,
+                    },
+                    eligible: eligiblePreviews,
+                    skipped: skippedPreviews,
+                });
+            } catch (err: unknown) {
+                const message =
+                    err instanceof Error ? err.message : String(err);
+                return toErrorResult(
+                    `Error executing batch trigger "${triggerId}": ${message}`,
+                );
+            }
+        },
+    },
 ];
 
 const TOOLS_BY_NAME = new Map<string, RegisteredMcpTool>(
@@ -597,9 +1511,29 @@ const TOOLS_BY_NAME = new Map<string, RegisteredMcpTool>(
 );
 
 /**
- * List MCP tools available for the configured server mode.
+ * List MCP tools available for the given request context, filtering by both
+ * server mode AND the authenticated caller's RBAC role / API token scope.
  */
-export function listToolsForMode(mode: McpMode): McpToolDefinition[] {
+export function listToolsForContext(context: McpContext): McpToolDefinition[] {
+    const activeRank = MCP_MODE_RANK[context.mode];
+    return MCP_TOOLS.filter(
+        (tool) =>
+            MCP_MODE_RANK[tool.requiredMode] <= activeRank &&
+            hasMcpScope(context.user, tool.requiredScope),
+    ).map((tool) => tool.definition);
+}
+
+/**
+ * List MCP tools available for the configured server mode (and optionally
+ * filtered by caller scope when `user` is supplied).
+ */
+export function listToolsForMode(
+    mode: McpMode,
+    user?: McpAuthenticatedUser,
+): McpToolDefinition[] {
+    if (user) {
+        return listToolsForContext({ mode, user });
+    }
     const activeRank = MCP_MODE_RANK[mode];
     return MCP_TOOLS.filter(
         (tool) => MCP_MODE_RANK[tool.requiredMode] <= activeRank,

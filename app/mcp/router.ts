@@ -132,6 +132,7 @@ export function init(configuration: McpConfiguration): Router {
             const outcome = await dispatchMcpRequest(req.body, {
                 user,
                 mode: configuration.mode,
+                audit: {},
             });
 
             const responseProtocolVersion =
@@ -155,6 +156,7 @@ export function init(configuration: McpConfiguration): Router {
                     status,
                     isError: Boolean(outcome.isError),
                     durationMs,
+                    ...(outcome.audit ?? {}),
                 },
                 'MCP request handled',
             );

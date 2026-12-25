@@ -61,9 +61,19 @@ export interface McpAuthenticatedUser {
     };
 }
 
+export interface McpAuditMetadata {
+    dryRun?: boolean;
+    targetIds?: string[];
+    triggerId?: string;
+    overrideCooldown?: boolean;
+    watcher?: string;
+    async?: boolean;
+}
+
 export interface McpContext {
     user: McpAuthenticatedUser;
     mode: McpMode;
+    audit?: McpAuditMetadata;
 }
 
 export interface McpToolAnnotations {

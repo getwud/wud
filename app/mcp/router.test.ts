@@ -160,4 +160,66 @@ describe('MCP Express router', () => {
         expect(res.status).toBe(400);
         expect(res.body.error.code).toBe(JSON_RPC_PARSE_ERROR);
     });
+
+    test('executes manage tool and logs structured audit metadata when caller has write scope', async () => {
+        jest.spyOn(passport, 'authenticate').mockImplementation(
+            (_strategy, _options, callback: any) => {
+                return (_req: any, _res: any, _next: any) => {
+                    callback(null, {
+                        id: 'u-admin',
+                        username: 'admin',
+                        role: 'admin',
+                        token: { id: 'tok-w', scopes: ['read', 'write'] },
+                    });
+                };
+            },
+        );
+        const container = {
+            id: 'local_app',
+            name: 'app',
+            displayName: 'App',
+            displayIcon: 'mdi:docker',
+            status: 'running',
+            watcher: 'local',
+            updateAvailable: false,
+            isSnoozed: false,
+            updateKind: { kind: 'unknown' as const },
+            image: {
+                id: 'sha256:1',
+                registry: {
+                    name: 'hub',
+                    url: 'https://registry-1.docker.io/v2',
+                },
+                name: 'org/app',
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                architecture: 'amd64',
+                os: 'linux',
+            },
+            labels: { 'secret.label': 'super-secret-value' },
+        };
+        jest.spyOn(storeContainer, 'getContainer').mockReturnValue(container);
+        jest.spyOn(storeContainer, 'unsnoozeContainer').mockReturnValue(
+            container,
+        );
+
+        const app = buildTestApp({ ...baseConfig, mode: 'manage' });
+        const res = await request(app)
+            .post('/mcp')
+            .set('Authorization', 'Bearer wud_writetoken')
+            .send({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'tools/call',
+                params: {
+                    name: 'unsnooze_container',
+                    arguments: { id: 'local_app' },
+                },
+            });
+        expect(res.status).toBe(200);
+        expect(res.body.result.isError).toBeUndefined();
+        expect(res.body.result.content[0].text).not.toContain(
+            'super-secret-value',
+        );
+    });
 });

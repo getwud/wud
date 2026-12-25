@@ -1128,4 +1128,34 @@ describe('API Container', () => {
             expect(watchContainerMock).toHaveBeenCalledWith(k8sContainer);
         });
     });
+
+    describe('watchContainers async delegation', () => {
+        test('deduplicates concurrent POST /watch?async=true requests via shared watchOperations', async () => {
+            let resolveWatch!: () => void;
+            const pendingWatch = new Promise<void>((resolve) => {
+                resolveWatch = resolve;
+            });
+            const watchMock = jest.fn().mockReturnValue(pendingWatch);
+            (registry.getState as jest.Mock).mockReturnValue({
+                watcher: {
+                    'docker.local': {
+                        name: 'local',
+                        watch: watchMock,
+                    },
+                },
+            });
+
+            const first = await request(app).post('/watch?async=true');
+            const second = await request(app).post('/watch?async=true');
+
+            expect(first.status).toBe(202);
+            expect(second.status).toBe(202);
+            expect(first.body.status).toBe('started');
+            expect(second.body.jobId).toBe(first.body.jobId);
+            expect(watchMock).toHaveBeenCalledTimes(1);
+
+            resolveWatch();
+            await new Promise((r) => setImmediate(r));
+        });
+    });
 });

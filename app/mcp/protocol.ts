@@ -1,11 +1,12 @@
 import { getVersion } from '../configuration';
+import { hasMcpScope } from './auth';
 import { getPrompt, listPrompts } from './prompts';
 import {
     listResources,
     listResourceTemplates,
     readResource,
 } from './resources';
-import { callTool, listToolsForMode } from './tools';
+import { callTool, listToolsForContext, MCP_MODE_RANK } from './tools';
 import {
     DEFAULT_MCP_PROTOCOL_VERSION,
     JSON_RPC_INTERNAL_ERROR,
@@ -14,6 +15,7 @@ import {
     JSON_RPC_METHOD_NOT_FOUND,
     JsonRpcId,
     JsonRpcResponse,
+    McpAuditMetadata,
     McpContext,
     McpProtocolError,
     McpProtocolVersion,
@@ -57,6 +59,29 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function buildInitializeInstructions(context: McpContext): string {
+    const parts: string[] = [
+        'Use get_update_summary and list_containers to inspect monitored containers and available updates, and get_container / get_container_history for release notes, compare links, and error history.',
+    ];
+
+    const canWrite = hasMcpScope(context.user, 'write');
+    const modeRank = MCP_MODE_RANK[context.mode];
+
+    if (canWrite && modeRank >= MCP_MODE_RANK.manage) {
+        parts.push(
+            'Use run_watch to refresh update checks and snooze_container / unsnooze_container to manage snoozes.',
+        );
+    }
+
+    if (canWrite && modeRank >= MCP_MODE_RANK.full) {
+        parts.push(
+            'Always preview trigger actions with dryRun: true (the default) using run_container_trigger or run_batch_trigger before executing with dryRun: false.',
+        );
+    }
+
+    return parts.join(' ');
+}
+
 export interface DispatchOutcome {
     response: JsonRpcResponse | null;
     method?: string;
@@ -65,6 +90,7 @@ export interface DispatchOutcome {
     promptName?: string;
     protocolVersion?: McpProtocolVersion;
     isError?: boolean;
+    audit?: McpAuditMetadata;
 }
 
 /**
@@ -176,8 +202,7 @@ export async function dispatchMcpRequest(
                             name: 'wud',
                             version: getVersion(),
                         },
-                        instructions:
-                            'Use get_update_summary and list_containers to inspect monitored containers and available updates, and get_container / get_container_history for release notes, compare links, and error history.',
+                        instructions: buildInitializeInstructions(context),
                     }),
                 };
             }
@@ -192,7 +217,7 @@ export async function dispatchMcpRequest(
                 return {
                     method,
                     response: makeSuccessResponse(id, {
-                        tools: listToolsForMode(context.mode),
+                        tools: listToolsForContext(context),
                     }),
                 };
 
@@ -209,10 +234,15 @@ export async function dispatchMcpRequest(
                     params?.arguments,
                     context,
                 );
+                const audit =
+                    context.audit && Object.keys(context.audit).length > 0
+                        ? context.audit
+                        : undefined;
                 return {
                     method,
                     toolName,
                     isError: Boolean(result.isError),
+                    audit,
                     response: makeSuccessResponse(id, result),
                 };
             }
