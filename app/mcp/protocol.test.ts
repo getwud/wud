@@ -725,4 +725,84 @@ describe('MCP protocol dispatcher', () => {
             );
         });
     });
+
+    describe('Tiered instructions, visibility & audit propagation', () => {
+        const writeUser = {
+            id: 'u-admin',
+            username: 'admin',
+            role: 'admin' as const,
+            token: {
+                id: 't-admin',
+                scopes: ['read' as const, 'write' as const],
+            },
+        };
+
+        test('tailors initialize instructions based on effective capabilities', async () => {
+            const roFull = await dispatchMcpRequest(
+                { jsonrpc: '2.0', id: 1, method: 'initialize' },
+                { ...defaultContext, mode: 'full' },
+            );
+            const roInstructions = (roFull.response as any).result
+                .instructions as string;
+            expect(roInstructions).not.toContain('run_watch');
+            expect(roInstructions).not.toContain('dryRun');
+
+            const manageWrite = await dispatchMcpRequest(
+                { jsonrpc: '2.0', id: 2, method: 'initialize' },
+                { user: writeUser, mode: 'manage' },
+            );
+            const manageInstructions = (manageWrite.response as any).result
+                .instructions as string;
+            expect(manageInstructions).toContain('run_watch');
+            expect(manageInstructions).not.toContain('dryRun');
+
+            const fullWrite = await dispatchMcpRequest(
+                { jsonrpc: '2.0', id: 3, method: 'initialize' },
+                { user: writeUser, mode: 'full' },
+            );
+            const fullInstructions = (fullWrite.response as any).result
+                .instructions as string;
+            expect(fullInstructions).toContain('run_watch');
+            expect(fullInstructions).toContain('dryRun: true');
+        });
+
+        test('tools/list hides write tools from read-only callers even in full mode', async () => {
+            const roList = await dispatchMcpRequest(
+                { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+                { ...defaultContext, mode: 'full' },
+            );
+            expect((roList.response as any).result.tools).toHaveLength(7);
+
+            const writeList = await dispatchMcpRequest(
+                { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+                { user: writeUser, mode: 'full' },
+            );
+            expect((writeList.response as any).result.tools).toHaveLength(12);
+        });
+
+        test('exposes audit metadata on DispatchOutcome for write tool calls', async () => {
+            jest.spyOn(storeContainer, 'getContainer').mockReturnValue(
+                makeContainer(),
+            );
+            jest.spyOn(storeContainer, 'unsnoozeContainer').mockReturnValue(
+                makeContainer({ isSnoozed: false }),
+            );
+
+            const outcome = await dispatchMcpRequest(
+                {
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/call',
+                    params: {
+                        name: 'unsnooze_container',
+                        arguments: { id: 'local_app' },
+                    },
+                },
+                { user: writeUser, mode: 'manage', audit: {} },
+            );
+
+            expect(outcome.isError).toBe(false);
+            expect(outcome.audit).toEqual({ targetIds: ['local_app'] });
+        });
+    });
 });

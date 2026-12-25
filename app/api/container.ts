@@ -3,7 +3,13 @@ import express from 'express';
 import nocache from './nocache';
 import * as storeContainer from '../store/container';
 import * as registry from '../registry';
-import * as event from '../event';
+import {
+    ContainerNotFoundInWatcherError,
+    runSyncWatch,
+    startAsyncWatch,
+    WatcherNotFoundError,
+    watchSingleContainer,
+} from '../watchers/watchOperations';
 import { getServerConfiguration } from '../configuration';
 import { mapComponentsToList } from './component';
 import { getAssociatedTriggerIds } from '../triggers/associatedTriggers';
@@ -133,46 +139,18 @@ export function deleteContainer(req, res) {
  * @param res
  * @returns {Promise<void>}
  */
-let currentWatchJobId = null;
-
 export async function watchContainers(req, res) {
     const isAsync = req.query.async === 'true';
 
     try {
+        const watchers = Object.values(getWatchers());
         if (!isAsync) {
-            await Promise.all(
-                Object.values(getWatchers()).map((watcher) => watcher.watch()),
-            );
+            await runSyncWatch(watchers, 'all');
             return getContainers(req, res);
         }
 
-        if (currentWatchJobId) {
-            return res
-                .status(202)
-                .json({ status: 'started', jobId: currentWatchJobId });
-        }
-
-        currentWatchJobId = require('crypto').randomUUID();
-        const jobId = currentWatchJobId;
-
-        res.status(202).json({ status: 'started', jobId });
-
-        // Run async
-        (async () => {
-            try {
-                await Promise.all(
-                    Object.values(getWatchers()).map((watcher) =>
-                        watcher.watch(),
-                    ),
-                );
-            } catch (err) {
-                log.error(`Error in background watch: ${err.message}`);
-            } finally {
-                if (currentWatchJobId === jobId) {
-                    currentWatchJobId = null;
-                }
-            }
-        })();
+        const { status, jobId } = startAsyncWatch(watchers, 'all');
+        return res.status(202).json({ status, jobId });
     } catch (e) {
         res.status(500).json({
             error: `Error when watching images (${e.message})`,
@@ -385,36 +363,18 @@ export async function watchContainer(req, res) {
 
     const container = storeContainer.getContainer(id);
     if (container) {
-        const watchers = getWatchers();
-        const watcher =
-            watchers[`docker.${container.watcher}`] ||
-            Object.values(watchers).find((w) => w.name === container.watcher);
-        if (!watcher) {
-            res.status(500).json({
-                error: 'Provider not found',
-                message: `No provider found for container ${id} and provider ${container.watcher}`,
-            });
-        } else {
-            try {
-                // Ensure container is still in store
-                // (for cases where it has been removed before running an new watchAll)
-                const containers = await watcher.getContainers();
-                const containerFound = containers.find(
-                    (containerInList) => containerInList.id === container.id,
-                );
-
-                if (!containerFound) {
-                    res.status(404).send();
-                } else {
-                    // Run watchContainer from the Provider
-                    const containerReport =
-                        await watcher.watchContainer(containerFound);
-                    if (containerReport) {
-                        event.emitContainerReports([containerReport]);
-                    }
-                    res.status(200).json(containerReport.container);
-                }
-            } catch (e) {
+        try {
+            const containerReport = await watchSingleContainer(container);
+            res.status(200).json(containerReport.container);
+        } catch (e) {
+            if (e instanceof WatcherNotFoundError) {
+                res.status(500).json({
+                    error: 'Provider not found',
+                    message: `No provider found for container ${id} and provider ${container.watcher}`,
+                });
+            } else if (e instanceof ContainerNotFoundInWatcherError) {
+                res.status(404).send();
+            } else {
                 res.status(500).json({
                     error: 'Watch failed',
                     message: `Error when watching container ${id} (${e.message})`,

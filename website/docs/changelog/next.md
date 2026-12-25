@@ -13,6 +13,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [API] Expose `GET /api/openapi.json` alongside `/api/openapi.yaml` and document Bearer API tokens, `/api/profile/tokens`, `/api/users`, and `POST /api/containers/watch?async=true` in OpenAPI 3.0.3
 - 🚀 [CORE] Add deterministic OCI metadata enrichment: extract `org.opencontainers.image.revision` on local and remote images, fall back `org.opencontainers.image.url` to `upstreamUrl` for clean GitHub/GitLab/Codeberg repositories, and derive default `changelogUrl` release links
 - 🚀 [MCP] Add opt-in embedded stateless MCP server at `/mcp` (`WUD_MCP_ENABLED=true`) with read-only tools, resources, prompts, Origin validation, stateless Bearer/OIDC/Basic auth, and per-token rate limiting
+- 🚀 [MCP] Add `manage` (`run_watch`, `snooze_container`, `unsnooze_container`) and `full` (`run_container_trigger`, `run_batch_trigger` with `dryRun: true` default) MCP write tools with defense-in-depth RBAC/token-scope filtering, concurrency locks, and structured audit logging
 - 🚀 [UI] Default to the system theme (`prefers-color-scheme`) when no theme preference is stored (fixes #1689)
 - 🚀 [WATCHER] Add configurable per-SemVer-kind cool-down delays (`patch`, `minor`, `major`) across Docker, Swarm, Kubernetes, and Nomad watchers (#1667)
 - 🚀 [WATCHER] Add `matured` cool-down strategy (`DELAYSTRATEGY=matured` / `watch.delay.strategy=matured` and `DELAYMAXCANDIDATES`) to offer the newest candidate tag that has already matured (#1685)
