@@ -27,6 +27,7 @@ export function init() {
     const router = express.Router();
     const uiDir = path.join(__dirname, '..', '..', 'ui');
     router.use(express.static(uiDir, { index: false }));
+    router.use('/{*splat}/assets', express.static(path.join(uiDir, 'assets')));
     router.use('/{*splat}/js', express.static(path.join(uiDir, 'js')));
     router.use('/{*splat}/css', express.static(path.join(uiDir, 'css')));
     router.use('/{*splat}/img', express.static(path.join(uiDir, 'img')));

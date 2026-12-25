@@ -2,13 +2,13 @@ import { mount } from "@vue/test-utils";
 import ConfigurationTriggersView from "@/views/ConfigurationTriggersView.vue";
 import * as triggerService from "@/services/trigger";
 
-jest.mock("@/services/trigger", () => ({
-  getAllTriggers: jest.fn(),
-  getTriggerIcon: jest.fn(() => "mdi-bell-ring"),
-  getTriggerProviderIcon: jest.fn((provider: string) =>
+vi.mock("@/services/trigger", () => ({
+  getAllTriggers: vi.fn(),
+  getTriggerIcon: vi.fn(() => "mdi-bell-ring"),
+  getTriggerProviderIcon: vi.fn((provider: string) =>
     provider === "slack" ? "logos:slack-icon" : "mdi-bell-ring"
   ),
-  runTrigger: jest.fn(),
+  runTrigger: vi.fn(),
 }));
 
 const mockTriggers = [
@@ -37,7 +37,7 @@ const mockTriggers = [
 
 describe("ConfigurationTriggersView.vue", () => {
   beforeEach(() => {
-    (triggerService.getAllTriggers as jest.Mock).mockResolvedValue(mockTriggers);
+    (triggerService.getAllTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(mockTriggers);
   });
 
   it("renders table and handles search filtering", async () => {
@@ -122,7 +122,7 @@ describe("ConfigurationTriggersView.vue", () => {
         configuration: {},
       },
     ];
-    (triggerService.getAllTriggers as jest.Mock).mockResolvedValue(customTriggers);
+    (triggerService.getAllTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(customTriggers);
 
     const wrapper = mount(ConfigurationTriggersView);
     const vm = wrapper.vm as any;

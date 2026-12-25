@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils';
 import ContainerDetail from '@/components/ContainerDetail.vue';
 import * as clipboardService from '@/services/clipboard';
 
-jest.mock('@/services/clipboard');
+vi.mock('@/services/clipboard');
 
 describe('ContainerDetail', () => {
   let wrapper: any;
@@ -18,7 +18,7 @@ describe('ContainerDetail', () => {
     if (wrapper) {
       wrapper.unmount();
     }
-    jest.clearAllMocks();
+    vi.clearAllMocks();
   });
 
   it('renders basic container properties', () => {
@@ -128,7 +128,7 @@ describe('ContainerDetail', () => {
   });
 
   it('calls copyToClipboard when copy button is clicked', async () => {
-    (clipboardService.copyToClipboard as jest.Mock).mockResolvedValue(true);
+    (clipboardService.copyToClipboard as ReturnType<typeof vi.fn>).mockResolvedValue(true);
 
     wrapper = mount(ContainerDetail, {
       props: {

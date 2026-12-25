@@ -8,17 +8,23 @@ import {
   setServerConfig,
 } from '@/composables/useItemsPerPage';
 import { updatePreferences } from '@/services/profile';
+import {
+  getAllContainers,
+  deleteContainer,
+  snoozeContainer,
+  unsnoozeContainer,
+} from '@/services/container';
 
-jest.mock('@/services/profile', () => ({
-  updatePreferences: jest.fn(() => Promise.resolve(null)),
+vi.mock('@/services/profile', () => ({
+  updatePreferences: vi.fn(() => Promise.resolve(null)),
 }));
 
 // Mock the container service
-jest.mock('@/services/container', () => ({
-  getAllContainers: jest.fn(),
-  deleteContainer: jest.fn(),
-  snoozeContainer: jest.fn(),
-  unsnoozeContainer: jest.fn(),
+vi.mock('@/services/container', () => ({
+  getAllContainers: vi.fn(),
+  deleteContainer: vi.fn(),
+  snoozeContainer: vi.fn(),
+  unsnoozeContainer: vi.fn(),
 }));
 
 const mockContainers = [
@@ -48,10 +54,9 @@ describe('ContainersView', () => {
   const mainRect = ref({ left: 56 });
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
     resetItemsPerPageState();
-    const { getAllContainers } = require('@/services/container');
-    getAllContainers.mockResolvedValue(mockContainers);
+    (getAllContainers as ReturnType<typeof vi.fn>).mockResolvedValue(mockContainers);
 
     wrapper = mount(ContainersView, {
       global: {
@@ -277,7 +282,7 @@ describe('ContainersView', () => {
   });
 
   it('writes selected update kinds to the query as a comma-separated list', () => {
-    const push = jest.fn();
+    const push = vi.fn();
     const testWrapper = mount(ContainersView, {
       global: {
         provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
@@ -299,7 +304,7 @@ describe('ContainersView', () => {
     ['minor,patch', ['minor', 'patch']],
     ['major', ['major']],
   ])('reads update-kind=%s from the route query', async (queryValue, expected) => {
-    const next = jest.fn();
+    const next = vi.fn();
     await ContainersView.beforeRouteEnter.call(
       ContainersView,
       { query: { 'update-kind': queryValue } },
@@ -535,8 +540,7 @@ describe('ContainersView', () => {
   });
 
   it('deletes container successfully', async () => {
-    const { deleteContainer } = require('@/services/container');
-    deleteContainer.mockResolvedValue();
+    (deleteContainer as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
 
     const containerToDelete = mockContainers[0];
     wrapper.vm.confirmDelete(containerToDelete);
@@ -548,10 +552,9 @@ describe('ContainersView', () => {
   });
 
   it('handles delete container error', async () => {
-    const { deleteContainer } = require('@/services/container');
-    deleteContainer.mockRejectedValue(new Error('Delete failed'));
+    (deleteContainer as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Delete failed'));
 
-    wrapper.vm.$eventBus = { emit: jest.fn() };
+    wrapper.vm.$eventBus = { emit: vi.fn() };
 
     const containerToDelete = mockContainers[0];
     wrapper.vm.confirmDelete(containerToDelete);
@@ -637,8 +640,7 @@ describe('ContainersView', () => {
     });
 
     it('closes drawer when the selected container is deleted', async () => {
-      const { deleteContainer } = require('@/services/container');
-      deleteContainer.mockResolvedValue();
+      (deleteContainer as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
 
       wrapper.vm.openContainerDrawer(mockContainers[0]);
       expect(wrapper.vm.drawerOpen).toBe(true);
@@ -797,7 +799,7 @@ describe('ContainersView', () => {
     });
 
     it('persists itemsPerPage via updatePreferences when changed', async () => {
-      (updatePreferences as jest.Mock).mockResolvedValue({
+      (updatePreferences as ReturnType<typeof vi.fn>).mockResolvedValue({
         id: 'u1',
         username: 'alice',
         role: 'rw',
@@ -820,7 +822,6 @@ describe('ContainersView', () => {
     });
 
     it('executes snooze indefinitely and updates container', async () => {
-      const { snoozeContainer } = require('@/services/container');
       const target = { ...mockContainers[0], result: { tag: '1.2.0' } };
       wrapper.vm.containers = [target];
       wrapper.vm.containerToSnooze = target;
@@ -846,7 +847,6 @@ describe('ContainersView', () => {
     });
 
     it('executes snooze with duration 1_day', async () => {
-      const { snoozeContainer } = require('@/services/container');
       const target = { ...mockContainers[0], result: { tag: '1.2.0' } };
       wrapper.vm.containers = [target];
       wrapper.vm.containerToSnooze = target;
@@ -872,7 +872,6 @@ describe('ContainersView', () => {
     });
 
     it('executes unsnooze and updates container', async () => {
-      const { unsnoozeContainer } = require('@/services/container');
       const target = {
         ...mockContainers[0],
         snoozedVersion: '1.2.0',
@@ -942,8 +941,7 @@ describe('ContainersView', () => {
     });
 
     it('refreshes containers on onContainerUpdated', async () => {
-      const { getAllContainers } = require('@/services/container');
-      getAllContainers.mockClear();
+      (getAllContainers as ReturnType<typeof vi.fn>).mockClear();
 
       await wrapper.vm.onContainerUpdated();
 
@@ -953,8 +951,8 @@ describe('ContainersView', () => {
 
   describe('SSE events', () => {
     it('registers event listeners on mount and unregisters on unmount', () => {
-      const onSpy = jest.spyOn(eventService, 'on');
-      const offSpy = jest.spyOn(eventService, 'off');
+      const onSpy = vi.spyOn(eventService, 'on');
+      const offSpy = vi.spyOn(eventService, 'off');
 
       const testWrapper = mount(ContainersView, {
         global: {
@@ -1048,9 +1046,8 @@ describe('ContainersView', () => {
     });
 
     it('reconciles containers on onSseWatchStop', async () => {
-      const { getAllContainers } = require('@/services/container');
       const refreshed = [{ id: '10', displayName: 'Container 10' }];
-      getAllContainers.mockResolvedValueOnce(refreshed);
+      (getAllContainers as ReturnType<typeof vi.fn>).mockResolvedValueOnce(refreshed);
 
       await wrapper.vm.onSseWatchStop();
       expect(getAllContainers).toHaveBeenCalled();
@@ -1549,7 +1546,7 @@ describe('ContainersView', () => {
     });
 
     it('clears the selection and refreshes after a batch update', async () => {
-      const refreshSpy = jest.spyOn(wrapper.vm, 'refreshContainers').mockResolvedValue(undefined);
+      const refreshSpy = vi.spyOn(wrapper.vm, 'refreshContainers').mockResolvedValue(undefined);
       wrapper.vm.selectedIds = ['a'];
       await wrapper.vm.onBatchUpdated();
       expect(wrapper.vm.selectedIds).toEqual([]);
@@ -1606,8 +1603,8 @@ describe('ContainersView', () => {
     });
 
     it('does not open the drawer when the row click comes from the selection checkbox', () => {
-      const openSpy = jest.spyOn(wrapper.vm, 'openContainerDrawer');
-      const target = { closest: jest.fn(() => ({})) };
+      const openSpy = vi.spyOn(wrapper.vm, 'openContainerDrawer');
+      const target = { closest: vi.fn(() => ({})) };
       wrapper.vm.onRowClick({ target }, { item: stackContainers[0] });
       expect(target.closest).toHaveBeenCalledWith('.v-selection-control');
       expect(openSpy).not.toHaveBeenCalled();

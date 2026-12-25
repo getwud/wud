@@ -11,31 +11,31 @@ const mockRoute = reactive({
   fullPath: '/',
 });
 
-jest.mock('vue-router', () => ({
+vi.mock('vue-router', () => ({
   useRoute: () => mockRoute,
 }));
 
-jest.mock('@/services/auth', () => ({
-  getUser: jest.fn(),
+vi.mock('@/services/auth', () => ({
+  getUser: vi.fn(),
 }));
 
-jest.mock('@/services/server', () => ({
-  getServer: jest.fn(() => Promise.resolve({ configuration: {} })),
+vi.mock('@/services/server', () => ({
+  getServer: vi.fn(() => Promise.resolve({ configuration: {} })),
 }));
 
-jest.mock('@/services/event', () => ({
+vi.mock('@/services/event', () => ({
   eventService: {
-    connect: jest.fn(),
-    disconnect: jest.fn(),
-    on: jest.fn(),
-    off: jest.fn(),
-    reconnect: jest.fn(),
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn(),
+    reconnect: vi.fn(),
     connectionState: { value: 'offline' },
   },
 }));
 
-const mockThemeChange = jest.fn();
-jest.mock('vuetify', () => ({
+const mockThemeChange = vi.fn();
+vi.mock('vuetify', () => ({
   useTheme: () => ({
     global: {
       name: { value: 'light' },
@@ -45,25 +45,25 @@ jest.mock('vuetify', () => ({
 }));
 
 describe('App.vue', () => {
-  let listeners: Record<string, Function[]>;
-  let mockEventBus: { on: jest.Mock; emit: jest.Mock };
+  let listeners: Record<string, ((...args: unknown[]) => void)[]>;
+  let mockEventBus: { on: ReturnType<typeof vi.fn>; emit: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
     resetItemsPerPageState();
     localStorage.clear();
     themePreference.value = 'system';
     mockRoute.name = 'home';
     mockRoute.fullPath = '/';
-    (getUser as jest.Mock).mockResolvedValue(null);
+    (getUser as ReturnType<typeof vi.fn>).mockResolvedValue(null);
 
     listeners = {};
     mockEventBus = {
-      on: jest.fn((event: string, cb: Function) => {
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
         listeners[event] = listeners[event] || [];
         listeners[event].push(cb);
       }),
-      emit: jest.fn((event: string, ...args: any[]) => {
+      emit: vi.fn((event: string, ...args: any[]) => {
         if (listeners[event]) {
           listeners[event].forEach((cb) => cb(...args));
         }
@@ -139,7 +139,7 @@ describe('App.vue', () => {
   });
 
   it('connects eventService when fallback getUser succeeds on non-login route', async () => {
-    (getUser as jest.Mock).mockResolvedValue({ username: 'alice', role: 'ro' });
+    (getUser as ReturnType<typeof vi.fn>).mockResolvedValue({ username: 'alice', role: 'ro' });
     mockRoute.name = 'containers';
 
     const wrapper = createWrapper();

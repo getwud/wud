@@ -6,7 +6,7 @@
     "jsx": "preserve",
     "downlevelIteration": true,
     "importHelpers": true,
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "experimentalDecorators": true,
     "skipLibCheck": true,
     "isolatedModules": true,
@@ -15,8 +15,8 @@
     "sourceMap": true,
     "baseUrl": ".",
     "types": [
-      "webpack-env",
-      "jest",
+      "vite/client",
+      "vitest/globals",
       "node"
     ],
     "paths": {

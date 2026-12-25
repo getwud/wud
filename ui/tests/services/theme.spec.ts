@@ -74,7 +74,7 @@ describe('theme service', () => {
 
   describe('applyThemePreference', () => {
     it('hands the preference to the theme instance', () => {
-      const theme = { change: jest.fn() };
+      const theme = { change: vi.fn() };
       applyThemePreference(theme, 'system');
       expect(theme.change).toHaveBeenCalledWith('system');
     });

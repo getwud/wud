@@ -3,12 +3,12 @@ import TriggerTestDialog from '@/components/TriggerTestDialog.vue';
 import * as triggerService from '@/services/trigger';
 import * as containerService from '@/services/container';
 
-jest.mock('@/services/trigger', () => ({
-  runTrigger: jest.fn(),
+vi.mock('@/services/trigger', () => ({
+  runTrigger: vi.fn(),
 }));
 
-jest.mock('@/services/container', () => ({
-  getAllContainers: jest.fn(),
+vi.mock('@/services/container', () => ({
+  getAllContainers: vi.fn(),
 }));
 
 describe('TriggerTestDialog.vue', () => {
@@ -61,8 +61,8 @@ describe('TriggerTestDialog.vue', () => {
   ];
 
   beforeEach(() => {
-    jest.clearAllMocks();
-    (containerService.getAllContainers as jest.Mock).mockResolvedValue(mockRealContainers);
+    vi.clearAllMocks();
+    (containerService.getAllContainers as ReturnType<typeof vi.fn>).mockResolvedValue(mockRealContainers);
   });
 
   it('renders correctly when opened', () => {
@@ -105,7 +105,7 @@ describe('TriggerTestDialog.vue', () => {
   });
 
   it('calls runTrigger with clean allowlisted mock container without labels when no real container is selected', async () => {
-    (triggerService.runTrigger as jest.Mock).mockResolvedValueOnce({ ok: true });
+    (triggerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
 
     const wrapper = mount(TriggerTestDialog, {
       props: {
@@ -116,7 +116,7 @@ describe('TriggerTestDialog.vue', () => {
 
     await (wrapper.vm as any).executeTrigger();
     expect(triggerService.runTrigger).toHaveBeenCalledTimes(1);
-    const callArg = (triggerService.runTrigger as jest.Mock).mock.calls[0][0];
+    const callArg = (triggerService.runTrigger as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(callArg).toEqual({
       triggerType: 'slack',
       triggerName: 'myslack',
@@ -142,7 +142,7 @@ describe('TriggerTestDialog.vue', () => {
   });
 
   it('pre-fills fields and sends sanitized allowlisted payload without labels or internal store fields when real container is selected', async () => {
-    (triggerService.runTrigger as jest.Mock).mockResolvedValueOnce({ ok: true });
+    (triggerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
 
     const wrapper = mount(TriggerTestDialog, {
       props: {
@@ -167,7 +167,7 @@ describe('TriggerTestDialog.vue', () => {
     await (wrapper.vm as any).executeTrigger();
 
     expect(triggerService.runTrigger).toHaveBeenCalledTimes(1);
-    const callArg = (triggerService.runTrigger as jest.Mock).mock.calls[0][0];
+    const callArg = (triggerService.runTrigger as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(callArg).toEqual({
       triggerType: 'slack',
       triggerName: 'myslack',
@@ -206,7 +206,7 @@ describe('TriggerTestDialog.vue', () => {
   });
 
   it('supports digest update simulation when real container is selected', async () => {
-    (triggerService.runTrigger as jest.Mock).mockResolvedValueOnce({ ok: true });
+    (triggerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true });
 
     const wrapper = mount(TriggerTestDialog, {
       props: {

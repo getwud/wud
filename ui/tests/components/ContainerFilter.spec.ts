@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils';
 import ContainerFilter from '@/components/ContainerFilter.vue';
+import { refreshAllContainers } from '@/services/container';
 
 const mockProps = {
   registries: ['hub', 'ghcr'],
@@ -15,8 +16,8 @@ const mockProps = {
 };
 
 // Mock the container service
-jest.mock('@/services/container', () => ({
-  refreshAllContainers: jest.fn(() => Promise.resolve([]))
+vi.mock('@/services/container', () => ({
+  refreshAllContainers: vi.fn(() => Promise.resolve([]))
 }));
 
 describe('ContainerFilter', () => {
@@ -24,7 +25,8 @@ describe('ContainerFilter', () => {
 
   beforeEach(() => {
     wrapper = mount(ContainerFilter, {
-      props: mockProps
+      props: mockProps,
+      attachTo: document.body,
     });
   });
 
@@ -155,8 +157,7 @@ describe('ContainerFilter', () => {
   });
 
   it('handles refresh all containers action', async () => {
-    const { refreshAllContainers } = require('@/services/container');
-    refreshAllContainers.mockResolvedValue([{ id: 'test' }]);
+    (refreshAllContainers as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: 'test' }]);
 
     await wrapper.vm.refreshAllContainers();
 
@@ -165,15 +166,14 @@ describe('ContainerFilter', () => {
   });
 
   it('handles refresh error gracefully', async () => {
-    jest.useFakeTimers();
-    const { refreshAllContainers } = require('@/services/container');
-    refreshAllContainers.mockRejectedValue(new Error('Network error'));
+    vi.useFakeTimers();
+    (refreshAllContainers as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Network error'));
 
     await wrapper.vm.refreshAllContainers();
 
-    jest.runAllTimers();
+    vi.runAllTimers();
     expect(wrapper.vm.isRefreshing).toBe(false);
-    jest.useRealTimers();
+    vi.useRealTimers();
   });
 
   it('updates local state when props change', async () => {

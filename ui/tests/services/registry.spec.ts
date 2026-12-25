@@ -1,11 +1,11 @@
 import { getRegistryProviderIcon, getAllRegistries } from '@/services/registry';
 
 // Mock fetch globally
-global.fetch = jest.fn();
+global.fetch = vi.fn();
 
 describe('Registry Service', () => {
   beforeEach(() => {
-    (fetch as jest.Mock).mockClear();
+    (fetch as ReturnType<typeof vi.fn>).mockClear();
   });
 
   describe('getRegistryProviderIcon', () => {
@@ -47,7 +47,7 @@ describe('Registry Service', () => {
           configuration: { icon: 'logos:gitlab' },
         },
       ];
-      (fetch as jest.Mock).mockResolvedValueOnce({
+      (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => mockRegistries,
       });
@@ -66,7 +66,7 @@ describe('Registry Service', () => {
           configuration: { icon: 'mdi:server' },
         },
       ];
-      (fetch as jest.Mock).mockResolvedValueOnce({
+      (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => mockRegistries,
       });
@@ -83,7 +83,7 @@ describe('Registry Service', () => {
         { name: 'hub', type: 'docker' },
         { name: 'ghcr', type: 'github' }
       ];
-      (fetch as jest.Mock).mockResolvedValueOnce({
+      (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => mockRegistries
       });

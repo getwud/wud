@@ -17,12 +17,12 @@ describe('LiveWatchHud.vue', () => {
 
   beforeEach(() => {
     vuetify = createVuetify({ components, directives });
-    jest.useFakeTimers();
+    vi.useFakeTimers();
   });
 
   afterEach(() => {
-    jest.useRealTimers();
-    jest.clearAllMocks();
+    vi.useRealTimers();
+    vi.clearAllMocks();
   });
 
   it('displays progress for a single watcher', async () => {
@@ -58,7 +58,7 @@ describe('LiveWatchHud.vue', () => {
     expect(wrapper.find('.live-watch-hud').exists()).toBe(true);
 
     // Fast-forward timeout
-    jest.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(3000);
     await wrapper.vm.$nextTick();
     
     // HUD should disappear
@@ -102,7 +102,7 @@ describe('LiveWatchHud.vue', () => {
     expect(wrapper.text()).toContain('20 / 30');
     
     // Advance timers (should not close HUD because w2 is still active)
-    jest.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(3000);
     await wrapper.vm.$nextTick();
     expect(wrapper.find('.live-watch-hud').exists()).toBe(true);
 
@@ -112,7 +112,7 @@ describe('LiveWatchHud.vue', () => {
     expect(wrapper.text()).toContain('30 / 30');
 
     // Advance timers (should now close HUD)
-    jest.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(3000);
     await wrapper.vm.$nextTick();
     expect(wrapper.find('.live-watch-hud').exists()).toBe(false);
   });
@@ -140,7 +140,7 @@ describe('LiveWatchHud.vue', () => {
     expect(wrapper.find('.live-watch-hud').exists()).toBe(true);
 
     // Fast-forward 3000ms
-    jest.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(3000);
     await wrapper.vm.$nextTick();
 
     // HUD closes automatically
@@ -166,12 +166,12 @@ describe('LiveWatchHud.vue', () => {
     expect(wrapper.find('.live-watch-hud').exists()).toBe(true);
 
     // Advance 10s (still under 15s)
-    jest.advanceTimersByTime(10000);
+    vi.advanceTimersByTime(10000);
     await wrapper.vm.$nextTick();
     expect(wrapper.find('.live-watch-hud').exists()).toBe(true);
 
     // Advance another 5s (total 15s)
-    jest.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(5000);
     await wrapper.vm.$nextTick();
     expect(wrapper.find('.live-watch-hud').exists()).toBe(false);
   });

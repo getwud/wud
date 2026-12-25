@@ -28,7 +28,10 @@ export const mockStore = {
 
 export const mockAppInfos = {
   name: "wud",
-  version: process.env.VUE_APP_VERSION || "9.0.0",
+  version:
+    import.meta.env?.VUE_APP_VERSION ||
+    (typeof process !== "undefined" && process.env?.VUE_APP_VERSION) ||
+    "9.0.0",
 };
 
 export const mockStrategies = [

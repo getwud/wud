@@ -3,12 +3,12 @@ import ContainerTrigger from "@/components/ContainerTrigger.vue";
 import * as containerService from "@/services/container";
 import * as authService from "@/services/auth";
 
-jest.mock("@/services/container", () => ({
-  runTrigger: jest.fn(),
+vi.mock("@/services/container", () => ({
+  runTrigger: vi.fn(),
 }));
 
-jest.mock("@/services/auth", () => ({
-  getUser: jest.fn(),
+vi.mock("@/services/auth", () => ({
+  getUser: vi.fn(),
 }));
 
 describe("ContainerTrigger.vue", () => {
@@ -20,8 +20,8 @@ describe("ContainerTrigger.vue", () => {
   };
 
   beforeEach(() => {
-    jest.clearAllMocks();
-    (authService.getUser as jest.Mock).mockResolvedValue({
+    vi.clearAllMocks();
+    (authService.getUser as ReturnType<typeof vi.fn>).mockResolvedValue({
       username: "admin",
       role: "admin",
     });
@@ -192,8 +192,8 @@ describe("ContainerTrigger.vue", () => {
   });
 
   it("calls runTrigger when Run is triggered", async () => {
-    (containerService.runTrigger as jest.Mock).mockResolvedValue({ status: 200 });
-    const emitMock = jest.fn();
+    (containerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 200 });
+    const emitMock = vi.fn();
 
     const wrapper = mount(ContainerTrigger, {
       props: {
@@ -226,8 +226,8 @@ describe("ContainerTrigger.vue", () => {
   });
 
   it("handles error when runTrigger fails", async () => {
-    (containerService.runTrigger as jest.Mock).mockRejectedValue(new Error("Network error"));
-    const emitMock = jest.fn();
+    (containerService.runTrigger as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("Network error"));
+    const emitMock = vi.fn();
 
     const wrapper = mount(ContainerTrigger, {
       props: {
@@ -259,8 +259,8 @@ describe("ContainerTrigger.vue", () => {
   });
 
   it("calls runTrigger with overrideCooldown=true when container is cooling down", async () => {
-    (containerService.runTrigger as jest.Mock).mockResolvedValue({ status: 200 });
-    const emitMock = jest.fn();
+    (containerService.runTrigger as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 200 });
+    const emitMock = vi.fn();
 
     const wrapper = mount(ContainerTrigger, {
       props: {

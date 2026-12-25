@@ -3,10 +3,10 @@ import LogsView from '@/views/LogsView.vue';
 import * as logService from '@/services/log';
 import type { RouteLocationNormalized, NavigationGuardNext } from 'vue-router';
 
-jest.mock('@/services/log', () => ({
-  getLog: jest.fn(() => Promise.resolve({ level: 'info' })),
-  getLogIcon: jest.fn(() => 'mdi-bug'),
-  streamLogs: jest.fn((callback) => {
+vi.mock('@/services/log', () => ({
+  getLog: vi.fn(() => Promise.resolve({ level: 'info' })),
+  getLogIcon: vi.fn(() => 'mdi-bug'),
+  streamLogs: vi.fn((callback) => {
     // simulate initial logs arrival
     callback({
       time: 1700000000000,
@@ -21,7 +21,7 @@ jest.mock('@/services/log', () => ({
       component: 'core',
       msg: 'Server is running',
     });
-    return { close: jest.fn() };
+    return { close: vi.fn() };
   }),
 }));
 
@@ -153,7 +153,7 @@ describe('LogsView', () => {
     const to = {} as RouteLocationNormalized;
     const from = {} as RouteLocationNormalized;
     let nextCallback: (vm: unknown) => void = () => {};
-    const next: NavigationGuardNext = jest.fn((cb) => {
+    const next: NavigationGuardNext = vi.fn((cb) => {
       if (typeof cb === 'function') {
         nextCallback = cb as (vm: unknown) => void;
       }
@@ -174,11 +174,11 @@ describe('LogsView', () => {
   });
 
   it('handles beforeRouteEnter error path', async () => {
-    (logService.getLog as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
+    (logService.getLog as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Network error'));
     const to = {} as RouteLocationNormalized;
     const from = {} as RouteLocationNormalized;
     let nextCallback: (vm: unknown) => void = () => {};
-    const next: NavigationGuardNext = jest.fn((cb) => {
+    const next: NavigationGuardNext = vi.fn((cb) => {
       if (typeof cb === 'function') {
         nextCallback = cb as (vm: unknown) => void;
       }
@@ -193,7 +193,7 @@ describe('LogsView', () => {
     await beforeRouteEnter(to, from, next);
     expect(next).toHaveBeenCalled();
 
-    const emitMock = jest.fn();
+    const emitMock = vi.fn();
     const vm = { $eventBus: { emit: emitMock } };
     nextCallback(vm);
     expect(emitMock).toHaveBeenCalledWith(

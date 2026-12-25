@@ -8,17 +8,17 @@ import {
   deleteToken,
 } from '@/services/profile';
 
-global.fetch = jest.fn();
+global.fetch = vi.fn();
 
 describe('Profile Service', () => {
   beforeEach(() => {
-    (global.fetch as jest.Mock).mockClear();
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
   });
 
   describe('getProfile', () => {
     it('fetches profile data', async () => {
       const mockProfile = { id: '1', username: 'admin', role: 'admin', provider: 'local' };
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => mockProfile,
       });
@@ -32,7 +32,7 @@ describe('Profile Service', () => {
   describe('updatePreferences', () => {
     it('updates preferences', async () => {
       const updated = { id: '1', username: 'admin', preferences: { theme: 'light' } };
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => updated,
       });
@@ -48,7 +48,7 @@ describe('Profile Service', () => {
 
   describe('updatePassword', () => {
     it('updates password successfully', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => ({ message: 'Password updated' }),
       });
@@ -62,7 +62,7 @@ describe('Profile Service', () => {
     });
 
     it('updates password with revokeTokens option when specified', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => ({ message: 'Password updated' }),
       });
@@ -80,7 +80,7 @@ describe('Profile Service', () => {
     });
 
     it('handles incorrect password error', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
         json: async () => ({ error: 'Invalid current password' }),
       });
@@ -91,7 +91,7 @@ describe('Profile Service', () => {
 
   describe('revokeOtherSessions', () => {
     it('posts to /api/profile/sessions/revoke', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => ({ message: 'Other sessions revoked successfully', revokedCount: 2 }),
       });
@@ -105,7 +105,7 @@ describe('Profile Service', () => {
     });
 
     it('throws error when session revocation fails', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
         json: async () => ({ error: 'Revocation failed' }),
       });
@@ -117,7 +117,7 @@ describe('Profile Service', () => {
   describe('tokens', () => {
     it('lists tokens', async () => {
       const mockTokens = [{ id: 't1', name: 'token1', scopes: ['read'] }];
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => mockTokens,
       });
@@ -132,7 +132,7 @@ describe('Profile Service', () => {
         token: { id: 't2', name: 'token2', scopes: ['read', 'write'] },
         rawSecret: 'wud_abc123',
       };
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => created,
       });
@@ -142,7 +142,7 @@ describe('Profile Service', () => {
     });
 
     it('deletes a token', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
       });
 

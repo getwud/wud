@@ -7,11 +7,11 @@ import {
   getUserIcon,
 } from '@/services/user';
 
-global.fetch = jest.fn();
+global.fetch = vi.fn();
 
 describe('User Service', () => {
   beforeEach(() => {
-    (global.fetch as jest.Mock).mockClear();
+    (global.fetch as ReturnType<typeof vi.fn>).mockClear();
   });
 
   it('returns user icon', () => {
@@ -24,7 +24,7 @@ describe('User Service', () => {
         { id: '1', username: 'admin', role: 'admin', provider: 'local' },
         { id: '2', username: 'john', role: 'rw', provider: 'oidc' },
       ];
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => mockUsers,
       });
@@ -35,7 +35,7 @@ describe('User Service', () => {
     });
 
     it('throws error when request fails', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
         statusText: 'Forbidden',
       });
@@ -47,7 +47,7 @@ describe('User Service', () => {
   describe('createUser', () => {
     it('creates a new user', async () => {
       const newUser = { id: '3', username: 'alice', role: 'ro', provider: 'local' };
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => newUser,
       });
@@ -61,7 +61,7 @@ describe('User Service', () => {
     });
 
     it('throws server error message if creation fails', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
         json: async () => ({ error: 'User already exists' }),
       });
@@ -75,7 +75,7 @@ describe('User Service', () => {
   describe('updateUser', () => {
     it('updates user role', async () => {
       const updatedUser = { id: '2', username: 'john', role: 'admin', provider: 'oidc' };
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => updatedUser,
       });
@@ -89,7 +89,7 @@ describe('User Service', () => {
 
     it('sends revokeTokens flag when resetting password', async () => {
       const updatedUser = { id: '2', username: 'john', role: 'rw', provider: 'local' };
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => updatedUser,
       });
@@ -104,7 +104,7 @@ describe('User Service', () => {
 
   describe('revokeUserTokens', () => {
     it('revokes all API tokens for a user', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
         json: async () => ({ message: 'API tokens revoked successfully', revokedCount: 3 }),
       });
@@ -118,7 +118,7 @@ describe('User Service', () => {
     });
 
     it('throws server error on token revocation failure', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
         json: async () => ({ error: 'User not found' }),
       });
@@ -129,7 +129,7 @@ describe('User Service', () => {
 
   describe('deleteUser', () => {
     it('deletes user successfully', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
       });
 
@@ -141,7 +141,7 @@ describe('User Service', () => {
     });
 
     it('throws server error on deletion failure', async () => {
-      (global.fetch as jest.Mock).mockResolvedValueOnce({
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
         json: async () => ({ error: 'Cannot delete last admin' }),
       });

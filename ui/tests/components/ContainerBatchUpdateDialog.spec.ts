@@ -2,9 +2,9 @@ import { mount } from '@vue/test-utils';
 import ContainerBatchUpdateDialog from '@/components/ContainerBatchUpdateDialog.vue';
 import * as containerService from '@/services/container';
 
-jest.mock('@/services/container', () => ({
-  getContainerTriggers: jest.fn(),
-  runTriggerBatch: jest.fn(),
+vi.mock('@/services/container', () => ({
+  getContainerTriggers: vi.fn(),
+  runTriggerBatch: vi.fn(),
 }));
 
 const flush = async (wrapper: any, times = 3) => {
@@ -39,7 +39,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   const dockerTrigger = { id: 'docker.local', type: 'docker', name: 'local' };
   const smtpTrigger = { id: 'smtp.admin', type: 'smtp', name: 'admin' };
 
-  let mockEventBus: { emit: jest.Mock };
+  let mockEventBus: { emit: ReturnType<typeof vi.fn> };
 
   const mountDialog = (containers: any[] = [app, db]) =>
     mount(ContainerBatchUpdateDialog, {
@@ -48,14 +48,14 @@ describe('ContainerBatchUpdateDialog.vue', () => {
     });
 
   beforeEach(() => {
-    jest.clearAllMocks();
-    mockEventBus = { emit: jest.fn() };
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue([
+    vi.clearAllMocks();
+    mockEventBus = { emit: vi.fn() };
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue([
       composeTrigger,
       dockerTrigger,
       smtpTrigger,
     ]);
-    (containerService.runTriggerBatch as jest.Mock).mockResolvedValue({});
+    (containerService.runTriggerBatch as ReturnType<typeof vi.fn>).mockResolvedValue({});
   });
 
   it('lists every container with its version transition and stack', async () => {
@@ -74,7 +74,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('loads triggers for every container and keeps the updater triggers they share', async () => {
-    (containerService.getContainerTriggers as jest.Mock)
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce([composeTrigger, dockerTrigger, smtpTrigger])
       .mockResolvedValueOnce([composeTrigger, smtpTrigger]);
 
@@ -100,7 +100,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('shows a warning when the containers share no updater trigger', async () => {
-    (containerService.getContainerTriggers as jest.Mock)
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce([dockerTrigger])
       .mockResolvedValueOnce([composeTrigger]);
 
@@ -115,7 +115,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
 
   it('excludes pull-based triggers when a selected container tracks an upstream image', async () => {
     const commandTrigger = { id: 'command.rebuild', type: 'command', name: 'rebuild' };
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue([
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue([
       composeTrigger,
       dockerTrigger,
       commandTrigger,
@@ -154,7 +154,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
     const wrapper = mountDialog([app]);
     await flush(wrapper);
     // An SSE update shrinks the selection while the batch is in flight
-    (containerService.runTriggerBatch as jest.Mock).mockImplementation(async () => {
+    (containerService.runTriggerBatch as ReturnType<typeof vi.fn>).mockImplementation(async () => {
       await wrapper.setProps({ containers: [] });
       return {};
     });
@@ -168,7 +168,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('explains the pull-based exclusion when upstream-tracked containers share no trigger', async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue([composeTrigger, dockerTrigger]);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue([composeTrigger, dockerTrigger]);
     const upstream = { ...app, id: 'c-up', image: { ...app.image, upstream: { name: 'nginx', tag: '1.27' } } };
 
     const wrapper = mountDialog([upstream, db]);
@@ -180,7 +180,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('excludes triggers that declare no batch support', async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue([
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue([
       { ...composeTrigger, supportsBatch: false },
       { ...dockerTrigger, supportsBatch: true },
       smtpTrigger,
@@ -194,7 +194,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('notifies an error and keeps the dialog open when the batch fails', async () => {
-    (containerService.runTriggerBatch as jest.Mock).mockRejectedValue(new Error('compose file locked'));
+    (containerService.runTriggerBatch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('compose file locked'));
     const wrapper = mountDialog();
     await flush(wrapper);
 
@@ -211,7 +211,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('empties the trigger list when loading triggers fails', async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockRejectedValue(new Error('boom'));
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'));
     const wrapper = mountDialog();
     await flush(wrapper);
 
@@ -221,7 +221,7 @@ describe('ContainerBatchUpdateDialog.vue', () => {
   });
 
   it('does nothing when confirming without a selected trigger', async () => {
-    (containerService.getContainerTriggers as jest.Mock).mockResolvedValue([smtpTrigger]);
+    (containerService.getContainerTriggers as ReturnType<typeof vi.fn>).mockResolvedValue([smtpTrigger]);
     const wrapper = mountDialog();
     await flush(wrapper);
 

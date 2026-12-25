@@ -1,7 +1,7 @@
 import { createVuetify } from "@/plugins/vuetify";
 
-jest.mock("@fontsource/inter", () => ({}));
-jest.mock("vuetify/styles", () => ({}));
+vi.mock("@fontsource/inter", () => ({}));
+vi.mock("vuetify/styles", () => ({}));
 
 function hexToRgb(hex: string): [number, number, number] {
   const normalized = hex.replace(/^#/, "");

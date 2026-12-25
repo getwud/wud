@@ -11,11 +11,11 @@ describe('clipboard service', () => {
       writable: true,
     });
     document.execCommand = originalExecCommand;
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
   });
 
   it('copies using navigator.clipboard when available and working', async () => {
-    const writeTextMock = jest.fn().mockResolvedValue(undefined);
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: writeTextMock },
       configurable: true,
@@ -28,7 +28,7 @@ describe('clipboard service', () => {
   });
 
   it('converts null/undefined values to empty string', async () => {
-    const writeTextMock = jest.fn().mockResolvedValue(undefined);
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: writeTextMock },
       configurable: true,
@@ -47,7 +47,7 @@ describe('clipboard service', () => {
       writable: true,
     });
 
-    const execCommandMock = jest.fn().mockReturnValue(true);
+    const execCommandMock = vi.fn().mockReturnValue(true);
     document.execCommand = execCommandMock;
 
     const result = await copyToClipboard('fallback value');
@@ -56,14 +56,14 @@ describe('clipboard service', () => {
   });
 
   it('falls back to document.execCommand when navigator.clipboard.writeText rejects (e.g. Wayland / permissions)', async () => {
-    const writeTextMock = jest.fn().mockRejectedValue(new Error('NotAllowedError'));
+    const writeTextMock = vi.fn().mockRejectedValue(new Error('NotAllowedError'));
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: writeTextMock },
       configurable: true,
       writable: true,
     });
 
-    const execCommandMock = jest.fn().mockReturnValue(true);
+    const execCommandMock = vi.fn().mockReturnValue(true);
     document.execCommand = execCommandMock;
 
     const result = await copyToClipboard('wayland value');
@@ -73,14 +73,14 @@ describe('clipboard service', () => {
   });
 
   it('returns false when both navigator.clipboard and execCommand fail', async () => {
-    const writeTextMock = jest.fn().mockRejectedValue(new Error('Permission denied'));
+    const writeTextMock = vi.fn().mockRejectedValue(new Error('Permission denied'));
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: writeTextMock },
       configurable: true,
       writable: true,
     });
 
-    const execCommandMock = jest.fn().mockReturnValue(false);
+    const execCommandMock = vi.fn().mockReturnValue(false);
     document.execCommand = execCommandMock;
 
     const result = await copyToClipboard('failed value');
@@ -94,7 +94,7 @@ describe('clipboard service', () => {
       writable: true,
     });
 
-    document.execCommand = jest.fn().mockImplementation(() => {
+    document.execCommand = vi.fn().mockImplementation(() => {
       throw new Error('execCommand error');
     });
 

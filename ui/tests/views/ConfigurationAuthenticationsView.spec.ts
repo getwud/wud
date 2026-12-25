@@ -2,9 +2,9 @@ import { mount } from '@vue/test-utils';
 import ConfigurationAuthenticationsView from '@/views/ConfigurationAuthenticationsView.vue';
 import * as authService from '@/services/authentication';
 
-jest.mock('@/services/authentication', () => ({
-  getAllAuthentications: jest.fn(),
-  getAuthenticationIcon: jest.fn(() => 'mdi-lock'),
+vi.mock('@/services/authentication', () => ({
+  getAllAuthentications: vi.fn(),
+  getAuthenticationIcon: vi.fn(() => 'mdi-lock'),
 }));
 
 const mockAuthentications = [
@@ -24,7 +24,7 @@ const mockAuthentications = [
 
 describe('ConfigurationAuthenticationsView.vue', () => {
   beforeEach(() => {
-    (authService.getAllAuthentications as jest.Mock).mockResolvedValue(mockAuthentications);
+    (authService.getAllAuthentications as ReturnType<typeof vi.fn>).mockResolvedValue(mockAuthentications);
   });
 
   it('renders table and handles search filtering', async () => {

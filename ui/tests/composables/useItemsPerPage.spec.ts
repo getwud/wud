@@ -12,12 +12,12 @@ import {
 import { updatePreferences } from "@/services/profile";
 import { getServer } from "@/services/server";
 
-jest.mock("@/services/profile", () => ({
-  updatePreferences: jest.fn(),
+vi.mock("@/services/profile", () => ({
+  updatePreferences: vi.fn(),
 }));
 
-jest.mock("@/services/server", () => ({
-  getServer: jest.fn(),
+vi.mock("@/services/server", () => ({
+  getServer: vi.fn(),
 }));
 
 function mountComposable(globalServerConfig?: any) {
@@ -41,7 +41,7 @@ function mountComposable(globalServerConfig?: any) {
 
 describe("useItemsPerPage", () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
     resetItemsPerPageState();
   });
 
@@ -112,7 +112,7 @@ describe("useItemsPerPage", () => {
       provider: "local",
       preferences: { theme: "dark" },
     });
-    (updatePreferences as jest.Mock).mockResolvedValue({
+    (updatePreferences as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: "u1",
       username: "alice",
       role: "rw",
@@ -140,7 +140,7 @@ describe("useItemsPerPage", () => {
       provider: "local",
       preferences: { theme: "dark", itemsPerPage: 25 },
     });
-    (updatePreferences as jest.Mock).mockRejectedValue(
+    (updatePreferences as ReturnType<typeof vi.fn>).mockRejectedValue(
       new Error("Network error"),
     );
 
@@ -161,7 +161,7 @@ describe("useItemsPerPage", () => {
   });
 
   it("deduplicates concurrent ensureServerConfig calls and caches config", async () => {
-    (getServer as jest.Mock).mockResolvedValue({
+    (getServer as ReturnType<typeof vi.fn>).mockResolvedValue({
       configuration: { ui: { itemsperpage: 50 } },
     });
 

@@ -2,9 +2,9 @@ import { mount } from '@vue/test-utils';
 import ConfigurationWatchersView from '@/views/ConfigurationWatchersView.vue';
 import * as watcherService from '@/services/watcher';
 
-jest.mock('@/services/watcher', () => ({
-  getAllWatchers: jest.fn(),
-  getWatcherIcon: jest.fn(() => 'mdi-update'),
+vi.mock('@/services/watcher', () => ({
+  getAllWatchers: vi.fn(),
+  getWatcherIcon: vi.fn(() => 'mdi-update'),
 }));
 
 const mockWatchers = [
@@ -24,7 +24,7 @@ const mockWatchers = [
 
 describe('ConfigurationWatchersView.vue', () => {
   beforeEach(() => {
-    (watcherService.getAllWatchers as jest.Mock).mockResolvedValue(mockWatchers);
+    (watcherService.getAllWatchers as ReturnType<typeof vi.fn>).mockResolvedValue(mockWatchers);
   });
 
   it('renders table and handles search filtering', async () => {

@@ -60,7 +60,7 @@ describe('ConfigurationDrawerContent.vue', () => {
   it('copies value to clipboard', async () => {
     Object.assign(navigator, {
       clipboard: {
-        writeText: jest.fn(),
+        writeText: vi.fn(),
       },
     });
 
