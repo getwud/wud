@@ -367,6 +367,8 @@ the update of the whole project becomes transactional:
    only once every service has been restored. The notification report marks the
    failing service with its verdict and the healthy-but-reverted services with
    `project-revert`.
+   A service that was not updated yet but uses `network_mode: service:<other>` is
+   restarted when the service whose network it shares is restored.
 
 ### Example
 
