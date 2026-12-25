@@ -1419,6 +1419,7 @@ describe('network dependents that were not swapped yet', () => {
             const container = newContainers[dependent.name];
             container.inspect = jest.fn(async () => ({
                 Id: `${dependent.name}-id`,
+                Name: `/${dependent.name}`,
                 State: { Running: dependent.running ?? true },
                 HostConfig: { NetworkMode: dependent.networkMode },
             }));
@@ -1427,9 +1428,17 @@ describe('network dependents that were not swapped yet', () => {
                 await dependent.restart?.();
             });
         });
-        trigger.inspectContainer.mockImplementation(async () => ({
-            State: { Running: running },
-        }));
+        trigger.getCurrentContainer.mockImplementation((api, container) =>
+            Promise.resolve(container),
+        );
+        trigger.inspectContainer.mockImplementation(
+            async (currentContainer) => ({
+                State: {
+                    Running:
+                        currentContainer.name === 'gluetun' ? true : running,
+                },
+            }),
+        );
         const emitSpy = jest.spyOn(event, 'emitContainerRollback');
         emitSpy.mockClear();
         const committed = await performProjectTransaction(
@@ -1445,6 +1454,20 @@ describe('network dependents that were not swapped yet', () => {
     test('should be restarted after their network provider is reverted', async () => {
         const { trigger, order, report } = await revertWithDependent();
         expect(order).toEqual(['start:gluetun', 'restart:qbittorrent']);
+        expect(report.status).toEqual('succeeded');
+        expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalled();
+    });
+
+    test('should match network dependents referencing their provider by container name', async () => {
+        const { trigger, order, report } = await revertWithDependent({
+            networkMode: 'container:gluetun',
+            extra: [{ name: 'sidecar', networkMode: 'container:qbittorrent' }],
+        });
+        expect(order).toEqual([
+            'start:gluetun',
+            'restart:qbittorrent',
+            'restart:sidecar',
+        ]);
         expect(report.status).toEqual('succeeded');
         expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalled();
     });
@@ -1475,7 +1498,7 @@ describe('network dependents that were not swapped yet', () => {
 
     test('should be left stopped when they were not running', async () => {
         const { order } = await revertWithDependent({ running: false });
-        expect(order).not.toContain('restart:qbittorrent');
+        expect(order).toEqual(['start:gluetun']);
     });
 
     test('should report a failed revert when they cannot be restarted', async () => {
@@ -1484,5 +1507,127 @@ describe('network dependents that were not swapped yet', () => {
         });
         expect(report.status).toEqual('failed');
         expect(trigger.restoreComposeFileFromBackup).not.toHaveBeenCalled();
+    });
+
+    test('should restart transitive unswapped dependents after an s4PendingStart provider is started', async () => {
+        const { trigger, archives, newContainers, dockerApi } = buildTrigger({
+            services: [
+                {
+                    container: {
+                        name: 'gerbil',
+                        rollbackEnabled: true,
+                        id: 'gerbil-old-id',
+                    },
+                    health: 'healthy',
+                },
+                {
+                    container: {
+                        name: 'traefik',
+                        rollbackEnabled: true,
+                        id: 'traefik-old-id',
+                    },
+                    health: 'healthy',
+                },
+                {
+                    container: {
+                        name: 'sidecar',
+                        rollbackEnabled: true,
+                        id: 'sidecar-old-id',
+                    },
+                    health: 'healthy',
+                },
+            ],
+        });
+        const order = [];
+        archives.gerbil.start = jest.fn(async () => {
+            order.push('start:gerbil-archive');
+        });
+        const restoredTraefik = {
+            id: 'traefik-old-id',
+            inspect: jest.fn(async () => ({ Id: 'traefik-old-id' })),
+            start: jest.fn(async () => {
+                order.push('start:traefik-restored');
+            }),
+        };
+        const sidecarContainer = {
+            id: 'sidecar-old-id',
+            inspect: jest.fn(async () => ({
+                Id: 'sidecar-old-id',
+                Name: '/sidecar',
+                State: { Running: true },
+                HostConfig: { NetworkMode: 'container:traefik-old-id' },
+            })),
+            restart: jest.fn(async () => {
+                order.push('restart:sidecar');
+            }),
+        };
+        dockerApi.getContainer.mockImplementation((nameOrId) => {
+            if (nameOrId === 'gerbil') {
+                return Promise.resolve(newContainers.gerbil);
+            }
+            if (nameOrId === 'gerbil-archive-id') {
+                return Promise.resolve(archives.gerbil);
+            }
+            if (nameOrId === 'traefik') {
+                return Promise.resolve(restoredTraefik);
+            }
+            if (nameOrId === 'sidecar') {
+                return Promise.resolve(sidecarContainer);
+            }
+            throw new Error(`No such container: ${nameOrId}`);
+        });
+        trigger.performUpdate.mockImplementation(async (c) => {
+            if (c.name === 'traefik') {
+                return {
+                    rolledBack: true,
+                    reason: 'crashed',
+                    durationMs: 5,
+                    status: 'failed',
+                    archiveName: 'traefik-wud-old-123',
+                    error: {
+                        step: 'S4',
+                        message: 'cannot join network of non running container',
+                    },
+                };
+            }
+            return {
+                rolledBack: false,
+                durationMs: 5,
+                status: 'succeeded',
+                archiveName: `${c.name}-archive-id`,
+            };
+        });
+
+        const emitSpy = jest.spyOn(event, 'emitContainerRollback');
+        const committed = await performProjectTransaction(
+            trigger,
+            composeFile,
+            [
+                { name: 'gerbil', rollbackEnabled: true, id: 'gerbil-old-id' },
+                {
+                    name: 'traefik',
+                    rollbackEnabled: true,
+                    id: 'traefik-old-id',
+                },
+                {
+                    name: 'sidecar',
+                    rollbackEnabled: true,
+                    id: 'sidecar-old-id',
+                },
+            ],
+            [{ current: 'gerbil:1', update: 'gerbil:2', service: 'gerbil' }],
+        );
+
+        expect(committed).toBe(false);
+        expect(order).toEqual([
+            'start:gerbil-archive',
+            'start:traefik-restored',
+            'restart:sidecar',
+        ]);
+        expect(trigger.restoreComposeFileFromBackup).toHaveBeenCalledWith(
+            composeFile,
+        );
+        expect(emitSpy).toHaveBeenCalledTimes(1);
+        expect(emitSpy.mock.calls[0][0].status).toEqual('succeeded');
     });
 });
