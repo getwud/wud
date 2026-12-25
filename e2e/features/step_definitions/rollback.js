@@ -7,7 +7,7 @@ const assert = require('assert');
 Then(
     /^no container should be archived under a temporary rollback name$/,
     function checkNoRollbackArchives() {
-        const response = this.apickli.getResponseObject();
+        const response = this.httpClient.getResponseObject();
         const body = JSON.parse(response.body);
         const archived = body
             .map((container) => container.name)

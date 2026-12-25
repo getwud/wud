@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "lint": "eslint '**/*.js'",
+    "test:unit": "node --test test/httpClient.test.js",
     "cucumber": "cucumber-js features/**/*.feature --tags 'not @skip and not @kubernetes and not @nomad and not @swarm'",
     "cucumber:local": "cucumber-js features/**/*.feature --tags 'not @ci-only and not @skip and not @kubernetes and not @nomad and not @swarm'",
     "cucumber:kubernetes": "cucumber-js features/kubernetes.feature --tags @kubernetes",
@@ -21,7 +22,7 @@
   "license": "MIT",
   "dependencies": {
     "@cucumber/cucumber": "^13.3.0",
-    "apickli": "3.0.3",
+    "jsonpath-plus": "^11.3.0",
     "mqtt": "^5.18.1"
   },
   "devDependencies": {
