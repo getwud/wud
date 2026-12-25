@@ -1,5 +1,4 @@
 import express from 'express';
-import bodyParser from 'body-parser';
 import request from 'supertest';
 import passport from 'passport';
 import * as mcpRouter from './router';
@@ -18,7 +17,7 @@ function buildTestApp(config: McpConfiguration) {
     app.set('json replacer', (_key: string, value: unknown) =>
         value === undefined ? null : value,
     );
-    app.use(bodyParser.json());
+    app.use(express.json());
     app.use('/mcp', mcpRouter.init(config));
     return app;
 }

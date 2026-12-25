@@ -1,5 +1,5 @@
 import express, { NextFunction, Request, Response, Router } from 'express';
-import nocache from 'nocache';
+import nocache from '../api/nocache';
 import { McpConfiguration } from '../configuration';
 import logger from '../log';
 import { McpRequest, requireMcpAuthentication, validateOrigin } from './auth';
