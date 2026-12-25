@@ -21,7 +21,7 @@ describe('Gotify Trigger', () => {
         simpletitle:
             'New ${container.updateKind.kind} found for container ${container.name}',
         simplebody:
-            'Container ${container.name} running with ${container.updateKind.kind} ${container.updateKind.localValue} can be updated to ${container.updateKind.kind} ${container.updateKind.remoteValue}${container.result && container.result.link ? "\\n" + container.result.link : ""}',
+            'Container ${container.name} running with ${container.updateKind.kind} ${container.updateKind.localValue} can be updated to ${container.updateKind.kind} ${container.updateKind.remoteValue}${digestVersions}${container.result && container.result.link ? "\\n" + container.result.link : ""}',
         batchtitle: '${containers.length} updates available',
     };
 
