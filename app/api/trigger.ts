@@ -1,7 +1,6 @@
 import express, { Request, Response } from 'express';
 import nocache from './nocache';
 import joi from 'joi';
-import { byValues, byString } from 'sort-es';
 import * as registry from '../registry';
 import { requireRole } from './rbac';
 import logger from '../log';
@@ -139,10 +138,8 @@ export function getTriggers(_req: Request, res: Response) {
     const list = Object.keys(triggers)
         .map((key) => mapTriggerToItem(key, triggers[key]))
         .sort(
-            byValues([
-                [(x: TriggerApiItem) => x.type, byString()],
-                [(x: TriggerApiItem) => x.name, byString()],
-            ]),
+            (a, b) =>
+                a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
         );
     res.status(200).json(list);
 }

@@ -3,7 +3,6 @@
  * Runs a single watch scan, optionally notifies triggers, prints the JSON
  * container output on stdout and exits. No store file is created.
  */
-import { byString, byValues } from 'sort-es';
 import { getVersion } from '../configuration';
 import log from '../log';
 import { Container } from '../model/container';
@@ -191,14 +190,12 @@ export function filterContainers(
  */
 export function sortContainers(containers: Container[]): Container[] {
     return containers.sort(
-        byValues([
-            [(container: Container) => container.watcher, byString()],
-            [(container: Container) => container.name, byString()],
-            [
-                (container: Container) => container.image?.tag?.value ?? '',
-                byString(),
-            ],
-        ]),
+        (a, b) =>
+            a.watcher.localeCompare(b.watcher) ||
+            a.name.localeCompare(b.name) ||
+            (a.image?.tag?.value ?? '').localeCompare(
+                b.image?.tag?.value ?? '',
+            ),
     );
 }
 

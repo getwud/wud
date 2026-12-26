@@ -1,16 +1,33 @@
-// @ts-nocheck
-import { WebClient } from '@slack/web-api';
-import Trigger from '../Trigger';
+import { ObjectSchema } from 'joi';
+import { Container } from '../../../model/container';
+import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
+
+const SLACK_POST_MESSAGE_URL = 'https://slack.com/api/chat.postMessage';
+
+export interface SlackConfiguration extends TriggerConfiguration {
+    token: string;
+    channel: string;
+    disabletitle?: boolean;
+}
+
+export interface SlackPostMessageResponse {
+    ok: boolean;
+    channel?: string;
+    ts?: string;
+    error?: string;
+    [key: string]: unknown;
+}
 
 /*
  * Slack Trigger implementation
  */
 class Slack extends Trigger {
+    declare public configuration: SlackConfiguration;
+
     /*
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
-    getConfigurationSchema() {
+    getConfigurationSchema(): ObjectSchema {
         return this.joi.object().keys({
             token: this.joi.string().required(),
             channel: this.joi.string().required(),
@@ -20,9 +37,8 @@ class Slack extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): Record<string, unknown> {
         return {
             ...this.configuration,
             channel: this.configuration.channel,
@@ -33,35 +49,34 @@ class Slack extends Trigger {
     /*
      * Init trigger.
      */
-    initTrigger() {
-        this.client = new WebClient(this.configuration.token);
+    async initTrigger(): Promise<void> {
+        // No persistent client initialization required when using native fetch.
     }
 
     /*
      * Post a message with new image version details.
-     *
-     * @param image the image
-     * @returns {Promise<void>}
      */
-    async trigger(container) {
+    async trigger(container: Container): Promise<void> {
         const body = this.renderSimpleBody(container);
 
         if (this.configuration.disabletitle) {
-            return this.sendMessage(body);
+            await this.sendMessage(body);
+            return;
         }
 
         const title = this.renderSimpleTitle(container);
-        return this.sendMessage(`*${title}*\n\n${body}`);
+        await this.sendMessage(`*${title}*\n\n${body}`);
     }
 
-    async triggerBatch(containers) {
+    async triggerBatch(containers: Container[]): Promise<void> {
         const body = this.renderBatchBody(containers);
         if (this.configuration.disabletitle) {
-            return this.sendMessage(body);
+            await this.sendMessage(body);
+            return;
         }
 
         const title = this.renderBatchTitle(containers);
-        return this.sendMessage(`*${title}*\n\n${body}`);
+        await this.sendMessage(`*${title}*\n\n${body}`);
     }
 
     /**
@@ -73,29 +88,48 @@ class Slack extends Trigger {
 
     /**
      * Post a rollback notification to the Slack channel.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<ChatPostMessageResponse>}
      */
-    async triggerRollback(rollbackReport) {
+    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
         const body = this.renderRollbackBody(rollbackReport);
         if (this.configuration.disabletitle) {
-            return this.sendMessage(body);
+            await this.sendMessage(body);
+            return;
         }
 
         const title = this.renderRollbackTitle(rollbackReport);
-        return this.sendMessage(`*${title}*\n\n${body}`);
+        await this.sendMessage(`*${title}*\n\n${body}`);
     }
 
     /**
      * Post a message to a Slack channel.
-     * @param text the text to post
-     * @returns {Promise<ChatPostMessageResponse>}
      */
-    async sendMessage(text) {
-        return this.client.chat.postMessage({
-            channel: this.configuration.channel,
-            text,
+    async sendMessage(text: string): Promise<SlackPostMessageResponse> {
+        const response = await fetch(SLACK_POST_MESSAGE_URL, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${this.configuration.token}`,
+                'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: JSON.stringify({
+                channel: this.configuration.channel,
+                text,
+            }),
         });
+
+        if (!response.ok) {
+            throw new Error(
+                `Slack API request failed with HTTP ${response.status} ${response.statusText}`.trim(),
+            );
+        }
+
+        const data = (await response.json()) as SlackPostMessageResponse;
+        if (data.ok !== true) {
+            throw new Error(
+                `Slack API error: ${data.error || 'unknown_error'}`,
+            );
+        }
+
+        return data;
     }
 }
 

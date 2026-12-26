@@ -1,6 +1,4 @@
 // @ts-nocheck
-import { byValues, byString } from 'sort-es';
-
 import express from 'express';
 import nocache from './nocache';
 import * as registry from '../registry';
@@ -33,10 +31,8 @@ export function mapComponentsToList(components) {
     return Object.keys(components)
         .map((key) => mapComponentToItem(key, components[key]))
         .sort(
-            byValues([
-                [(x) => x.type, byString()],
-                [(x) => x.name, byString()],
-            ]),
+            (a, b) =>
+                a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
         );
 }
 
