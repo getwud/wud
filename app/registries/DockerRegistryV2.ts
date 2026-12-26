@@ -1,8 +1,12 @@
 import { parseDistributionEvents } from './distribution-events';
-import axios, { AxiosRequestConfig } from 'axios';
 import { ContainerImage } from '../model/container';
 import Registry, { getUserAgent, RegistryPushHint } from './Registry';
-import { applyProxyConfig, maskProxy } from '../http/proxy';
+import {
+    HttpRequestOptions,
+    httpRequest,
+    isHttpError,
+    maskProxy,
+} from '../http/client';
 
 /**
  * A parsed `WWW-Authenticate: Bearer ...` challenge, per the OCI
@@ -134,15 +138,15 @@ export class DockerRegistryV2 extends Registry {
      * Common Basic Auth implementation.
      */
     async authenticateBasic(
-        requestOptions: AxiosRequestConfig,
+        requestOptions: HttpRequestOptions,
         credentials?: string,
-    ): Promise<AxiosRequestConfig> {
-        const requestOptionsWithAuth = {
+    ): Promise<HttpRequestOptions> {
+        const requestOptionsWithAuth: HttpRequestOptions = {
             ...requestOptions,
             headers: { ...requestOptions.headers },
         };
         if (credentials) {
-            requestOptionsWithAuth.headers.Authorization = `Basic ${credentials}`;
+            requestOptionsWithAuth.headers!.Authorization = `Basic ${credentials}`;
         }
         return requestOptionsWithAuth;
     }
@@ -151,15 +155,15 @@ export class DockerRegistryV2 extends Registry {
      * Common Bearer token authentication.
      */
     async authenticateBearer(
-        requestOptions: AxiosRequestConfig,
+        requestOptions: HttpRequestOptions,
         token?: string,
-    ): Promise<AxiosRequestConfig> {
-        const requestOptionsWithAuth = {
+    ): Promise<HttpRequestOptions> {
+        const requestOptionsWithAuth: HttpRequestOptions = {
             ...requestOptions,
             headers: { ...requestOptions.headers },
         };
         if (token) {
-            requestOptionsWithAuth.headers.Authorization = `Bearer ${token}`;
+            requestOptionsWithAuth.headers!.Authorization = `Bearer ${token}`;
         }
         return requestOptionsWithAuth;
     }
@@ -241,8 +245,8 @@ export class DockerRegistryV2 extends Registry {
      */
     async authenticate(
         _image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ): Promise<AxiosRequestConfig> {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
         const credentials = this.getAuthCredentials();
         if (credentials) {
             return this.authenticateBasic(requestOptions, credentials);
@@ -403,27 +407,26 @@ export class DockerRegistryV2 extends Registry {
     async getBearerChallenge(
         registryUrl: string,
     ): Promise<BearerChallenge | undefined> {
-        const pingConfig: AxiosRequestConfig = applyProxyConfig(
-            {
-                method: 'GET',
-                url: `${registryUrl}/v2/`,
-                headers: { 'User-Agent': getUserAgent() },
-            },
-            this.configuration?.proxy,
-        );
+        const pingConfig: HttpRequestOptions = {
+            method: 'GET',
+            url: `${registryUrl}/v2/`,
+            headers: { 'User-Agent': getUserAgent() },
+            ...(this.configuration?.proxy
+                ? { proxy: this.configuration.proxy }
+                : {}),
+        };
 
         let challengeHeader: string | undefined;
         try {
-            await axios(pingConfig);
+            await httpRequest(pingConfig);
             // No 401 raised means no auth is required.
             return undefined;
-        } catch (error: any) {
-            if (error?.response?.status !== 401) {
+        } catch (error: unknown) {
+            if (!isHttpError(error) || error.status !== 401) {
                 return undefined;
             }
             challengeHeader =
-                error.response.headers?.['www-authenticate'] ||
-                error.response.headers?.['WWW-Authenticate'];
+                error.headers.get('www-authenticate') ?? undefined;
         }
 
         return DockerRegistryV2.parseBearerChallenge(challengeHeader);
@@ -510,17 +513,21 @@ export class DockerRegistryV2 extends Registry {
             ? `${effectiveChallenge.realm}${effectiveChallenge.realm.includes('?') ? '&' : '?'}${queryString}`
             : effectiveChallenge.realm;
 
-        const tokenConfig: AxiosRequestConfig = applyProxyConfig(
-            {
-                method: 'GET',
-                url: tokenUrl,
-                headers,
-            },
-            this.configuration?.proxy,
-        );
+        const tokenConfig: HttpRequestOptions = {
+            method: 'GET',
+            url: tokenUrl,
+            headers,
+            ...(this.configuration?.proxy
+                ? { proxy: this.configuration.proxy }
+                : {}),
+        };
 
         try {
-            const response = await axios(tokenConfig);
+            const response = await httpRequest<{
+                token?: string;
+                access_token?: string;
+                expires_in?: number;
+            }>(tokenConfig);
             // Most registries return `token`; some (e.g. docker.elastic.co)
             // non-conformantly return `access_token` instead.
             const token = response.data?.token || response.data?.access_token;

@@ -1,11 +1,25 @@
-import axiosImport from 'axios';
+import { HttpError, httpRequest } from '../http/client';
 import { ContainerImage } from '../model/container';
 import DockerRegistryV2 from './DockerRegistryV2';
 
-// Mock axios
-jest.mock('axios', () => jest.fn());
+jest.mock('../http/client', () => {
+    const actual = jest.requireActual('../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
-const axios = axiosImport as unknown as jest.MockedFunction<typeof axiosImport>;
+const mockedHttpRequest = httpRequest as unknown as jest.Mock;
+
+const makeChallengeError = (
+    status: number,
+    headers: Record<string, string> = {},
+) =>
+    new HttpError({
+        status,
+        statusText: status === 401 ? 'Unauthorized' : 'Error',
+        headers: new Headers(headers),
+        data: undefined,
+        url: 'https://registry.example.com/v2/',
+    });
 
 class TestRegistry extends DockerRegistryV2 {
     public registryPattern = /^.*\.?testreg\.io$/;
@@ -332,7 +346,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when the registry requires no auth (200 OK)', async () => {
-            axios.mockResolvedValueOnce({ status: 200 });
+            mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
             const challenge = await registry.getBearerChallenge(
                 'https://registry.example.com',
@@ -341,7 +355,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when ping fails with non-401 error', async () => {
-            axios.mockRejectedValueOnce({ response: { status: 500 } });
+            mockedHttpRequest.mockRejectedValueOnce(makeChallengeError(500));
 
             const challenge = await registry.getBearerChallenge(
                 'https://registry.example.com',
@@ -350,9 +364,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when 401 has no challenge header', async () => {
-            axios.mockRejectedValueOnce({
-                response: { status: 401, headers: {} },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(makeChallengeError(401));
 
             const challenge = await registry.getBearerChallenge(
                 'https://registry.example.com',
@@ -361,14 +373,11 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when challenge is not Bearer (e.g. Basic)', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate': 'Basic realm="registry realm"',
-                    },
-                },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate': 'Basic realm="registry realm"',
+                }),
+            );
 
             const challenge = await registry.getBearerChallenge(
                 'https://registry.example.com',
@@ -377,15 +386,12 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should parse Bearer challenge from lowercased header', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com",scope="repository:foo/bar:pull"',
-                    },
-                },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com",scope="repository:foo/bar:pull"',
+                }),
+            );
 
             const challenge = await registry.getBearerChallenge(
                 'https://registry.example.com',
@@ -398,15 +404,12 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should parse Bearer challenge from capitalized header', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'WWW-Authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'WWW-Authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
 
             const challenge = await registry.getBearerChallenge(
                 'https://registry.example.com',
@@ -428,7 +431,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when registry requires no auth (200 OK)', async () => {
-            axios.mockResolvedValueOnce({ status: 200 });
+            mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
             const token = await registry.getBearerToken(
                 image,
@@ -439,14 +442,11 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when challenge is not Bearer', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate': 'Basic realm="registry"',
-                    },
-                },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate': 'Basic realm="registry"',
+                }),
+            );
 
             const token = await registry.getBearerToken(
                 image,
@@ -457,16 +457,15 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should exchange challenge for token with Basic Auth when credentials are provided', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
+                data: { token: 'auth-token' },
             });
-            axios.mockResolvedValueOnce({ data: { token: 'auth-token' } });
 
             const token = await registry.getBearerToken(
                 image,
@@ -475,14 +474,14 @@ describe('DockerRegistryV2 base class tests', () => {
             );
 
             expect(token).toBe('auth-token');
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 1,
                 expect.objectContaining({
                     method: 'GET',
                     url: 'https://registry.example.com/v2/',
                 }),
             );
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 2,
                 expect.objectContaining({
                     method: 'GET',
@@ -496,16 +495,15 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should exchange challenge for token without Authorization header when credentials are omitted', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
+                data: { token: 'anon-token' },
             });
-            axios.mockResolvedValueOnce({ data: { token: 'anon-token' } });
 
             const token = await registry.getBearerToken(
                 image,
@@ -513,7 +511,7 @@ describe('DockerRegistryV2 base class tests', () => {
             );
 
             expect(token).toBe('anon-token');
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 2,
                 expect.objectContaining({
                     headers: expect.not.objectContaining({
@@ -524,16 +522,13 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should accept non-conformant access_token field', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { access_token: 'alt-access-token' },
             });
 
@@ -546,16 +541,13 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should cache token and return it on subsequent calls without making HTTP requests', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'cached-token', expires_in: 300 },
             });
 
@@ -565,7 +557,7 @@ describe('DockerRegistryV2 base class tests', () => {
                 credentials,
             );
             expect(firstToken).toBe('cached-token');
-            expect(axios).toHaveBeenCalledTimes(2);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
 
             // Second call with same parameters should return cached token immediately
             const secondToken = await registry.getBearerToken(
@@ -574,23 +566,20 @@ describe('DockerRegistryV2 base class tests', () => {
                 credentials,
             );
             expect(secondToken).toBe('cached-token');
-            expect(axios).toHaveBeenCalledTimes(2);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
         });
 
         test('should renew token when cached token has expired', async () => {
             const now = Date.now();
             jest.spyOn(Date, 'now').mockReturnValue(now);
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'token-1', expires_in: 20 },
             });
 
@@ -604,16 +593,13 @@ describe('DockerRegistryV2 base class tests', () => {
             // Advance time past expiry (20 - 5 = 15s)
             (Date.now as jest.Mock).mockReturnValue(now + 16000);
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'token-2', expires_in: 20 },
             });
 
@@ -623,25 +609,27 @@ describe('DockerRegistryV2 base class tests', () => {
                 credentials,
             );
             expect(secondToken).toBe('token-2');
-            expect(axios).toHaveBeenCalledTimes(4);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(4);
 
             (Date.now as jest.Mock).mockRestore();
         });
 
         test('should return undefined when realm request fails with 401', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockRejectedValueOnce(
+                new HttpError({
                     status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
-            axios.mockRejectedValueOnce({
-                response: { status: 401, data: 'Unauthorized' },
-                message: 'Request failed with status code 401',
-            });
+                    statusText: 'Unauthorized',
+                    headers: new Headers(),
+                    data: 'Unauthorized',
+                    url: 'https://auth.example.com/token',
+                }),
+            );
 
             const token = await registry.getBearerToken(
                 image,
@@ -652,16 +640,15 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when realm request fails with network error', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
-            axios.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockRejectedValueOnce(
+                new Error('connect ECONNREFUSED'),
+            );
 
             const token = await registry.getBearerToken(
                 image,
@@ -672,7 +659,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should use provided challenge directly without pinging registry', async () => {
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'direct-challenge-token' },
             });
 
@@ -690,8 +677,8 @@ describe('DockerRegistryV2 base class tests', () => {
             );
 
             expect(token).toBe('direct-challenge-token');
-            expect(axios).toHaveBeenCalledTimes(1);
-            expect(axios).toHaveBeenCalledWith(
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(1);
+            expect(mockedHttpRequest).toHaveBeenCalledWith(
                 expect.objectContaining({
                     method: 'GET',
                     url: 'https://auth.example.com/token?service=registry.example.com&scope=repository%3Afoo%2Fbar%3Apull',
@@ -703,7 +690,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should properly append query string when realm already has parameters', async () => {
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'token-with-existing-query' },
             });
 
@@ -720,7 +707,7 @@ describe('DockerRegistryV2 base class tests', () => {
             );
 
             expect(token).toBe('token-with-existing-query');
-            expect(axios).toHaveBeenCalledWith(
+            expect(mockedHttpRequest).toHaveBeenCalledWith(
                 expect.objectContaining({
                     url: 'https://auth.example.com/token?client=docker&service=registry.example.com&scope=repository%3Afoo%2Fbar%3Apull',
                 }),
@@ -736,7 +723,7 @@ describe('DockerRegistryV2 base class tests', () => {
                     { realm: 'not-a-valid-url' },
                 ),
             ).rejects.toThrow(/Invalid Bearer authentication realm URL/);
-            expect(axios).not.toHaveBeenCalled();
+            expect(mockedHttpRequest).not.toHaveBeenCalled();
         });
 
         test.each([
@@ -756,7 +743,7 @@ describe('DockerRegistryV2 base class tests', () => {
                 ).rejects.toThrow(
                     /Unsupported Bearer authentication realm protocol/,
                 );
-                expect(axios).not.toHaveBeenCalled();
+                expect(mockedHttpRequest).not.toHaveBeenCalled();
             },
         );
 
@@ -772,11 +759,11 @@ describe('DockerRegistryV2 base class tests', () => {
                     },
                 ),
             ).rejects.toThrow(/Refusing HTTPS to HTTP downgrade/);
-            expect(axios).not.toHaveBeenCalled();
+            expect(mockedHttpRequest).not.toHaveBeenCalled();
         });
 
         test('should allow HTTP Bearer realm for local HTTP registries', async () => {
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'local-http-token' },
             });
 
@@ -791,7 +778,7 @@ describe('DockerRegistryV2 base class tests', () => {
             );
 
             expect(token).toBe('local-http-token');
-            expect(axios).toHaveBeenCalledWith(
+            expect(mockedHttpRequest).toHaveBeenCalledWith(
                 expect.objectContaining({
                     url: 'http://localhost:5001/token?service=localhost%3A5000&scope=repository%3Afoo%2Fbar%3Apull',
                 }),
@@ -808,7 +795,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when the registry requires no auth', async () => {
-            axios.mockResolvedValueOnce({ status: 200 });
+            mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
             const token = await registry.getAnonymousBearerToken(
                 image,
@@ -818,7 +805,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when the ping fails with a non-401 error', async () => {
-            axios.mockRejectedValueOnce({ response: { status: 500 } });
+            mockedHttpRequest.mockRejectedValueOnce(makeChallengeError(500));
 
             const token = await registry.getAnonymousBearerToken(
                 image,
@@ -828,9 +815,7 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when the 401 has no usable challenge', async () => {
-            axios.mockRejectedValueOnce({
-                response: { status: 401, headers: {} },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(makeChallengeError(401));
 
             const token = await registry.getAnonymousBearerToken(
                 image,
@@ -840,16 +825,15 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should exchange the challenge for a token (token field)', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
+                data: { token: 'my-token' },
             });
-            axios.mockResolvedValueOnce({ data: { token: 'my-token' } });
 
             const token = await registry.getAnonymousBearerToken(
                 image,
@@ -857,7 +841,7 @@ describe('DockerRegistryV2 base class tests', () => {
             );
 
             expect(token).toBe('my-token');
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 1,
                 expect.objectContaining({
                     method: 'GET',
@@ -867,7 +851,7 @@ describe('DockerRegistryV2 base class tests', () => {
                     },
                 }),
             );
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 2,
                 expect.objectContaining({
                     method: 'GET',
@@ -881,16 +865,13 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should accept the non-conformant access_token field', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { access_token: 'elastic-token' },
             });
 
@@ -903,16 +884,13 @@ describe('DockerRegistryV2 base class tests', () => {
         });
 
         test('should return undefined when the token exchange fails', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
-                    },
-                },
-            });
-            axios.mockRejectedValueOnce(new Error('network error'));
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallengeError(401, {
+                    'www-authenticate':
+                        'Bearer realm="https://auth.example.com/token",service="registry.example.com"',
+                }),
+            );
+            mockedHttpRequest.mockRejectedValueOnce(new Error('network error'));
 
             const token = await registry.getAnonymousBearerToken(
                 image,

@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import axios, { type AxiosRequestConfig, isAxiosError } from 'axios';
+import {
+    HttpError,
+    type HttpMethod,
+    type HttpRequestOptions,
+    httpHead,
+    httpRequest,
+} from '../http/client';
 import type { ContainerImage, ContainerResult } from '../model/container';
 import { validate } from '../model/container';
 import { resolveLocalManifestDigest } from '../watchers/localManifestDigest';
@@ -12,10 +18,13 @@ import {
 } from './imageManifest';
 import Custom from './providers/custom/Custom';
 
-jest.mock('axios');
+jest.mock('../http/client', () => {
+    const actual = jest.requireActual('../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 jest.mock('../store/container');
 
-const request = jest.mocked(axios);
+const request = jest.mocked(httpRequest);
 const digest = (raw: Buffer) =>
     'sha256:' + createHash('sha256').update(raw).digest('hex');
 const config = Buffer.from(
@@ -57,24 +66,19 @@ const manifestUrl = `${image.registry.url}/${image.name}/manifests/`;
 
 beforeEach(() => {
     request.mockReset();
-    jest.mocked(isAxiosError).mockImplementation(
-        jest.requireActual<typeof import('axios')>('axios').isAxiosError,
-    );
 });
 
 function manifestResponse() {
-    const headers = { 'docker-content-digest': repo };
-    request.mockImplementationOnce(
-        async (input: AxiosRequestConfig | string) => ({
-            status: 200,
-            data:
-                typeof input === 'object' &&
-                input.responseType === 'arraybuffer'
-                    ? manifest
-                    : JSON.parse(manifest.toString()),
-            headers,
-        }),
-    );
+    const headers = new Headers({ 'docker-content-digest': repo });
+    request.mockImplementationOnce(async (input: HttpRequestOptions) => ({
+        status: 200,
+        data:
+            input.responseType === 'buffer'
+                ? manifest
+                : JSON.parse(manifest.toString()),
+        headers,
+        url: input.url,
+    }));
 }
 
 test.each([false, true])(
@@ -96,12 +100,12 @@ test.each([false, true])(
             1,
             expect.objectContaining({
                 url: manifestUrl + 'latest',
-                responseType: 'arraybuffer',
+                responseType: 'buffer',
                 headers: expect.objectContaining({
                     Authorization: 'Bearer fixture',
                 }),
                 ...(selected
-                    ? { maxContentLength: MANIFEST_LIMIT, timeout: 12000 }
+                    ? { maxBytes: MANIFEST_LIMIT, timeout: 12000 }
                     : {}),
             }),
         );
@@ -118,7 +122,7 @@ test.each([false, true])(
                 3,
                 expect.objectContaining({
                     url: `${image.registry.url}/${image.name}/blobs/${digest(config)}`,
-                    maxContentLength: CONFIG_LIMIT,
+                    maxBytes: CONFIG_LIMIT,
                     timeout: 12000,
                     headers: expect.objectContaining({
                         Authorization: 'Bearer fixture',
@@ -144,10 +148,13 @@ test.each([
         });
         if (method === 'head') manifestResponse();
         request.mockRejectedValueOnce(
-            Object.assign(new Error('Registry request failed'), {
-                isAxiosError: true,
-                config: { method, url: manifestUrl + repo },
-                response: { status },
+            new HttpError({
+                status,
+                statusText: 'Error',
+                headers: new Headers(),
+                data: undefined,
+                url: manifestUrl + repo,
+                method: method.toUpperCase() as HttpMethod,
             }),
         );
         const remote = { version: 2, digest: digest(config) };
@@ -212,7 +219,7 @@ async function withDigestRoute(
     route: DigestRoute,
     run: (
         source: ContainerImage,
-        actual: typeof axios,
+        actual: typeof httpRequest,
         calls: string[],
     ) => Promise<void>,
 ) {
@@ -261,13 +268,15 @@ async function withDigestRoute(
             ...image,
             registry: { name: 'custom', url: `http://127.0.0.1:${port}/v2` },
         };
-        const actual = jest.requireActual('axios').default as typeof axios;
-        request.mockImplementation((arg) => {
-            const options = arg as AxiosRequestConfig;
+        const actual =
+            jest.requireActual<typeof import('../http/client')>(
+                '../http/client',
+            ).httpRequest;
+        request.mockImplementation((options: HttpRequestOptions) => {
             return actual({
                 ...options,
                 proxy: false,
-                // Exercise the real Node adapter's timeout, without a 12s test.
+                // Exercise the real transport timeout, without a 12s test.
                 ...(route === 'timeout' && options.url?.endsWith(repo)
                     ? { timeout: 50 }
                     : {}),
@@ -307,13 +316,16 @@ describe.each([false, true])(
                         );
                     }
                 } else {
-                    await expect(pending).rejects.toMatchObject({
-                        isAxiosError: true,
-                        config: { method: 'get', url },
-                        ...(route === 'timeout'
-                            ? { code: 'ECONNABORTED' }
-                            : { response: { status: route } }),
-                    });
+                    if (route === 'timeout') {
+                        await expect(pending).rejects.toThrow();
+                    } else {
+                        await expect(pending).rejects.toMatchObject({
+                            name: 'HttpError',
+                            status: route,
+                            method: 'GET',
+                            url,
+                        });
+                    }
                 }
                 expect(calls).toEqual([
                     'GET latest',
@@ -328,11 +340,11 @@ describe.each([false, true])(
 test.each([404, 'different bytes', 'same bytes'] as const)(
     'a successful digest HEAD does not establish which bytes its GET serves (%s)',
     async (route) => {
-        await withDigestRoute(route, async (source, actual, calls) => {
+        await withDigestRoute(route, async (source, _actual, calls) => {
             const url = `${source.registry.url}/${source.name}/manifests/${repo}`;
-            const head = await actual.head(url, { proxy: false });
+            const head = await httpHead(url, { proxy: false });
             expect(head.status).toBe(200);
-            expect(head.headers['docker-content-digest']).toBe(repo);
+            expect(head.headers.get('docker-content-digest')).toBe(repo);
             const pending = registry.getImageManifestDigest(source);
             if (route === 'same bytes') {
                 await expect(pending).resolves.toMatchObject({
@@ -341,7 +353,7 @@ test.each([404, 'different bytes', 'same bytes'] as const)(
                 });
             } else if (route === 404) {
                 await expect(pending).rejects.toMatchObject({
-                    response: { status: 404 },
+                    status: 404,
                 });
             } else {
                 await expect(pending).rejects.toThrow(

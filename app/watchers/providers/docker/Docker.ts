@@ -196,7 +196,7 @@ export function formatErrorMessage(e: any): string {
             ? `(${e.statusCode}) ${e.reason.trim()}`
             : e.reason.trim();
     }
-    // HTTP / Axios response errors with registry body
+    // HTTP response errors with registry body
     const responseData = isHttpError(e) ? e.data : e.response?.data;
     if (responseData) {
         const data = responseData;

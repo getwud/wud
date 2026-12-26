@@ -1,11 +1,17 @@
 // @ts-nocheck
 import { createHash } from 'node:crypto';
-import axios from 'axios';
-import { HttpsProxyAgent } from 'https-proxy-agent';
-import { SocksProxyAgent } from 'socks-proxy-agent';
+import { ProxyAgent, Socks5ProxyAgent } from 'undici';
+import {
+    clearDispatcherCache,
+    getDispatcher,
+    httpRequest,
+} from '../http/client';
 import log from '../log';
 
-jest.mock('axios');
+jest.mock('../http/client', () => {
+    const actual = jest.requireActual('../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 jest.mock('../prometheus/registry', () => ({
     getSummaryTags: () => ({
         observe: () => {},
@@ -917,7 +923,7 @@ test('getImageConfig should throw when the manifest has no config digest', async
 });
 
 test('callRegistry should call authenticate', async () => {
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     const registryMocked = new Registry();
     registryMocked.log = log;
     const spyAuthenticate = jest.spyOn(registryMocked, 'authenticate');
@@ -930,7 +936,7 @@ test('callRegistry should call authenticate', async () => {
 });
 
 test('callRegistry should send User-Agent header with wud version', async () => {
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     const registryMocked = new Registry();
     registryMocked.log = log;
     await registryMocked.callRegistry({
@@ -938,7 +944,7 @@ test('callRegistry should send User-Agent header with wud version', async () => 
         url: 'https://registry.example.com/v2/',
         method: 'get',
     });
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
             headers: expect.objectContaining({
                 'User-Agent': getUserAgent(),
@@ -950,22 +956,24 @@ test('callRegistry should send User-Agent header with wud version', async () => 
 describe('proxy handling', () => {
     const originalEnv = { ...process.env };
 
-    beforeEach(() => {
+    beforeEach(async () => {
         delete process.env.HTTP_PROXY;
         delete process.env.HTTPS_PROXY;
         delete process.env.http_proxy;
         delete process.env.https_proxy;
         delete process.env.NO_PROXY;
         delete process.env.no_proxy;
-        axios.mockClear();
+        httpRequest.mockClear();
+        await clearDispatcherCache();
     });
 
-    afterAll(() => {
+    afterAll(async () => {
         process.env = originalEnv;
+        await clearDispatcherCache();
     });
 
-    test('callRegistry should use HttpsProxyAgent when registry has proxy configured', async () => {
-        axios.mockResolvedValue({ data: {} });
+    test('callRegistry should pass configured proxy to httpRequest', async () => {
+        httpRequest.mockResolvedValue({ data: {} });
         const registryMocked = new Registry();
         registryMocked.log = log;
         registryMocked.configuration = {
@@ -976,67 +984,30 @@ describe('proxy handling', () => {
             url: 'https://registry-1.docker.io/v2/',
             method: 'get',
         });
-        expect(axios).toHaveBeenCalledWith(
+        expect(httpRequest).toHaveBeenCalledWith(
             expect.objectContaining({
-                httpsAgent: expect.any(HttpsProxyAgent),
-                proxy: false,
+                proxy: 'http://custom-proxy:3128',
             }),
         );
     });
 
-    test('callRegistry should use HttpsProxyAgent when HTTPS_PROXY environment variable is set', async () => {
+    test('dispatcher should use ProxyAgent when HTTPS_PROXY environment variable is set', () => {
         process.env.HTTPS_PROXY = 'http://corp-proxy:3128';
-        axios.mockResolvedValue({ data: {} });
-        const registryMocked = new Registry();
-        registryMocked.log = log;
-        await registryMocked.callRegistry({
-            image: {},
-            url: 'https://registry-1.docker.io/v2/',
-            method: 'get',
-        });
-        expect(axios).toHaveBeenCalledWith(
-            expect.objectContaining({
-                httpsAgent: expect.any(HttpsProxyAgent),
-                proxy: false,
-            }),
-        );
+        const dispatcher = getDispatcher('https://registry-1.docker.io/v2/');
+        expect(dispatcher).toBeInstanceOf(ProxyAgent);
     });
 
-    test('callRegistry should use SocksProxyAgent when proxy URL is socks', async () => {
+    test('dispatcher should use Socks5ProxyAgent when proxy URL is socks', () => {
         process.env.HTTPS_PROXY = 'socks5://corp-proxy:1080';
-        axios.mockResolvedValue({ data: {} });
-        const registryMocked = new Registry();
-        registryMocked.log = log;
-        await registryMocked.callRegistry({
-            image: {},
-            url: 'https://registry-1.docker.io/v2/',
-            method: 'get',
-        });
-        expect(axios).toHaveBeenCalledWith(
-            expect.objectContaining({
-                httpsAgent: expect.any(SocksProxyAgent),
-                httpAgent: expect.any(SocksProxyAgent),
-                proxy: false,
-            }),
-        );
+        const dispatcher = getDispatcher('https://registry-1.docker.io/v2/');
+        expect(dispatcher).toBeInstanceOf(Socks5ProxyAgent);
     });
 
-    test('callRegistry should not use proxy when NO_PROXY matches registry URL', async () => {
+    test('dispatcher should not use proxy when NO_PROXY matches registry URL', () => {
         process.env.HTTPS_PROXY = 'http://corp-proxy:3128';
         process.env.NO_PROXY = '.docker.io,localhost';
-        axios.mockResolvedValue({ data: {} });
-        const registryMocked = new Registry();
-        registryMocked.log = log;
-        await registryMocked.callRegistry({
-            image: {},
-            url: 'https://registry-1.docker.io/v2/',
-            method: 'get',
-        });
-        expect(axios).toHaveBeenCalledWith(
-            expect.not.objectContaining({
-                proxy: false,
-            }),
-        );
+        const dispatcher = getDispatcher('https://registry-1.docker.io/v2/');
+        expect(dispatcher).toBeUndefined();
     });
 });
 
@@ -1122,7 +1093,7 @@ describe('registry request throttling', () => {
         const requestsBlocked = new Promise((resolve) => {
             releaseRequests = resolve;
         });
-        axios.mockImplementation(async () => {
+        httpRequest.mockImplementation(async () => {
             active += 1;
             maximumActive = Math.max(maximumActive, active);
             await requestsBlocked;
@@ -1137,10 +1108,10 @@ describe('registry request throttling', () => {
         ];
         await new Promise(setImmediate);
 
-        expect(axios).toHaveBeenCalledTimes(2);
+        expect(httpRequest).toHaveBeenCalledTimes(2);
         releaseRequests();
         await Promise.all(requests);
-        expect(axios).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(3);
         expect(maximumActive).toBe(2);
     });
 
@@ -1151,7 +1122,7 @@ describe('registry request throttling', () => {
         });
         const started = [];
         const releases = {};
-        axios.mockImplementation(
+        httpRequest.mockImplementation(
             (options) =>
                 new Promise((resolve) => {
                     started.push(options.url);
@@ -1194,7 +1165,7 @@ describe('registry request throttling', () => {
         const requestsBlocked = new Promise((resolve) => {
             releaseRequests = resolve;
         });
-        axios.mockImplementation(async () => {
+        httpRequest.mockImplementation(async () => {
             active += 1;
             maximumActive = Math.max(maximumActive, active);
             await requestsBlocked;
@@ -1210,7 +1181,7 @@ describe('registry request throttling', () => {
         ];
         await new Promise(setImmediate);
 
-        expect(axios.mock.calls.map(([options]) => options.url)).toEqual([
+        expect(httpRequest.mock.calls.map(([options]) => options.url)).toEqual([
             'first-1',
             'second-1',
         ]);
@@ -1218,13 +1189,13 @@ describe('registry request throttling', () => {
 
         releaseRequests();
         await Promise.all(requests);
-        expect(axios).toHaveBeenCalledTimes(4);
+        expect(httpRequest).toHaveBeenCalledTimes(4);
     });
 
     test('should honor Retry-After seconds and reuse authentication', async () => {
         const registryMocked = new Registry();
         const error = rateLimitError('2');
-        axios.mockRejectedValueOnce(error).mockResolvedValueOnce({
+        httpRequest.mockRejectedValueOnce(error).mockResolvedValueOnce({
             data: { ok: true },
         });
         const timeout = runTimeoutsImmediately();
@@ -1233,7 +1204,7 @@ describe('registry request throttling', () => {
         await expect(request(registryMocked)).resolves.toEqual({ ok: true });
 
         expect(timeout).toHaveBeenCalledWith(expect.any(Function), 2000);
-        expect(axios).toHaveBeenCalledTimes(2);
+        expect(httpRequest).toHaveBeenCalledTimes(2);
         expect(authenticate).toHaveBeenCalledTimes(1);
     });
 
@@ -1241,7 +1212,7 @@ describe('registry request throttling', () => {
         const registryMocked = new Registry();
         const now = Date.parse('2026-08-20T12:00:00Z');
         jest.spyOn(Date, 'now').mockReturnValue(now);
-        axios
+        httpRequest
             .mockRejectedValueOnce(
                 rateLimitError(new Date(now + 5000).toUTCString()),
             )
@@ -1255,7 +1226,7 @@ describe('registry request throttling', () => {
 
     test('should use exponential backoff with jitter without Retry-After', async () => {
         const registryMocked = new Registry();
-        axios
+        httpRequest
             .mockRejectedValueOnce(rateLimitError())
             .mockRejectedValueOnce(rateLimitError())
             .mockResolvedValueOnce({ data: {} });
@@ -1265,18 +1236,18 @@ describe('registry request throttling', () => {
         await request(registryMocked);
 
         expect(timeout.mock.calls.map((call) => call[1])).toEqual([1500, 3000]);
-        expect(axios).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(3);
     });
 
     test('should stop after two retries and preserve the original error', async () => {
         const registryMocked = new Registry();
         const error = rateLimitError();
-        axios.mockRejectedValue(error);
+        httpRequest.mockRejectedValue(error);
         runTimeoutsImmediately();
 
         await expect(request(registryMocked)).rejects.toBe(error);
 
-        expect(axios).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(3);
     });
 
     test('should honor sub-second, decimal, and duration-unit Retry-After headers with minimum clamp', async () => {
@@ -1291,7 +1262,7 @@ describe('registry request throttling', () => {
         for (const [headerValue, expectedDelay] of cases) {
             jest.clearAllMocks();
             const registryMocked = new Registry();
-            axios
+            httpRequest
                 .mockRejectedValueOnce(rateLimitError(headerValue))
                 .mockResolvedValueOnce({ data: { ok: true } });
             const timeout = runTimeoutsImmediately();
@@ -1309,7 +1280,7 @@ describe('registry request throttling', () => {
 
     test('should honor case-insensitive plain-object Retry-After header and fall back to backoff when empty', async () => {
         const registryMocked = new Registry();
-        axios
+        httpRequest
             .mockRejectedValueOnce({
                 response: { status: 429, headers: { 'Retry-After': '2' } },
             })
@@ -1321,7 +1292,7 @@ describe('registry request throttling', () => {
 
         jest.clearAllMocks();
         jest.spyOn(Math, 'random').mockReturnValue(0.5);
-        axios
+        httpRequest
             .mockRejectedValueOnce(rateLimitError('   '))
             .mockResolvedValueOnce({ data: { ok: true } });
         await expect(request(registryMocked)).resolves.toEqual({ ok: true });
@@ -1332,22 +1303,22 @@ describe('registry request throttling', () => {
         const registryMocked = new Registry();
         const timeout = jest.spyOn(global, 'setTimeout');
         const serverError = { response: { status: 500, headers: {} } };
-        axios.mockRejectedValueOnce(serverError);
+        httpRequest.mockRejectedValueOnce(serverError);
 
         await expect(request(registryMocked)).rejects.toBe(serverError);
-        expect(axios).toHaveBeenCalledTimes(1);
+        expect(httpRequest).toHaveBeenCalledTimes(1);
 
         const longRateLimit = rateLimitError('61');
-        axios.mockRejectedValueOnce(longRateLimit);
+        httpRequest.mockRejectedValueOnce(longRateLimit);
         await expect(request(registryMocked)).rejects.toBe(longRateLimit);
-        expect(axios).toHaveBeenCalledTimes(2);
+        expect(httpRequest).toHaveBeenCalledTimes(2);
 
         const longDurationRateLimit = rateLimitError('2m');
-        axios.mockRejectedValueOnce(longDurationRateLimit);
+        httpRequest.mockRejectedValueOnce(longDurationRateLimit);
         await expect(request(registryMocked)).rejects.toBe(
             longDurationRateLimit,
         );
-        expect(axios).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(3);
         expect(timeout).not.toHaveBeenCalled();
     });
 
@@ -1361,8 +1332,11 @@ describe('registry request throttling', () => {
             releaseRetry = callback;
             return 0;
         });
-        axios.mockImplementation((options) => {
-            if (options.url === 'throttled' && axios.mock.calls.length === 1) {
+        httpRequest.mockImplementation((options) => {
+            if (
+                options.url === 'throttled' &&
+                httpRequest.mock.calls.length === 1
+            ) {
                 return Promise.reject(rateLimitError());
             }
             return Promise.resolve({ data: { url: options.url } });
@@ -1371,7 +1345,7 @@ describe('registry request throttling', () => {
         const throttled = request(registryMocked, 'throttled');
         const successful = request(registryMocked, 'successful');
         await expect(successful).resolves.toEqual({ url: 'successful' });
-        expect(axios.mock.calls.map(([options]) => options.url)).toEqual([
+        expect(httpRequest.mock.calls.map(([options]) => options.url)).toEqual([
             'throttled',
             'successful',
         ]);
@@ -2369,7 +2343,7 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
             headers: { 'retry-after': '421.404µs' },
         };
 
-        axios
+        httpRequest
             .mockResolvedValueOnce({
                 data: { tags: ['v3.4.2', 'v4.0.0'] },
                 headers: {
@@ -2384,7 +2358,7 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
 
         const tags = await registryMocked.getTags(testImage as any);
         expect(tags).toEqual(['v4.0.1', 'v4.0.0', 'v3.4.2']);
-        expect(axios).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(3);
         expect(timeout).toHaveBeenCalledWith(expect.any(Function), 100);
         timeout.mockRestore();
     });
@@ -2405,7 +2379,7 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
             headers: {},
         };
 
-        axios
+        httpRequest
             .mockResolvedValueOnce({
                 data: { tags: ['v3.4.2', 'v4.0.0'] },
                 headers: {
@@ -2420,7 +2394,7 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
 
         const tags = await registryMocked.getTags(testImage as any);
         expect(tags).toEqual(['v4.0.1', 'v4.0.0', 'v3.4.2']);
-        expect(axios).toHaveBeenCalledTimes(3);
+        expect(httpRequest).toHaveBeenCalledTimes(3);
         expect(timeout).toHaveBeenCalledWith(expect.any(Function), 1500);
         timeout.mockRestore();
     });
@@ -2441,7 +2415,7 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
             headers: { 'retry-after': '421.404µs' },
         };
 
-        axios
+        httpRequest
             .mockResolvedValueOnce({
                 data: { tags: ['v3.4.2', 'v4.0.0'] },
                 headers: {
@@ -2454,7 +2428,7 @@ describe('getTags resilient pagination, caching, and rate limiting', () => {
             'Too Many Requests',
         );
         // 1 call for page 1 + 3 calls (1 initial + 2 retries) for page 2
-        expect(axios).toHaveBeenCalledTimes(4);
+        expect(httpRequest).toHaveBeenCalledTimes(4);
         expect(registryMocked.getCachedTags(testImage as any)).toBeUndefined();
         timeout.mockRestore();
     });
@@ -2596,7 +2570,7 @@ describe('callRegistry defense-in-depth origin guard', () => {
     });
 
     test('should allow same-origin requests when image.registry.url is set', async () => {
-        axios.mockResolvedValueOnce({ data: { tags: ['v1'] } });
+        httpRequest.mockResolvedValueOnce({ data: { tags: ['v1'] } });
         const registryMocked = new Registry();
         registryMocked.log = log;
         const authenticateSpy = jest.spyOn(registryMocked, 'authenticate');
@@ -2611,7 +2585,7 @@ describe('callRegistry defense-in-depth origin guard', () => {
 
         expect(result).toEqual({ tags: ['v1'] });
         expect(authenticateSpy).toHaveBeenCalledTimes(1);
-        expect(axios).toHaveBeenCalledTimes(1);
+        expect(httpRequest).toHaveBeenCalledTimes(1);
     });
 
     test.each([
@@ -2620,7 +2594,7 @@ describe('callRegistry defense-in-depth origin guard', () => {
         ['scheme downgrade URL', 'http://ghcr.io/v2/org/app/tags/list'],
         ['non-HTTP protocol URL', 'file:///etc/passwd'],
     ])(
-        'should reject %s before calling authenticate or axios',
+        'should reject %s before calling authenticate or httpRequest',
         async (_label, targetUrl) => {
             const registryMocked = new Registry();
             registryMocked.log = log;
@@ -2637,7 +2611,7 @@ describe('callRegistry defense-in-depth origin guard', () => {
             ).rejects.toThrow(/Cross-origin registry request rejected/);
 
             expect(authenticateSpy).not.toHaveBeenCalled();
-            expect(axios).not.toHaveBeenCalled();
+            expect(httpRequest).not.toHaveBeenCalled();
         },
     );
 });

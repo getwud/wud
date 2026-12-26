@@ -1,4 +1,8 @@
-import { AxiosRequestConfig, AxiosResponse } from 'axios';
+import {
+    HttpRequestOptions,
+    HttpResponse,
+    isHttpError,
+} from '../../../http/client';
 import { ContainerImage } from '../../../model/container';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { RegistryTagsList } from '../../Registry';
@@ -26,7 +30,7 @@ class Ghcr extends DockerRegistryV2 {
 
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
+        requestOptions: HttpRequestOptions,
     ) {
         const token = Buffer.from(
             this.configuration.token || ':',
@@ -72,11 +76,14 @@ class Ghcr extends DockerRegistryV2 {
             `Get ${image.name} tags starting from cursor ${currentTag}`,
         );
 
-        let page: AxiosResponse<RegistryTagsList> | undefined;
+        let page: HttpResponse<RegistryTagsList> | undefined;
         try {
             page = await this.getTagsPage(image, currentTag);
         } catch (error: any) {
-            if (error?.response?.status === 404) {
+            if (
+                (isHttpError(error) && error.status === 404) ||
+                error?.response?.status === 404
+            ) {
                 return super.getTags(image);
             }
             throw error;

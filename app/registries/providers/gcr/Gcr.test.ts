@@ -1,12 +1,17 @@
 import { ContainerImage } from '../../../model/container';
+import { httpRequest } from '../../../http/client';
 import Gcr from './Gcr';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
-jest.mock('axios', () =>
-    jest.fn().mockImplementation(() => ({
-        data: { token: 'xxxxx' },
-    })),
-);
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return {
+        ...actual,
+        httpRequest: jest.fn().mockImplementation(() => ({
+            data: { token: 'xxxxx' },
+        })),
+    };
+});
 
 const validConfig = {
     clientemail: 'accesskeyid',
@@ -23,15 +28,18 @@ test('validatedConfiguration should throw error when configuration is missing', 
 });
 
 test('authenticate should call ecr auth endpoint', async () => {
-    const { default: axios } = await import('axios');
     await expect(
-        gcr.authenticate({} as ContainerImage, { headers: {} }),
+        gcr.authenticate({} as ContainerImage, {
+            url: 'https://gcr.io/v2/',
+            headers: {},
+        }),
     ).resolves.toEqual({
+        url: 'https://gcr.io/v2/',
         headers: {
             Authorization: 'Bearer xxxxx',
         },
     });
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
             headers: expect.objectContaining({
                 'User-Agent': expect.stringMatching(/^wud\/.+/),

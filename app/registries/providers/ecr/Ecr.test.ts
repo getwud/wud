@@ -10,7 +10,7 @@ jest.mock('@aws-sdk/client-ecr', () => {
     };
 });
 
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import { Logger } from 'pino';
 import { ContainerImage } from '../../../model/container';
 import { Ecr } from './Ecr';
@@ -43,7 +43,10 @@ beforeEach(() => {
     });
 });
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
 test('validatedConfiguration should initialize when configuration is valid', async () => {
     expect(
@@ -202,8 +205,8 @@ test('authenticate should call ecr auth endpoint for private images', async () =
 });
 
 test('authenticate should use public ecr token endpoint for public.ecr.aws even when private keys are set', async () => {
-    const axiosMock = axios as unknown as jest.MockedFunction<typeof axios>;
-    axiosMock.mockResolvedValueOnce({
+    const httpMock = httpRequest as unknown as jest.Mock;
+    httpMock.mockResolvedValueOnce({
         data: { token: 'public-token-123' },
     });
 
@@ -214,10 +217,13 @@ test('authenticate should use public ecr token endpoint for public.ecr.aws even 
                 url: 'https://public.ecr.aws/v2',
             },
         } as ContainerImage,
-        { headers: {} },
+        {
+            url: 'https://public.ecr.aws/v2/docker/library/traefik/tags/list',
+            headers: {},
+        },
     );
 
-    expect(axiosMock).toHaveBeenCalledWith(
+    expect(httpMock).toHaveBeenCalledWith(
         expect.objectContaining({
             method: 'GET',
             url: 'https://public.ecr.aws/token/',

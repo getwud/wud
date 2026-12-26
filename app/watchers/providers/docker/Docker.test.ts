@@ -6047,7 +6047,7 @@ describe('Docker Watcher', () => {
                     expect(formatErrorMessage(err)).toBe('(404) not found');
                 });
 
-                test('should extract Axios response data message', () => {
+                test('should extract HTTP response data message', () => {
                     const err = {
                         message: 'Request failed with status code 404',
                         response: {
@@ -6059,7 +6059,7 @@ describe('Docker Watcher', () => {
                     );
                 });
 
-                test('should extract Axios response data errors array', () => {
+                test('should extract HTTP response data errors array', () => {
                     const err = {
                         message: 'Request failed with status code 400',
                         response: {
@@ -6078,7 +6078,7 @@ describe('Docker Watcher', () => {
                     );
                 });
 
-                test('should extract Axios response string data', () => {
+                test('should extract HTTP response string data', () => {
                     const err = {
                         message: 'Request failed with status code 500',
                         response: {

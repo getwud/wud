@@ -1,6 +1,6 @@
 import { ECRClient, GetAuthorizationTokenCommand } from '@aws-sdk/client-ecr';
 import { ContainerImage } from '../../../model/container';
-import axios, { AxiosRequestConfig } from 'axios';
+import { HttpRequestOptions, httpRequest } from '../../../http/client';
 import joi from 'joi';
 import {
     RegistryTagsList,
@@ -17,6 +17,7 @@ export interface EcrConfiguration {
     region?: string;
     accountid?: string;
     public: boolean;
+    proxy?: string;
 }
 
 /**
@@ -141,18 +142,21 @@ export class Ecr extends DockerRegistryV2 {
 
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ) {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
         const requestOptionsWithAuth = requestOptions;
         // Public ECR gallery in priority
         if (image.registry.url.includes(ECR_PUBLIC_GALLERY_HOSTNAME)) {
-            const response = await axios({
+            const response = await httpRequest<{ token: string }>({
                 method: 'GET',
                 url: 'https://public.ecr.aws/token/',
                 headers: {
                     Accept: 'application/json',
                     'User-Agent': getUserAgent(),
                 },
+                ...(this.configuration?.proxy
+                    ? { proxy: this.configuration.proxy }
+                    : {}),
             });
             requestOptionsWithAuth.headers =
                 requestOptionsWithAuth.headers || {};

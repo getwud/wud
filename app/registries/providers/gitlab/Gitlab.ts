@@ -1,4 +1,4 @@
-import axios, { AxiosRequestConfig } from 'axios';
+import { HttpRequestOptions, httpRequest } from '../../../http/client';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { getUserAgent } from '../../Registry';
 import { ContainerImage } from '../../../model/container';
@@ -48,15 +48,18 @@ class Gitlab extends DockerRegistryV2 {
      */
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ) {
-        const request = {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
+        const request: HttpRequestOptions = {
             method: 'GET',
             url: `${this.configuration.authurl}/jwt/auth?service=container_registry&scope=repository:${image.name}:pull`,
             headers: {
                 Accept: 'application/json',
                 'User-Agent': getUserAgent(),
-            } as Record<string, string>,
+            },
+            ...(this.configuration?.proxy
+                ? { proxy: this.configuration.proxy }
+                : {}),
         };
         // Gitlab rejects invalid credentials with 401 even for public projects,
         // so only send Basic credentials when they are configured.
@@ -64,13 +67,14 @@ class Gitlab extends DockerRegistryV2 {
             this.configuration.username !== '' ||
             this.configuration.token !== ''
         ) {
-            request.headers.Authorization = `Basic ${Gitlab.base64Encode(
+            request.headers!.Authorization = `Basic ${Gitlab.base64Encode(
                 this.configuration.username,
                 this.configuration.token,
             )}`;
         }
-        const response = await axios(request);
+        const response = await httpRequest<{ token: string }>(request);
         const requestOptionsWithAuth = requestOptions;
+        requestOptionsWithAuth.headers = requestOptionsWithAuth.headers || {};
         requestOptionsWithAuth.headers.Authorization = `Bearer ${response.data.token}`;
         return requestOptionsWithAuth;
     }

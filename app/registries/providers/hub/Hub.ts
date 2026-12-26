@@ -1,8 +1,7 @@
-import axios, { AxiosRequestConfig } from 'axios';
 import Custom from '../custom/Custom';
 import { getUserAgent } from '../../Registry';
 import { ContainerImage } from '../../../model/container';
-import { applyProxyConfig } from '../../../http/proxy';
+import { HttpRequestOptions, httpRequest } from '../../../http/client';
 
 /**
  * Docker Hub integration.
@@ -80,29 +79,29 @@ class Hub extends Custom {
      */
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ) {
-        const axiosConfig: AxiosRequestConfig = {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
+        const tokenRequest: HttpRequestOptions = {
             method: 'GET',
             url: `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${image.name}:pull&grant_type=password`,
             headers: {
                 Accept: 'application/json',
                 'User-Agent': getUserAgent(),
             },
+            ...(this.configuration?.proxy
+                ? { proxy: this.configuration.proxy }
+                : {}),
         };
 
         // Add Authorization if any
         const credentials = this.getAuthCredentials();
         if (credentials) {
-            axiosConfig.headers.Authorization = `Basic ${credentials}`;
+            tokenRequest.headers!.Authorization = `Basic ${credentials}`;
         }
 
-        if (this.configuration?.proxy) {
-            applyProxyConfig(axiosConfig, this.configuration.proxy);
-        }
-
-        const response = await axios(axiosConfig);
+        const response = await httpRequest<{ token: string }>(tokenRequest);
         const requestOptionsWithAuth = requestOptions;
+        requestOptionsWithAuth.headers = requestOptionsWithAuth.headers || {};
         requestOptionsWithAuth.headers.Authorization = `Bearer ${response.data.token}`;
         return requestOptionsWithAuth;
     }

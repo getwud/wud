@@ -5,8 +5,8 @@ import {
     HttpQueryParams,
     HttpRequestOptions,
     httpRequest,
+    maskProxy,
 } from '../../../http/client';
-import { maskProxy } from '../../../http/proxy';
 
 /**
  * HTTP Trigger implementation

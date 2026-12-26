@@ -2,9 +2,13 @@
 import Http from './Http';
 import { httpRequest } from '../../../http/client';
 
-jest.mock('../../../http/client', () => ({
-    httpRequest: jest.fn(),
-}));
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return {
+        ...actual,
+        httpRequest: jest.fn(),
+    };
+});
 
 describe('HTTP Trigger', () => {
     let http;

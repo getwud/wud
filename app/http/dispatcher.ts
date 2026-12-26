@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { getProxyForUrl } from 'proxy-from-env';
 import { Agent, Dispatcher, ProxyAgent, Socks5ProxyAgent } from 'undici';
 
 export interface HttpProxyConfig {
@@ -61,12 +60,111 @@ export function formatProxyConfig(config: HttpProxyConfig): string {
 }
 
 /**
- * Resolve proxy URL for a target URL, preserving WUD's proxy-from-env semantics:
+ * Mask proxy credentials (password) for safe logging / display.
+ */
+export function maskProxy(proxyUrl?: string): string | undefined {
+    if (!proxyUrl) {
+        return undefined;
+    }
+    try {
+        const url = new URL(proxyUrl);
+        if (url.password) {
+            url.password = '***';
+        }
+        return url.toString();
+    } catch {
+        return '***';
+    }
+}
+
+function getEnv(name: string): string {
+    return (
+        process.env[name.toLowerCase()] ||
+        process.env[name.toUpperCase()] ||
+        ''
+    ).trim();
+}
+
+function isExcludedByNoProxy(hostname: string, port: string): boolean {
+    const noProxy = getEnv('no_proxy');
+    if (!noProxy) {
+        return false;
+    }
+    if (noProxy === '*') {
+        return true;
+    }
+
+    const hostLower = hostname.toLowerCase();
+    for (const rawEntry of noProxy.split(/[,\s]+/)) {
+        const entry = rawEntry.trim().toLowerCase();
+        if (!entry) {
+            continue;
+        }
+        if (entry === '*') {
+            return true;
+        }
+
+        const colonIdx = entry.lastIndexOf(':');
+        const hasPort =
+            colonIdx > 0 &&
+            !entry.endsWith(']') &&
+            /^\d+$/.test(entry.slice(colonIdx + 1));
+        const entryHost = (hasPort ? entry.slice(0, colonIdx) : entry).replace(
+            /^\[|\]$/g,
+            '',
+        );
+        const entryPort = hasPort ? entry.slice(colonIdx + 1) : '';
+
+        if (entryPort && entryPort !== port) {
+            continue;
+        }
+
+        if (entryHost.startsWith('.')) {
+            const suffix = entryHost.slice(1);
+            if (hostLower === suffix || hostLower.endsWith(entryHost)) {
+                return true;
+            }
+        } else if (
+            hostLower === entryHost ||
+            hostLower.endsWith(`.${entryHost}`)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function getProxyFromEnv(parsedTarget: URL): string | undefined {
+    const protocol = parsedTarget.protocol;
+    if (protocol !== 'http:' && protocol !== 'https:') {
+        return undefined;
+    }
+
+    const port = parsedTarget.port || (protocol === 'https:' ? '443' : '80');
+    const hostname = parsedTarget.hostname.replace(/^\[|\]$/g, '');
+    if (isExcludedByNoProxy(hostname, port)) {
+        return undefined;
+    }
+
+    if (protocol === 'https:') {
+        return (
+            getEnv('https_proxy') ||
+            getEnv('http_proxy') ||
+            getEnv('all_proxy') ||
+            undefined
+        );
+    }
+
+    return getEnv('http_proxy') || getEnv('all_proxy') || undefined;
+}
+
+/**
+ * Resolve proxy URL for a target URL:
  * - proxy === false disables proxying completely (bypasses env vars)
  * - explicit string or HttpProxyConfig overrides env vars
- * - otherwise resolves via HTTPS_PROXY / HTTP_PROXY / NO_PROXY (including
- *   HTTP_PROXY fallback for HTTPS targets when HTTPS_PROXY is unset, while
- *   still honoring NO_PROXY).
+ * - otherwise resolves via HTTPS_PROXY / HTTP_PROXY / ALL_PROXY / NO_PROXY
+ *   (including HTTP_PROXY fallback for HTTPS targets when HTTPS_PROXY is unset,
+ *   while honoring NO_PROXY).
  */
 export function resolveProxyUrl(
     targetUrl: string,
@@ -84,38 +182,12 @@ export function resolveProxyUrl(
         return formatProxyConfig(proxy);
     }
 
-    let parsedTarget: URL | undefined;
-    let isHttps: boolean;
     try {
-        parsedTarget = new URL(targetUrl);
-        isHttps = parsedTarget.protocol === 'https:';
+        const parsedTarget = new URL(targetUrl);
+        return getProxyFromEnv(parsedTarget);
     } catch {
-        isHttps = !targetUrl.startsWith('http://');
+        return undefined;
     }
-
-    const proxyFromEnv = getProxyForUrl(targetUrl);
-    if (proxyFromEnv) {
-        return proxyFromEnv;
-    }
-
-    if (isHttps && (process.env.http_proxy || process.env.HTTP_PROXY)) {
-        let httpTargetUrl: string | undefined;
-        if (parsedTarget) {
-            const copy = new URL(targetUrl);
-            copy.protocol = 'http:';
-            httpTargetUrl = copy.toString();
-        } else if (targetUrl.startsWith('https://')) {
-            httpTargetUrl = `http://${targetUrl.slice('https://'.length)}`;
-        }
-        if (httpTargetUrl) {
-            const fallbackProxy = getProxyForUrl(httpTargetUrl);
-            if (fallbackProxy) {
-                return fallbackProxy;
-            }
-        }
-    }
-
-    return undefined;
 }
 
 function hashPem(value?: string | Buffer): string {

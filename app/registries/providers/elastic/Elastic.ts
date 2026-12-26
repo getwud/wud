@@ -1,4 +1,4 @@
-import { AxiosRequestConfig } from 'axios';
+import { HttpRequestOptions } from '../../../http/client';
 import { AnySchema } from 'joi';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { ContainerImage } from '../../../model/container';
@@ -38,8 +38,8 @@ class Elastic extends DockerRegistryV2 {
 
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ): Promise<AxiosRequestConfig> {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
         if (this.configuration.token) {
             return this.authenticateBearer(
                 requestOptions,

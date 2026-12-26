@@ -1,11 +1,14 @@
 // @ts-nocheck
-import axios from 'axios';
+import { HttpError, httpRequest } from '../../../http/client';
 import Quay from './Quay';
 import log from '../../../log';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
-jest.mock('axios');
-axios.mockImplementation(() => ({
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
+httpRequest.mockImplementation(() => ({
     data: {
         token: 'token',
     },
@@ -135,8 +138,14 @@ test('authenticate should populate header with base64 bearer', async () => {
 });
 
 test('authenticate should propagate rate limits', async () => {
-    const error = { response: { status: 429 } };
-    axios.mockRejectedValueOnce(error);
+    const error = new HttpError({
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: new Headers(),
+        data: undefined,
+        url: 'https://quay.io/v2/auth',
+    });
+    httpRequest.mockRejectedValueOnce(error);
 
     await expect(quay.authenticate({}, { headers: {} })).rejects.toBe(error);
 });
