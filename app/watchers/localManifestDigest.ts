@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import { isHttpError } from '../http/client';
 import type { Logger } from 'pino';
 import type {
     Container,
@@ -82,6 +83,10 @@ export async function resolveLocalManifestDigest(
         // 404 during authentication or while resolving one of its child manifests.
         if (
             (error instanceof MissingManifestError && error.digest === repo) ||
+            (isHttpError(error) &&
+                error.status === 404 &&
+                error.url ===
+                    `${image.registry.url}/${image.name}/manifests/${repo}`) ||
             (isAxiosError(error) &&
                 error.response?.status === 404 &&
                 error.config?.method?.toLowerCase() === 'get' &&

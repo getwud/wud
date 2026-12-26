@@ -1,6 +1,7 @@
 import fs from 'fs';
 import Dockerode from 'dockerode';
 import cron from 'node-cron';
+import { isHttpError } from '../../../http/client';
 import parse from '../../../model/imageRef';
 import debounce from '../../debounce';
 import { cronExpressionSchema } from '../../cron';
@@ -195,9 +196,10 @@ export function formatErrorMessage(e: any): string {
             ? `(${e.statusCode}) ${e.reason.trim()}`
             : e.reason.trim();
     }
-    // Axios / HTTP response errors with registry body
-    if (e.response?.data) {
-        const data = e.response.data;
+    // HTTP / Axios response errors with registry body
+    const responseData = isHttpError(e) ? e.data : e.response?.data;
+    if (responseData) {
+        const data = responseData;
         if (typeof data === 'string' && data.trim() !== '') {
             return e.message ? `${e.message}: ${data.trim()}` : data.trim();
         }
