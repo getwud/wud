@@ -612,6 +612,86 @@ test('renderSimpleBody should replace placeholders when called', async () => {
     );
 });
 
+describe('digest versions in the default notification body', () => {
+    const updateKind = {
+        kind: 'digest',
+        localValue: 'sha256:old',
+        remoteValue: 'sha256:new',
+    };
+    const body =
+        'Container app running with digest sha256:old can be updated to digest sha256:new';
+    const container = {
+        name: 'app',
+        updateKind,
+        image: { version: '4.0.13.2932' },
+        result: { version: '4.0.13.2933' },
+    };
+
+    beforeEach(() => {
+        trigger.configuration = trigger.validateConfiguration({});
+    });
+
+    test.each([
+        [
+            '4.0.13.2932',
+            '4.0.13.2933',
+            'unknown',
+            ' (4.0.13.2932 → 4.0.13.2933)',
+        ],
+        ['1.2.3', '1.2.3', 'rebuild', ' (1.2.3, rebuild)'],
+        ['v1.2.3', '1.2.3', 'rebuild', ' (v1.2.3 → 1.2.3, rebuild)'],
+        ['1.2.3', '1.2.3', 'unknown', ' (1.2.3 → 1.2.3)'],
+        ['1.2.3', undefined, undefined, ' (installed 1.2.3)'],
+        [
+            undefined,
+            'v2.0.0-rc.1+build',
+            undefined,
+            ' (available v2.0.0-rc.1+build)',
+        ],
+        [undefined, undefined, undefined, ''],
+        ['1.2.3\nsecret', '2.0.0', 'unknown', ' (available 2.0.0)'],
+        ['1.2.3', '1.2.3-' + 'x'.repeat(65), 'rebuild', ' (installed 1.2.3)'],
+        ['1.2.3${secret}', '<b>2.0.0</b>', 'unknown', ''],
+    ])(
+        'renders installed %s and available %s (%s)',
+        (installed, available, semverDiff, suffix) => {
+            expect(
+                trigger.renderSimpleBody({
+                    name: 'app',
+                    updateKind: { ...updateKind, semverDiff },
+                    image: { version: installed },
+                    result: { version: available },
+                }),
+            ).toBe(body + suffix);
+        },
+    );
+
+    test('keeps the link after the versions and leaves tag updates unchanged in a mixed batch', () => {
+        const digest = {
+            ...container,
+            result: {
+                ...container.result,
+                link: 'https://example.org/changes',
+            },
+        };
+        const tag = {
+            ...container,
+            updateKind: { kind: 'tag', localValue: '1.0', remoteValue: '2.0' },
+        };
+        expect(trigger.renderBatchBody([digest, tag])).toBe(
+            `- ${body} (4.0.13.2932 → 4.0.13.2933)\nhttps://example.org/changes\n\n` +
+                '- Container app running with tag 1.0 can be updated to tag 2.0\n',
+        );
+    });
+
+    test('does not append versions to a custom template', () => {
+        trigger.configuration.simplebody = '${local} -> ${remote}';
+        expect(trigger.renderSimpleBody(container)).toBe(
+            'sha256:old -> sha256:new',
+        );
+    });
+});
+
 test('renderSimpleBody should replace placeholders when template is a customized one', async () => {
     trigger.configuration.simplebody =
         'Watcher ${watcher} reports container ${name} available update';

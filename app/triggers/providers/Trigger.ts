@@ -4,6 +4,7 @@ import * as event from '../../event';
 import * as storeContainer from '../../store/container';
 import { getTriggerCounter } from '../../prometheus/trigger';
 import { fullName, Container } from '../../model/container';
+import { isImageVersion } from '../../model/versionSource';
 import { ObjectSchema } from 'joi';
 
 const inFlightContainerPreloads = new Map<string, Promise<void>>();
@@ -64,6 +65,21 @@ export interface RollbackReport {
     status: 'succeeded' | 'failed';
     error?: { step?: string; message?: string; code?: string };
     archiveName?: string;
+}
+
+function formatDigestVersions(container: Container, rebuild: boolean): string {
+    const installed = container.image?.version;
+    const available = container.result?.version;
+    if (!isImageVersion(installed)) {
+        return isImageVersion(available) ? ` (available ${available})` : '';
+    }
+    if (!isImageVersion(available)) return ` (installed ${installed})`;
+
+    const versions =
+        rebuild && installed === available
+            ? installed
+            : `${installed} → ${available}`;
+    return ` (${versions}${rebuild ? ', rebuild' : ''})`;
 }
 
 function renderBatch(template: string, containers: Container[]): string {
@@ -1030,7 +1046,7 @@ class Trigger extends Component {
             simplebody: this.joi
                 .string()
                 .default(
-                    'Container ${container.name} running with ${container.updateKind.kind} ${container.updateKind.localValue} can be updated to ${container.updateKind.kind} ${container.updateKind.remoteValue}${container.result && container.result.link ? "\\n" + container.result.link : ""}',
+                    'Container ${container.name} running with ${container.updateKind.kind} ${container.updateKind.localValue} can be updated to ${container.updateKind.kind} ${container.updateKind.remoteValue}${digestVersions}${container.result && container.result.link ? "\\n" + container.result.link : ""}',
                 ),
             batchtitle: this.joi
                 .string()
@@ -1113,12 +1129,10 @@ class Trigger extends Component {
         const watcher = container.watcher;
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
         const hostname = process.env.WUD_LOG_HOSTNAME || os.hostname();
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
         const kind =
             container.updateKind && container.updateKind.kind
                 ? container.updateKind.kind
                 : '';
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
         const semver =
             container.updateKind && container.updateKind.semverDiff
                 ? container.updateKind.semverDiff
@@ -1132,6 +1146,11 @@ class Trigger extends Component {
         const remote =
             container.updateKind && container.updateKind.remoteValue
                 ? container.updateKind.remoteValue
+                : '';
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const digestVersions =
+            kind === 'digest'
+                ? formatDigestVersions(container, semver === 'rebuild')
                 : '';
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
         const link =
