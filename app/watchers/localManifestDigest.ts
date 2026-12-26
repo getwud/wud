@@ -1,4 +1,3 @@
-import { isAxiosError } from 'axios';
 import { isHttpError } from '../http/client';
 import type { Logger } from 'pino';
 import type {
@@ -85,12 +84,8 @@ export async function resolveLocalManifestDigest(
             (error instanceof MissingManifestError && error.digest === repo) ||
             (isHttpError(error) &&
                 error.status === 404 &&
+                error.method === 'GET' &&
                 error.url ===
-                    `${image.registry.url}/${image.name}/manifests/${repo}`) ||
-            (isAxiosError(error) &&
-                error.response?.status === 404 &&
-                error.config?.method?.toLowerCase() === 'get' &&
-                error.config.url ===
                     `${image.registry.url}/${image.name}/manifests/${repo}`)
         ) {
             container.image.digest.value = repo;

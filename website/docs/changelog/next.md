@@ -13,6 +13,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [API] Expose `GET /api/openapi.json` alongside `/api/openapi.yaml` and document Bearer API tokens, `/api/profile/tokens`, `/api/users`, and `POST /api/containers/watch?async=true` in OpenAPI 3.0.3
 - 🚀 [CORE] Add deterministic OCI metadata enrichment: extract `org.opencontainers.image.revision` on local and remote images, fall back `org.opencontainers.image.url` to `upstreamUrl` for clean GitHub/GitLab/Codeberg repositories, and derive default `changelogUrl` release links
 - 🚀 [CORE] Migrate SQLite storage from `better-sqlite3` to native Node.js `node:sqlite` (`DatabaseSync`) with `drizzle-orm` v1, removing native C++ build tools from Docker builds
+- 🚀 [CORE] Replace `axios` and legacy proxy agents (`http-proxy-agent`, `https-proxy-agent`, `socks-proxy-agent`, `proxy-from-env`) with an internal Node.js 26 `undici`-based HTTP client across all triggers, watchers, and registries
 - 🚀 [CORE] Replace `sort-es` and `@slack/web-api` with native Node.js 26 APIs (`localeCompare`, `fetch`) and remove `nodemon` and `jiti` dev dependencies
 - 🚀 [CORE] Upgrade Node.js runtime to v26 LTS
 - 🚀 [MCP] Add opt-in embedded stateless MCP server at `/mcp` (`WUD_MCP_ENABLED=true`) with read-only tools, resources, prompts, Origin validation, stateless Bearer/OIDC/Basic auth, and per-token rate limiting

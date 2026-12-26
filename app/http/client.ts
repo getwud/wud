@@ -11,6 +11,7 @@ import {
     HttpTlsOptions,
     clearDispatcherCache,
     getDispatcher,
+    maskProxy,
     resolveProxyUrl,
 } from './dispatcher';
 
@@ -20,6 +21,7 @@ export {
     HttpTlsOptions,
     clearDispatcherCache,
     getDispatcher,
+    maskProxy,
     resolveProxyUrl,
 };
 
@@ -69,6 +71,7 @@ export interface HttpErrorOptions {
     headers: Headers;
     data: unknown;
     url: string;
+    method?: HttpMethod;
 }
 
 /**
@@ -97,6 +100,7 @@ export class HttpError extends Error {
     readonly headers: Headers;
     readonly data: unknown;
     readonly url: string;
+    readonly method?: HttpMethod;
 
     constructor(options: HttpErrorOptions) {
         const safeUrl = sanitizeUrl(options.url);
@@ -110,6 +114,7 @@ export class HttpError extends Error {
         this.headers = options.headers;
         this.data = options.data;
         this.url = safeUrl;
+        this.method = options.method;
         Object.setPrototypeOf(this, HttpError.prototype);
     }
 }
@@ -382,6 +387,7 @@ export async function httpRequest<T = unknown>(
             headers: responseHeaders,
             data: parseErrorData(errorBuffer),
             url: finalUrl,
+            method,
         });
     }
 

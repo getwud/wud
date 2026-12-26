@@ -1,5 +1,5 @@
 import { AnySchema } from 'joi';
-import { AxiosRequestConfig } from 'axios';
+import { HttpRequestOptions } from '../../../http/client';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { ContainerImage } from '../../../model/container';
 
@@ -65,7 +65,7 @@ class Custom extends DockerRegistryV2 {
 
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
+        requestOptions: HttpRequestOptions,
     ) {
         if (this.configuration.token) {
             return this.authenticateBearer(

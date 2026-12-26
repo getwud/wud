@@ -1,4 +1,4 @@
-import { AxiosRequestConfig } from 'axios';
+import { HttpRequestOptions } from '../../../http/client';
 import { ContainerImage } from '../../../model/container';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { AnySchema } from 'joi';
@@ -23,8 +23,8 @@ class Ocir extends DockerRegistryV2 {
 
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ): Promise<AxiosRequestConfig> {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
         const credentials = this.getAuthCredentials();
         let registryUrl = image?.registry?.url;
         if (credentials && registryUrl) {

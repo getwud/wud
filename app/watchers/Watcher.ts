@@ -1,5 +1,4 @@
 import type Joi from 'joi';
-import { isAxiosError } from 'axios';
 import { isHttpError } from '../http/client';
 import Component from '../registry/Component';
 import {
@@ -104,16 +103,12 @@ export interface ContainerReport {
  * Watcher abstract class.
  */
 abstract class Watcher extends Component {
-    /** HTTP / Axios errors carry request or response metadata; never serialize raw objects to a watcher log. */
+    /** HTTP errors carry response metadata; never serialize raw objects to a watcher log. */
     protected errorForRegistryLog(error: unknown) {
         if (isHttpError(error)) {
             return `Registry request failed (HTTP ${error.status})`;
         }
-        if (!isAxiosError(error)) return error;
-        const status = error.response?.status;
-        return typeof status === 'number'
-            ? `Registry request failed (HTTP ${status})`
-            : 'Registry request failed';
+        return error;
     }
 
     /**

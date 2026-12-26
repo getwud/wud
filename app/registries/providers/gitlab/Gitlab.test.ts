@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import Gitlab from './Gitlab';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
@@ -11,7 +11,10 @@ gitlab.configuration = {
     token: 'abcdef',
 };
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
 test('validatedConfiguration should initialize when configuration is valid', async () => {
     expect(
@@ -96,7 +99,7 @@ test('match should return true when registry url is from custom gitlab', async (
 });
 
 test('authenticate should perform authenticate request', async () => {
-    axios.mockImplementation(() => ({
+    httpRequest.mockImplementation(() => ({
         data: {
             token: 'token',
         },
@@ -119,8 +122,8 @@ test('authenticate should not send basic credentials when none are configured', 
         username: '',
         token: '',
     };
-    axios.mockClear();
-    axios.mockImplementation(() => ({
+    httpRequest.mockClear();
+    httpRequest.mockImplementation(() => ({
         data: {
             token: 'anonymous-token',
         },
@@ -136,7 +139,7 @@ test('authenticate should not send basic credentials when none are configured', 
     ).resolves.toEqual({
         headers: { Authorization: 'Bearer anonymous-token' },
     });
-    expect(axios).toHaveBeenCalledWith({
+    expect(httpRequest).toHaveBeenCalledWith({
         method: 'GET',
         url: 'https://gitlab.com/jwt/auth?service=container_registry&scope=repository:test/image:pull',
         headers: {
@@ -154,8 +157,8 @@ test('authenticate should use custom username when configured', async () => {
         username: 'custom-user',
         token: 'abcdef',
     };
-    axios.mockClear();
-    axios.mockImplementation(() => ({
+    httpRequest.mockClear();
+    httpRequest.mockImplementation(() => ({
         data: {
             token: 'token',
         },
@@ -169,7 +172,7 @@ test('authenticate should use custom username when configured', async () => {
             },
         ),
     ).resolves.toEqual({ headers: { Authorization: 'Bearer token' } });
-    expect(axios).toHaveBeenCalledWith({
+    expect(httpRequest).toHaveBeenCalledWith({
         method: 'GET',
         url: 'https://gitlab.com/jwt/auth?service=container_registry&scope=repository:test/image:pull',
         headers: {

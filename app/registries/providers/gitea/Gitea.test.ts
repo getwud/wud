@@ -1,8 +1,11 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import Gitea from './Gitea';
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
 const gitea = new Gitea();
 gitea.configuration = {
@@ -116,8 +119,7 @@ test('match should be case insensitive', async () => {
 });
 
 test('should authenticate with credentials', async () => {
-    const { default: axios } = await import('axios');
-    axios.mockResolvedValue({ data: { token: 'auth-token' } });
+    httpRequest.mockResolvedValue({ data: { token: 'auth-token' } });
 
     gitea.getAuthCredentials = jest.fn().mockReturnValue('base64credentials');
 
@@ -126,7 +128,7 @@ test('should authenticate with credentials', async () => {
 
     const result = await gitea.authenticate(image, requestOptions);
 
-    expect(axios).toHaveBeenCalledWith({
+    expect(httpRequest).toHaveBeenCalledWith({
         method: 'GET',
         url: 'https://gitea.acme.com/v2/token?service=container_registry&scope=repository:test/image:pull',
         headers: {
@@ -139,8 +141,7 @@ test('should authenticate with credentials', async () => {
 });
 
 test('should authenticate without credentials', async () => {
-    const { default: axios } = await import('axios');
-    axios.mockResolvedValue({ data: { token: 'public-token' } });
+    httpRequest.mockResolvedValue({ data: { token: 'public-token' } });
 
     gitea.getAuthCredentials = jest.fn().mockReturnValue(null);
 
@@ -149,7 +150,7 @@ test('should authenticate without credentials', async () => {
 
     const result = await gitea.authenticate(image, requestOptions);
 
-    expect(axios).toHaveBeenCalledWith({
+    expect(httpRequest).toHaveBeenCalledWith({
         method: 'GET',
         url: 'https://gitea.acme.com/v2/token?service=container_registry&scope=repository:test/image:pull',
         headers: {

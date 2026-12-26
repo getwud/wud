@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import axios, { AxiosError, type AxiosRequestConfig } from 'axios';
+import {
+    HttpError,
+    type HttpRequestOptions,
+    httpRequest,
+} from '../http/client';
 import { validate } from '../model/container';
 import { getState } from '../registry';
 import Hub from '../registries/providers/hub/Hub';
@@ -21,10 +25,9 @@ jest.mock('@kubernetes/client-node', () => ({
     BatchV1Api: jest.fn(),
 }));
 
-jest.mock('axios', () => ({
-    ...jest.requireActual('axios'),
-    __esModule: true,
-    default: jest.fn(),
+jest.mock('../http/client', () => ({
+    ...jest.requireActual('../http/client'),
+    httpRequest: jest.fn(),
 }));
 jest.mock('../registry', () => ({ getState: jest.fn() }));
 jest.mock('../runtime/mode', () => ({ isOneshot: () => false }));
@@ -109,24 +112,27 @@ function transport({
     const remote =
         scan === 'next' ? next : scan === 'installed' ? installed : first;
     const calls: string[] = [];
-    jest.mocked(axios).mockImplementation(
-        async (arg: string | AxiosRequestConfig) => {
-            if (typeof arg === 'string')
-                throw new Error('Unplanned Axios overload');
-            const { method, url } = arg;
+    jest.mocked(httpRequest).mockImplementation(
+        async (arg: HttpRequestOptions) => {
+            const method = (arg.method ?? 'GET').toLowerCase();
+            const { url } = arg;
             const reply = (data?: unknown, digest?: string) => ({
                 status: 200,
                 data,
-                config: arg,
-                headers: digest ? { 'docker-content-digest': digest } : {},
+                url,
+                headers: new Headers(
+                    digest ? { 'docker-content-digest': digest } : {},
+                ),
             });
             const fail = (status: number): never => {
-                const error = new AxiosError('fixture HTTP ' + status);
-                Object.assign(error, {
-                    response: { ...reply(), status },
-                    config: arg,
+                throw new HttpError({
+                    status,
+                    statusText: 'Error',
+                    headers: new Headers(),
+                    data: undefined,
+                    url,
+                    method: arg.method ?? 'GET',
                 });
-                throw error;
             };
             if (url?.startsWith('https://auth.docker.io/token?'))
                 return reply({ token: 'fixture-only' });
@@ -174,7 +180,7 @@ function transport({
                 };
                 const raw = Buffer.from(JSON.stringify(index));
                 return reply(
-                    arg.responseType === 'arraybuffer' ? raw : index,
+                    arg.responseType === 'buffer' ? raw : index,
                     hash(raw),
                 );
             }
@@ -182,7 +188,7 @@ function transport({
                 if (method === 'get' && resource === 'blobs/' + item.blob) {
                     const config = corruptConfig ? next.config : item.config;
                     return reply(
-                        arg.responseType === 'arraybuffer'
+                        arg.responseType === 'buffer'
                             ? Buffer.from(JSON.stringify(config))
                             : config,
                     );
@@ -230,9 +236,7 @@ function transport({
                 );
             }
             return reply(
-                arg.responseType === 'arraybuffer'
-                    ? item!.bytes
-                    : item!.document,
+                arg.responseType === 'buffer' ? item!.bytes : item!.document,
                 getHeaderless ? undefined : digestFor(item!, getAlgorithm),
             );
         },

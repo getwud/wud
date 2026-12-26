@@ -17,6 +17,7 @@ import {
     httpPut,
     httpRequest,
     isHttpError,
+    maskProxy,
     resolveProxyUrl,
     sanitizeUrl,
 } from './client';
@@ -323,6 +324,18 @@ describe('HTTP Client (undici)', () => {
                 'https://example.com/v2/',
             );
             expect(sanitizeUrl('not-a-url')).toBe('not-a-url');
+        });
+
+        test('maskProxy masks password, preserves proxy without password, and handles invalid/empty values', () => {
+            expect(maskProxy(undefined)).toBeUndefined();
+            expect(maskProxy('')).toBeUndefined();
+            expect(maskProxy('http://user:secret@proxy.local:8080')).toBe(
+                'http://user:***@proxy.local:8080/',
+            );
+            expect(maskProxy('http://proxy.local:8080')).toBe(
+                'http://proxy.local:8080/',
+            );
+            expect(maskProxy('not-a-valid-url')).toBe('***');
         });
 
         test('buildRequestUrl handles baseURL, relative paths, query strings and params', () => {

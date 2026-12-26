@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import axios from 'axios';
+import { httpRequest } from '../http/client';
 import { ContainerImage, ContainerResult, validate } from '../model/container';
 import { getImageVersion } from '../model/versionSource';
 import Trigger from '../triggers/providers/Trigger';
@@ -21,7 +21,10 @@ import {
     readRegistryJson,
 } from './imageManifest';
 
-jest.mock('axios');
+jest.mock('../http/client', () => {
+    const actual = jest.requireActual('../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 jest.mock('@kubernetes/client-node', () => ({}));
 jest.mock('../registry', () => ({ getState: jest.fn() }));
 jest.mock('../store/container');
@@ -30,7 +33,7 @@ jest.mock('../prometheus/registry', () => ({
 }));
 
 const registry = new Registry();
-const request = jest.mocked(axios);
+const request = jest.mocked(httpRequest);
 const platform = { os: 'linux', architecture: 'amd64' };
 const image: ContainerImage = {
     ...platform,
@@ -134,8 +137,8 @@ test('bind the selected setting to GET and HEAD and reuse the single-platform co
         3,
         expect.objectContaining({
             url: `${image.registry.url}/${image.name}/blobs/${descriptor.digest}`,
-            responseType: 'arraybuffer',
-            maxContentLength: CONFIG_LIMIT,
+            responseType: 'buffer',
+            maxBytes: CONFIG_LIMIT,
         }),
     );
 });
@@ -180,7 +183,7 @@ test('fetch an exact child once and read a static label', async () => {
         3,
         expect.objectContaining({
             url: `${image.registry.url}/${image.name}/manifests/${digest(raw)}`,
-            maxContentLength: MANIFEST_LIMIT,
+            maxBytes: MANIFEST_LIMIT,
         }),
     );
 });

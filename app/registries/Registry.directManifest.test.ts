@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
-import axios, { type AxiosRequestConfig } from 'axios';
+import { type HttpRequestOptions, httpRequest } from '../http/client';
 import type { ContainerImage } from '../model/container';
 import log from '../log';
 import Registry, { resolveCandidateTag } from './Registry';
@@ -10,7 +10,10 @@ import Gcr from './providers/gcr/Gcr';
 import Ghcr from './providers/ghcr/Ghcr';
 import Custom from './providers/custom/Custom';
 
-jest.mock('axios');
+jest.mock('../http/client', () => {
+    const actual = jest.requireActual('../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 jest.mock('../prometheus/registry', () => ({
     getSummaryTags: () => ({ observe: () => {} }),
 }));
@@ -80,36 +83,41 @@ function transport({
 }: Options = {}) {
     const counts = { manifestGet: 0, head: 0, configGet: 0, auth: 0, other: 0 };
     const answer = (
-        request: AxiosRequestConfig,
+        request: HttpRequestOptions,
         body: Buffer,
         headers = {},
     ) => ({
         status,
-        headers,
+        headers: new Headers(headers),
+        url: request.url,
         data:
-            request.responseType === 'arraybuffer'
+            request.responseType === 'buffer'
                 ? binary(body)
                 : JSON.parse(body.toString()),
     });
-    jest.mocked(axios).mockImplementation(
-        async (arg: string | AxiosRequestConfig) => {
-            if (typeof arg === 'string')
-                throw new Error('Unplanned Axios overload');
-            const { method, url, headers } = arg;
+    jest.mocked(httpRequest).mockImplementation(
+        async (arg: HttpRequestOptions) => {
+            const method = (arg.method ?? 'GET').toLowerCase();
+            const { url, headers } = arg;
             if (
                 url?.startsWith('https://auth.docker.io/token?') ||
                 url?.startsWith('https://gcr.io/v2/token?')
             ) {
                 counts.auth++;
-                expect(arg.responseType).not.toBe('arraybuffer');
-                return { status: 200, data: { token: 'fixture-only' } };
+                expect(arg.responseType).not.toBe('buffer');
+                return {
+                    status: 200,
+                    headers: new Headers(),
+                    url,
+                    data: { token: 'fixture-only' },
+                };
             }
             if (
                 url === 'https://registry.example.test/v2/' &&
-                method === 'GET'
+                method === 'get'
             ) {
                 counts.other++;
-                return { status: 200, data: {} };
+                return { status: 200, headers: new Headers(), url, data: {} };
             }
             expect(headers?.Authorization).toBe(expectedAuth);
             if (method === 'head' && url?.includes('/manifests/')) {
@@ -377,10 +385,10 @@ test('verify the advertised immutable route when HEAD omits its digest', async (
     const requests = transport({ headHeader: null, addressed: a.bytes });
     await expectVersionA();
     expect(requests.manifestGet).toBe(2);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
             url: `${image.registry.url}/${image.name}/manifests/${a.digest}`,
-            responseType: 'arraybuffer',
+            responseType: 'buffer',
         }),
     );
 });
@@ -483,9 +491,9 @@ test('index path selects the same child and keeps the existing HEAD and root ide
         version: 2,
     });
     expect(requests.head).toBe(1);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-            method: 'head',
+            method: 'HEAD',
             url:
                 image.registry.url +
                 '/' +
@@ -589,7 +597,7 @@ test('GHCR static Bearer, custom Basic and GCR token preserve transport and meta
     }
 });
 
-test('actual Node Axios transport verifies the decompressed bytes, without reserializing JSON', async () => {
+test('actual Node undici transport verifies the decompressed bytes, without reserializing JSON', async () => {
     const server = createServer((request, response) => {
         const body = gzipSync(a.bytes);
         response.writeHead(200, {
@@ -609,10 +617,13 @@ test('actual Node Axios transport verifies the decompressed bytes, without reser
         if (!address || typeof address === 'string')
             throw new Error('No local listener');
         const url = `http://127.0.0.1:${address.port}/v2`;
-        const proxyFreeAxios = jest.requireActual('axios').default;
-        jest.mocked(axios).mockImplementation((request) =>
-            proxyFreeAxios({
-                ...(request as unknown as AxiosRequestConfig),
+        const actualHttpRequest =
+            jest.requireActual<typeof import('../http/client')>(
+                '../http/client',
+            ).httpRequest;
+        jest.mocked(httpRequest).mockImplementation((request) =>
+            actualHttpRequest({
+                ...request,
                 proxy: false,
             }),
         );
@@ -628,7 +639,7 @@ test('actual Node Axios transport verifies the decompressed bytes, without reser
                 registry: { name: 'test.test', url },
             }),
         ).toMatchObject({ version: 2, digest: a.digest, configDigest: a.blob });
-        expect(axios).toHaveBeenCalledTimes(2);
+        expect(httpRequest).toHaveBeenCalledTimes(2);
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
     }

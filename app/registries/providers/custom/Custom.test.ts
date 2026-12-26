@@ -1,11 +1,22 @@
-import axiosImport from 'axios';
+import { HttpError, httpRequest } from '../../../http/client';
 import { ContainerImage } from '../../../model/container';
 import Custom from './Custom';
 
-// Mock axios
-jest.mock('axios', () => jest.fn());
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
-const axios = axiosImport as unknown as jest.MockedFunction<typeof axiosImport>;
+const mockedHttpRequest = httpRequest as unknown as jest.Mock;
+
+const makeChallenge401 = (wwwAuth: string) =>
+    new HttpError({
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: new Headers({ 'www-authenticate': wwwAuth }),
+        data: undefined,
+        url: 'https://docker.elastic.co/v2/',
+    });
 
 const custom = new Custom();
 custom.configuration = {
@@ -191,16 +202,12 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 password: 'mypassword',
             };
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'auth-bearer-token' },
             });
 
@@ -209,14 +216,14 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             expect(result.headers.Authorization).toBe(
                 'Bearer auth-bearer-token',
             );
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 1,
                 expect.objectContaining({
                     method: 'GET',
                     url: 'https://docker.elastic.co/v2/',
                 }),
             );
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 2,
                 expect.objectContaining({
                     method: 'GET',
@@ -234,16 +241,12 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 auth: 'bXl1c2VyOm15cGFzc3dvcmQ=',
             };
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { access_token: 'auth-access-token' },
             });
 
@@ -252,7 +255,7 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             expect(result.headers.Authorization).toBe(
                 'Bearer auth-access-token',
             );
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 2,
                 expect.objectContaining({
                     headers: expect.objectContaining({
@@ -271,12 +274,12 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 password: 'password',
             };
 
-            axios.mockResolvedValueOnce({ status: 200 });
+            mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
             const result = await custom.authenticate(image, { headers: {} });
 
-            expect(axios).toHaveBeenCalledTimes(1);
-            expect(axios).toHaveBeenCalledWith(
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(1);
+            expect(mockedHttpRequest).toHaveBeenCalledWith(
                 expect.objectContaining({
                     method: 'GET',
                     url: 'https://registry.example.com/v2/',
@@ -294,18 +297,13 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 password: 'password',
             };
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate': 'Basic realm="registry realm"',
-                    },
-                },
-            });
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401('Basic realm="registry realm"'),
+            );
 
             const result = await custom.authenticate(image, { headers: {} });
 
-            expect(axios).toHaveBeenCalledTimes(1);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(1);
             expect(result.headers.Authorization).toBe(
                 'Basic bG9naW46cGFzc3dvcmQ=',
             );
@@ -314,23 +312,19 @@ describe('bearer token exchange and direct basic auth fallback', () => {
 
     describe('anonymous bearer token exchange', () => {
         test('should exchange registry challenge for a bearer token when no static credentials are configured', async () => {
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { access_token: 'elastic-token' },
             });
 
             const result = await custom.authenticate(image, { headers: {} });
 
             expect(result.headers.Authorization).toBe('Bearer elastic-token');
-            expect(axios).toHaveBeenNthCalledWith(
+            expect(mockedHttpRequest).toHaveBeenNthCalledWith(
                 2,
                 expect.objectContaining({
                     headers: expect.not.objectContaining({
@@ -341,7 +335,7 @@ describe('bearer token exchange and direct basic auth fallback', () => {
         });
 
         test('should leave requestOptions unmodified when registry requires no auth', async () => {
-            axios.mockResolvedValueOnce({ status: 200 });
+            mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
             const result = await custom.authenticate(image, { headers: {} });
 
@@ -360,29 +354,25 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 headers: {},
             });
 
-            expect(axios).not.toHaveBeenCalled();
+            expect(mockedHttpRequest).not.toHaveBeenCalled();
             expect(result.headers.Authorization).toBe('Bearer static-token');
         });
     });
 
     describe('token caching and renewal', () => {
-        test('should reuse cached bearer token without invoking axios on subsequent authenticate calls', async () => {
+        test('should reuse cached bearer token without invoking httpRequest on subsequent authenticate calls', async () => {
             custom.configuration = {
                 url: 'https://docker.elastic.co',
                 login: 'user',
                 password: 'password',
             };
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'cached-token-123', expires_in: 300 },
             });
 
@@ -392,7 +382,7 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             expect(firstResult.headers.Authorization).toBe(
                 'Bearer cached-token-123',
             );
-            expect(axios).toHaveBeenCalledTimes(2);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
 
             // Second authenticate call with same image and config should use cache
             const secondResult = await custom.authenticate(image, {
@@ -401,7 +391,7 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             expect(secondResult.headers.Authorization).toBe(
                 'Bearer cached-token-123',
             );
-            expect(axios).toHaveBeenCalledTimes(2);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
         });
 
         test('should renew token when cached token has expired', async () => {
@@ -414,16 +404,12 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             const now = Date.now();
             jest.spyOn(Date, 'now').mockReturnValue(now);
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'token-initial', expires_in: 20 },
             });
 
@@ -437,16 +423,12 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             // Advance time past expiry
             (Date.now as jest.Mock).mockReturnValue(now + 16000);
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { token: 'token-renewed', expires_in: 20 },
             });
 
@@ -456,7 +438,7 @@ describe('bearer token exchange and direct basic auth fallback', () => {
             expect(secondResult.headers.Authorization).toBe(
                 'Bearer token-renewed',
             );
-            expect(axios).toHaveBeenCalledTimes(4);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(4);
 
             (Date.now as jest.Mock).mockRestore();
         });
@@ -470,24 +452,25 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 password: 'invalid-password',
             };
 
-            axios.mockRejectedValueOnce({
-                response: {
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockRejectedValueOnce(
+                new HttpError({
                     status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockRejectedValueOnce({
-                response: { status: 401, data: 'Unauthorized' },
-                message: 'Request failed with status code 401',
-            });
+                    statusText: 'Unauthorized',
+                    headers: new Headers(),
+                    data: 'Unauthorized',
+                    url: 'https://docker-auth.elastic.co/token',
+                }),
+            );
 
             const result = await custom.authenticate(image, { headers: {} });
 
             expect(result.headers.Authorization).toBeUndefined();
-            expect(axios).toHaveBeenCalledTimes(2);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
         });
 
         test('should leave requestOptions unmodified when realm fails with network error', async () => {
@@ -497,21 +480,17 @@ describe('bearer token exchange and direct basic auth fallback', () => {
                 password: 'password',
             };
 
-            axios.mockRejectedValueOnce({
-                response: {
-                    status: 401,
-                    headers: {
-                        'www-authenticate':
-                            'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockRejectedValueOnce(new Error('network error'));
+            mockedHttpRequest.mockRejectedValueOnce(
+                makeChallenge401(
+                    'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
+                ),
+            );
+            mockedHttpRequest.mockRejectedValueOnce(new Error('network error'));
 
             const result = await custom.authenticate(image, { headers: {} });
 
             expect(result.headers.Authorization).toBeUndefined();
-            expect(axios).toHaveBeenCalledTimes(2);
+            expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
         });
     });
 });

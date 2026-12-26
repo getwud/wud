@@ -1,9 +1,12 @@
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import { ContainerImage } from '../../../model/container';
 import Dhi from './Dhi';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
-jest.mock('axios', () => jest.fn());
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
 const validConfig = {
     username: 'testuser',
@@ -47,7 +50,7 @@ describe('Docker Hardened Images (DHI) Registry tests', () => {
     });
 
     test('should authenticate with credentials', async () => {
-        (axios as unknown as jest.Mock).mockResolvedValue({
+        (httpRequest as unknown as jest.Mock).mockResolvedValue({
             data: { token: 'bearer-token-123' },
         });
 
@@ -56,7 +59,7 @@ describe('Docker Hardened Images (DHI) Registry tests', () => {
 
         const result = await dhi.authenticate(image, requestOptions);
 
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'GET',
             url: 'https://dhi.io/token?service=registry.docker.io&scope=repository:alpine:pull&grant_type=password',
             headers: {
@@ -69,7 +72,7 @@ describe('Docker Hardened Images (DHI) Registry tests', () => {
     });
 
     test('should authenticate using access_token if token is not set', async () => {
-        (axios as unknown as jest.Mock).mockResolvedValue({
+        (httpRequest as unknown as jest.Mock).mockResolvedValue({
             data: { access_token: 'bearer-access-token-456' },
         });
 
@@ -121,7 +124,7 @@ describe('Docker Hardened Images (DHI) Registry tests', () => {
     });
 
     test('should throw error when token endpoint returns no token', async () => {
-        (axios as unknown as jest.Mock).mockResolvedValue({
+        (httpRequest as unknown as jest.Mock).mockResolvedValue({
             data: {},
         });
 

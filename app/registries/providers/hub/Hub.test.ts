@@ -1,9 +1,12 @@
 // @ts-nocheck
 import Hub from './Hub';
+import { httpRequest } from '../../../http/client';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
-// Mock axios
-jest.mock('axios', () => jest.fn());
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
 describe('Docker Hub Registry tests', () => {
     let hub;
@@ -88,8 +91,7 @@ describe('Docker Hub Registry tests', () => {
     });
 
     test('should authenticate with credentials', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: { token: 'auth-token' } });
+        httpRequest.mockResolvedValue({ data: { token: 'auth-token' } });
 
         hub.getAuthCredentials = jest.fn().mockReturnValue('base64credentials');
 
@@ -98,7 +100,7 @@ describe('Docker Hub Registry tests', () => {
 
         const result = await hub.authenticate(image, requestOptions);
 
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'GET',
             url: 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/nginx:pull&grant_type=password',
             headers: {
@@ -111,8 +113,7 @@ describe('Docker Hub Registry tests', () => {
     });
 
     test('should authenticate without credentials', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: { token: 'public-token' } });
+        httpRequest.mockResolvedValue({ data: { token: 'public-token' } });
 
         hub.getAuthCredentials = jest.fn().mockReturnValue(null);
 
@@ -121,7 +122,7 @@ describe('Docker Hub Registry tests', () => {
 
         const result = await hub.authenticate(image, requestOptions);
 
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'GET',
             url: 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/nginx:pull&grant_type=password',
             headers: {
@@ -133,9 +134,7 @@ describe('Docker Hub Registry tests', () => {
     });
 
     test('should authenticate with proxy configured', async () => {
-        const { default: axios } = await import('axios');
-        const { HttpsProxyAgent } = await import('https-proxy-agent');
-        axios.mockResolvedValue({ data: { token: 'proxy-token' } });
+        httpRequest.mockResolvedValue({ data: { token: 'proxy-token' } });
 
         hub.configuration.proxy = 'http://hub-proxy:3128';
         hub.getAuthCredentials = jest.fn().mockReturnValue(null);
@@ -145,12 +144,11 @@ describe('Docker Hub Registry tests', () => {
 
         const result = await hub.authenticate(image, requestOptions);
 
-        expect(axios).toHaveBeenCalledWith(
+        expect(httpRequest).toHaveBeenCalledWith(
             expect.objectContaining({
                 method: 'GET',
                 url: 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/nginx:pull&grant_type=password',
-                httpsAgent: expect.any(HttpsProxyAgent),
-                proxy: false,
+                proxy: 'http://hub-proxy:3128',
             }),
         );
         expect(result.headers.Authorization).toBe('Bearer proxy-token');

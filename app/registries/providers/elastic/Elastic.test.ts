@@ -1,11 +1,14 @@
-import axiosImport from 'axios';
+import { HttpError, httpRequest } from '../../../http/client';
 import Elastic from './Elastic';
 import { ContainerImage } from '../../../model/container';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
-jest.mock('axios', () => jest.fn());
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 
-const axios = axiosImport as unknown as jest.MockedFunction<typeof axiosImport>;
+const mockedHttpRequest = httpRequest as unknown as jest.Mock;
 
 describe('Elastic Provider', () => {
     let elastic: Elastic;
@@ -101,7 +104,7 @@ describe('Elastic Provider', () => {
 
             const result = await elastic.authenticate(image, { headers: {} });
             expect(result.headers.Authorization).toBe('Bearer my-static-token');
-            expect(axios).not.toHaveBeenCalled();
+            expect(mockedHttpRequest).not.toHaveBeenCalled();
         });
 
         test('should use basic auth when login and password are configured', async () => {
@@ -114,7 +117,7 @@ describe('Elastic Provider', () => {
             const expectedAuth =
                 Buffer.from('myuser:mypassword').toString('base64');
             expect(result.headers.Authorization).toBe(`Basic ${expectedAuth}`);
-            expect(axios).not.toHaveBeenCalled();
+            expect(mockedHttpRequest).not.toHaveBeenCalled();
         });
 
         test('should use basic auth when auth base64 is configured', async () => {
@@ -125,22 +128,25 @@ describe('Elastic Provider', () => {
 
             const result = await elastic.authenticate(image, { headers: {} });
             expect(result.headers.Authorization).toBe(`Basic ${base64Auth}`);
-            expect(axios).not.toHaveBeenCalled();
+            expect(mockedHttpRequest).not.toHaveBeenCalled();
         });
 
         test('should fall back to anonymous bearer token exchange when no static credentials configured', async () => {
             await elastic.register('registry', 'elastic', 'public', '' as any);
 
-            axios.mockRejectedValueOnce({
-                response: {
+            mockedHttpRequest.mockRejectedValueOnce(
+                new HttpError({
                     status: 401,
-                    headers: {
+                    statusText: 'Unauthorized',
+                    headers: new Headers({
                         'www-authenticate':
                             'Bearer realm="https://docker-auth.elastic.co/token",service="token-service"',
-                    },
-                },
-            });
-            axios.mockResolvedValueOnce({
+                    }),
+                    data: undefined,
+                    url: 'https://docker.elastic.co/v2/',
+                }),
+            );
+            mockedHttpRequest.mockResolvedValueOnce({
                 data: { access_token: 'elastic-dynamic-token' },
             });
 
@@ -153,7 +159,7 @@ describe('Elastic Provider', () => {
         test('should leave requestOptions unchanged when anonymous exchange returns no token', async () => {
             await elastic.register('registry', 'elastic', 'public', '' as any);
 
-            axios.mockResolvedValueOnce({ status: 200 });
+            mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
             const result = await elastic.authenticate(image, { headers: {} });
             expect(result.headers.Authorization).toBeUndefined();

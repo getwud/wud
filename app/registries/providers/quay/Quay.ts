@@ -1,4 +1,8 @@
-import axios, { AxiosRequestConfig } from 'axios';
+import {
+    HttpRequestOptions,
+    httpRequest,
+    isHttpError,
+} from '../../../http/client';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { ContainerImage } from '../../../model/container';
 
@@ -24,27 +28,33 @@ class Quay extends DockerRegistryV2 {
 
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ) {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
         const requestOptionsWithAuth = requestOptions;
         let token: string | undefined;
 
         // Add Authorization if any
         const credentials = this.getAuthCredentials();
         if (credentials) {
-            const request = {
+            const request: HttpRequestOptions = {
                 method: 'GET',
                 url: `https://quay.io/v2/auth?service=quay.io&scope=repository:${image.name}:pull`,
                 headers: {
                     Accept: 'application/json',
                     Authorization: `Basic ${credentials}`,
                 },
+                ...(this.configuration?.proxy
+                    ? { proxy: this.configuration.proxy }
+                    : {}),
             };
             try {
-                const response = await axios<{ token: string }>(request);
+                const response = await httpRequest<{ token: string }>(request);
                 token = response.data.token;
             } catch (e: any) {
-                if (e?.response?.status === 429) {
+                if (
+                    (isHttpError(e) && e.status === 429) ||
+                    e?.response?.status === 429
+                ) {
                     throw e;
                 }
                 this.log.warn(
@@ -55,6 +65,8 @@ class Quay extends DockerRegistryV2 {
 
         // Token? Put it in authorization header
         if (token) {
+            requestOptionsWithAuth.headers =
+                requestOptionsWithAuth.headers || {};
             requestOptionsWithAuth.headers.Authorization = `Bearer ${token}`;
         }
         return requestOptionsWithAuth;

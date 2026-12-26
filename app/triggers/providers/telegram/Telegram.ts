@@ -1,8 +1,7 @@
 import { Container } from '../../../model/container';
 import { ComponentConfiguration } from '../../../registry/Component';
 import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
-import { httpPost, isHttpError } from '../../../http/client';
-import { maskProxy } from '../../../http/proxy';
+import { httpPost, isHttpError, maskProxy } from '../../../http/client';
 import { escapeTelegramHtml, formatTelegramHtmlBold } from './html';
 
 export interface TelegramConfiguration extends TriggerConfiguration {

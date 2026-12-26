@@ -1,7 +1,7 @@
-import axios, { AxiosRequestConfig } from 'axios';
 import { ContainerImage } from '../../../model/container';
 import DockerRegistryV2 from '../../DockerRegistryV2';
 import { getUserAgent } from '../../Registry';
+import { HttpRequestOptions, httpRequest } from '../../../http/client';
 import { AnySchema } from 'joi';
 
 /**
@@ -56,25 +56,31 @@ class Dhi extends DockerRegistryV2 {
      */
     async authenticate(
         image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ): Promise<AxiosRequestConfig> {
-        const axiosConfig: AxiosRequestConfig = {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
+        const tokenRequest: HttpRequestOptions = {
             method: 'GET',
             url: `https://dhi.io/token?service=registry.docker.io&scope=repository:${image.name}:pull&grant_type=password`,
             headers: {
                 Accept: 'application/json',
                 'User-Agent': getUserAgent(),
             },
+            ...(this.configuration?.proxy
+                ? { proxy: this.configuration.proxy }
+                : {}),
         };
 
         // Add Authorization if any
         const credentials = this.getAuthCredentials();
         if (credentials) {
-            axiosConfig.headers = axiosConfig.headers || {};
-            axiosConfig.headers.Authorization = `Basic ${credentials}`;
+            tokenRequest.headers = tokenRequest.headers || {};
+            tokenRequest.headers.Authorization = `Basic ${credentials}`;
         }
 
-        const response = await axios(axiosConfig);
+        const response = await httpRequest<{
+            token?: string;
+            access_token?: string;
+        }>(tokenRequest);
         const token = response.data?.token || response.data?.access_token;
         if (!token) {
             throw new Error(
@@ -82,7 +88,7 @@ class Dhi extends DockerRegistryV2 {
             );
         }
 
-        const requestOptionsWithAuth = {
+        const requestOptionsWithAuth: HttpRequestOptions = {
             ...requestOptions,
             headers: {
                 ...requestOptions.headers,

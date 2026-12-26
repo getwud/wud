@@ -2,10 +2,25 @@ import Alibaba from './Alibaba';
 import { ContainerImage } from '../../../model/container';
 import { testRegistryProvider } from '../RegistryTestHelper';
 
-jest.mock('axios', () => jest.fn());
-import axios from 'axios';
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
+import { HttpError, httpRequest } from '../../../http/client';
 
-const mockedAxios = axios as jest.MockedFunction<typeof axios>;
+const mockedHttpRequest = httpRequest as unknown as jest.Mock;
+
+const makeAcrChallenge = () =>
+    new HttpError({
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: new Headers({
+            'www-authenticate':
+                'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
+        }),
+        data: undefined,
+        url: 'https://registry.cn-hangzhou.aliyuncs.com/v2/',
+    });
 
 const validConfig = {
     username: 'aliyun-user',
@@ -65,23 +80,15 @@ describe('Alibaba ACR Bearer authentication', () => {
     });
 
     test('should exchange the ACR challenge for a Bearer token with username/password', async () => {
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { token: 'acr-bearer-token' },
         });
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
         // Probing /v2/ must normalize the registry URL (no double /v2/v2/)
-        expect(mockedAxios).toHaveBeenNthCalledWith(
+        expect(mockedHttpRequest).toHaveBeenNthCalledWith(
             1,
             expect.objectContaining({
                 method: 'GET',
@@ -89,7 +96,7 @@ describe('Alibaba ACR Bearer authentication', () => {
             }),
         );
         // Token exchange request sent to realm with Basic auth
-        expect(mockedAxios).toHaveBeenNthCalledWith(
+        expect(mockedHttpRequest).toHaveBeenNthCalledWith(
             2,
             expect.objectContaining({
                 method: 'GET',
@@ -108,22 +115,14 @@ describe('Alibaba ACR Bearer authentication', () => {
             token: 'aliyun-token',
         };
 
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { token: 'acr-bearer-from-token' },
         });
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
-        expect(mockedAxios).toHaveBeenNthCalledWith(
+        expect(mockedHttpRequest).toHaveBeenNthCalledWith(
             2,
             expect.objectContaining({
                 headers: expect.objectContaining({
@@ -142,22 +141,14 @@ describe('Alibaba ACR Bearer authentication', () => {
         );
         alibaba.configuration = { auth: rawAuth };
 
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { token: 'acr-bearer-from-auth' },
         });
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
-        expect(mockedAxios).toHaveBeenNthCalledWith(
+        expect(mockedHttpRequest).toHaveBeenNthCalledWith(
             2,
             expect.objectContaining({
                 headers: expect.objectContaining({
@@ -173,22 +164,14 @@ describe('Alibaba ACR Bearer authentication', () => {
     test('should support anonymous token exchange for public repos when no credentials are configured', async () => {
         alibaba.configuration = {};
 
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { token: 'anonymous-acr-token' },
         });
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
-        expect(mockedAxios).toHaveBeenNthCalledWith(
+        expect(mockedHttpRequest).toHaveBeenNthCalledWith(
             2,
             expect.objectContaining({
                 method: 'GET',
@@ -196,7 +179,8 @@ describe('Alibaba ACR Bearer authentication', () => {
             }),
         );
         // Anonymous request must NOT send Authorization header to token endpoint
-        const tokenCallHeaders = (mockedAxios.mock.calls[1][0] as any).headers;
+        const tokenCallHeaders = (mockedHttpRequest.mock.calls[1][0] as any)
+            .headers;
         expect(tokenCallHeaders.Authorization).toBeUndefined();
         expect(result.headers.Authorization).toBe('Bearer anonymous-acr-token');
     });
@@ -208,23 +192,15 @@ describe('Alibaba ACR Bearer authentication', () => {
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
-        expect(mockedAxios).not.toHaveBeenCalled();
+        expect(mockedHttpRequest).not.toHaveBeenCalled();
         expect(result.headers.Authorization).toBe(
             'Bearer pre-issued-bearer-token',
         );
     });
 
     test('should cache Bearer token and reuse it on subsequent calls', async () => {
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { token: 'cached-acr-token', expires_in: 3600 },
         });
 
@@ -232,27 +208,19 @@ describe('Alibaba ACR Bearer authentication', () => {
         expect(firstResult.headers.Authorization).toBe(
             'Bearer cached-acr-token',
         );
-        expect(mockedAxios).toHaveBeenCalledTimes(2);
+        expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
 
-        // Second call should return cached token without invoking axios
+        // Second call should return cached token without invoking httpRequest
         const secondResult = await alibaba.authenticate(image, { headers: {} });
         expect(secondResult.headers.Authorization).toBe(
             'Bearer cached-acr-token',
         );
-        expect(mockedAxios).toHaveBeenCalledTimes(2);
+        expect(mockedHttpRequest).toHaveBeenCalledTimes(2);
     });
 
     test('should support access_token field in token response', async () => {
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { access_token: 'acr-access-token' },
         });
 
@@ -262,7 +230,7 @@ describe('Alibaba ACR Bearer authentication', () => {
 
     test('should fall back to Basic when Bearer token exchange fails and credentials exist', async () => {
         // Ping succeeds (no 401 challenge)
-        mockedAxios.mockResolvedValueOnce({ status: 200 });
+        mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
@@ -273,7 +241,7 @@ describe('Alibaba ACR Bearer authentication', () => {
 
     test('should return unauthenticated request options when Bearer exchange fails without credentials', async () => {
         alibaba.configuration = {};
-        mockedAxios.mockResolvedValueOnce({ status: 200 });
+        mockedHttpRequest.mockResolvedValueOnce({ status: 200 });
 
         const result = await alibaba.authenticate(image, { headers: {} });
 
@@ -286,22 +254,14 @@ describe('Alibaba ACR Bearer authentication', () => {
             registry: { url: 'registry.cn-hangzhou.aliyuncs.com' },
         } as ContainerImage;
 
-        mockedAxios.mockRejectedValueOnce({
-            response: {
-                status: 401,
-                headers: {
-                    'www-authenticate':
-                        'Bearer realm="https://auth.aliyuncs.com/token",service="registry.cn-hangzhou.aliyuncs.com"',
-                },
-            },
-        });
-        mockedAxios.mockResolvedValueOnce({
+        mockedHttpRequest.mockRejectedValueOnce(makeAcrChallenge());
+        mockedHttpRequest.mockResolvedValueOnce({
             data: { token: 'raw-url-token' },
         });
 
         const result = await alibaba.authenticate(rawImage, { headers: {} });
 
-        expect(mockedAxios).toHaveBeenNthCalledWith(
+        expect(mockedHttpRequest).toHaveBeenNthCalledWith(
             1,
             expect.objectContaining({
                 method: 'GET',

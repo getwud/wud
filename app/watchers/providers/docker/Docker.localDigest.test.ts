@@ -1,4 +1,8 @@
-import axios, { AxiosError, type AxiosRequestConfig } from 'axios';
+import {
+    HttpError,
+    type HttpRequestOptions,
+    httpRequest,
+} from '../../../http/client';
 import Docker from './Docker';
 import Swarm from '../swarm/Swarm';
 import Kubernetes from '../kubernetes/Kubernetes';
@@ -10,10 +14,9 @@ import { closeDatabase, initDatabase } from '../../../store/db';
 import { validate } from '../../../model/container';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
 
-jest.mock('axios', () => ({
-    ...jest.requireActual('axios'),
-    __esModule: true,
-    default: jest.fn(),
+jest.mock('../../../http/client', () => ({
+    ...jest.requireActual('../../../http/client'),
+    httpRequest: jest.fn(),
 }));
 jest.mock('@kubernetes/client-node', () => ({
     KubeConfig: jest.fn(),
@@ -59,24 +62,33 @@ function mockRegistry({
 } = {}) {
     const requests: string[] = [];
     let authentications = 0;
-    jest.mocked(axios).mockImplementation(
-        async (input: string | AxiosRequestConfig) => {
-            if (typeof input === 'string')
-                throw new Error('Unplanned Axios overload');
-            const options = input;
-            const { method, url } = options;
-            function response(status: number, data?: object, headers = {}) {
-                if (options.responseType === 'arraybuffer' && data)
+    jest.mocked(httpRequest).mockImplementation(
+        async (options: HttpRequestOptions) => {
+            const method = (options.method ?? 'GET').toLowerCase();
+            const { url } = options;
+            function response(
+                status: number,
+                data?: object,
+                headers: Record<string, string> = {},
+            ) {
+                if (options.responseType === 'buffer' && data)
                     data = Buffer.from(JSON.stringify(data));
-                return { status, data, headers, config: options };
+                return {
+                    status,
+                    data,
+                    headers: new Headers(headers),
+                    url,
+                };
             }
             function fail(status: number): never {
-                const error = new AxiosError('HTTP ' + status);
-                Object.assign(error, {
-                    config: options,
-                    response: response(status),
+                throw new HttpError({
+                    status,
+                    statusText: 'Error',
+                    headers: new Headers(),
+                    data: undefined,
+                    url,
+                    method: options.method ?? 'GET',
                 });
-                throw error;
             }
             const schema1 = {
                 schemaVersion: 1,

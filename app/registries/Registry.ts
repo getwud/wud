@@ -1,10 +1,12 @@
 import { isArrayBuffer } from 'node:util/types';
-import axios, {
-    AxiosRequestConfig,
-    Method,
-    AxiosResponse,
-    isAxiosError,
-} from 'axios';
+import {
+    HttpMethod,
+    HttpRequestOptions,
+    HttpResponse,
+    httpRequest,
+    isHttpError,
+    maskProxy,
+} from '../http/client';
 import log from '../log';
 import Component, { ComponentConfiguration } from '../registry/Component';
 import { getSummaryTags } from '../prometheus/registry';
@@ -32,7 +34,6 @@ import {
 import { aliasWindow, TagAlias, TagAliasCache } from './tagAliases';
 import { groupCandidatesByKind, UpdateCandidates } from '../tag';
 import { getVersion } from '../configuration';
-import { applyProxyConfig, maskProxy } from '../http/proxy';
 
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_PULL_CONCURRENCY = 1;
@@ -204,20 +205,35 @@ export function isNonContainerArtifact(
     return false;
 }
 
-export function getHeaderContentType(
-    headers?: Record<string, any>,
+export type RegistryResponseHeaders =
+    Headers | Record<string, string | string[] | undefined>;
+
+function getResponseHeader(
+    headers: RegistryResponseHeaders | undefined,
+    name: string,
 ): string | undefined {
     if (!headers || typeof headers !== 'object') {
         return undefined;
     }
-    const contentTypeKey = Object.keys(headers).find(
-        (key) => key.toLowerCase() === 'content-type',
+    if (typeof (headers as Headers).get === 'function') {
+        return (headers as Headers).get(name) ?? undefined;
+    }
+    const record = headers as Record<string, string | string[] | undefined>;
+    const lower = name.toLowerCase();
+    const matchedKey = Object.keys(record).find(
+        (key) => key.toLowerCase() === lower,
     );
-    if (!contentTypeKey) {
+    if (!matchedKey) {
         return undefined;
     }
-    const rawValue = headers[contentTypeKey];
-    const value = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+    const rawValue = record[matchedKey];
+    return Array.isArray(rawValue) ? rawValue[0] : rawValue;
+}
+
+export function getHeaderContentType(
+    headers?: RegistryResponseHeaders,
+): string | undefined {
+    const value = getResponseHeader(headers, 'content-type');
     if (typeof value === 'string') {
         return value.split(';')[0].trim().toLowerCase();
     }
@@ -544,6 +560,9 @@ export class Registry extends Component {
             });
             return true;
         } catch (error: any) {
+            if (isHttpError(error) && error.status === 404) {
+                return false;
+            }
             if (error?.response?.status === 404) {
                 return false;
             }
@@ -757,8 +776,8 @@ export class Registry extends Component {
      */
     async authenticate(
         _image: ContainerImage,
-        requestOptions: AxiosRequestConfig,
-    ): Promise<AxiosRequestConfig> {
+        requestOptions: HttpRequestOptions,
+    ): Promise<HttpRequestOptions> {
         return requestOptions;
     }
 
@@ -785,7 +804,7 @@ export class Registry extends Component {
      */
     protected async paginateTags(
         image: ContainerImage,
-        firstPage?: AxiosResponse<RegistryTagsList>,
+        firstPage?: HttpResponse<RegistryTagsList>,
         startingCursor?: string,
     ): Promise<string[]> {
         const tags: string[] = [];
@@ -799,7 +818,7 @@ export class Registry extends Component {
         if (page) {
             const pageTags = page.data && page.data.tags ? page.data.tags : [];
             tags.push(...pageTags);
-            const rawLinkHeader = page.headers ? page.headers.link : undefined;
+            const rawLinkHeader = getResponseHeader(page.headers, 'link');
             const nextLink = parseNextLink(rawLinkHeader);
             hasNext = nextLink !== undefined;
             link = rawLinkHeader;
@@ -825,7 +844,10 @@ export class Registry extends Component {
             try {
                 page = await this.getTagsPage(image, lastItem, link);
             } catch (error: any) {
-                if (error?.response?.status === 429) {
+                const status = isHttpError(error)
+                    ? error.status
+                    : error?.response?.status;
+                if (status === 429) {
                     this.log.warn(
                         `Rate limit reached for ${image.name} after ${pageCount} pages; aborting tag pagination to avoid partial results`,
                     );
@@ -838,8 +860,7 @@ export class Registry extends Component {
                 page && page.data && page.data.tags ? page.data.tags : [];
             tags.push(...pageTags);
 
-            const rawLinkHeader =
-                page && page.headers ? page.headers.link : undefined;
+            const rawLinkHeader = getResponseHeader(page?.headers, 'link');
             const nextLink = parseNextLink(rawLinkHeader);
             hasNext = nextLink !== undefined;
             link = rawLinkHeader;
@@ -906,7 +927,8 @@ export class Registry extends Component {
             )
                 return [];
             tags.push(...data.tags);
-            if (!headers.link) {
+            const linkHeader = getResponseHeader(headers, 'link');
+            if (!linkHeader) {
                 // Older registries can silently stop on a full page without a Link.
                 const requested = Number(url.searchParams.get('n') ?? 1000);
                 if (
@@ -916,7 +938,7 @@ export class Registry extends Component {
                     return [];
                 break;
             }
-            const next = parseNextLink(headers.link);
+            const next = parseNextLink(linkHeader);
             if (!next || page >= Math.min(2, this.configuration.maxpages ?? 2))
                 return [];
             url = new URL(
@@ -946,7 +968,10 @@ export class Registry extends Component {
                 alias: true,
                 resolveWithFullResponse: true,
             });
-            const digest = response.headers['docker-content-digest'];
+            const digest = getResponseHeader(
+                response.headers,
+                'docker-content-digest',
+            );
             if (response.status !== 200 || !isDigest(digest)) return [];
             aliases.push({ version: tag.replace(/^v/, ''), digest });
         }
@@ -993,8 +1018,10 @@ export class Registry extends Component {
                             },
                             resolveWithFullResponse: true,
                         });
-                        const headDigest =
-                            headResponse?.headers?.['docker-content-digest'];
+                        const headDigest = getResponseHeader(
+                            headResponse?.headers,
+                            'docker-content-digest',
+                        );
                         if (
                             isDigest(headDigest) &&
                             headDigest === hintedDigest
@@ -1025,7 +1052,7 @@ export class Registry extends Component {
                 Accept: MANIFEST_ACCEPT,
             },
             resolveWithFullResponse: true,
-            responseType: 'arraybuffer',
+            responseType: 'buffer',
             ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
         });
         const body = response?.data ?? response;
@@ -1035,10 +1062,10 @@ export class Registry extends Component {
             : raw
               ? parseRegistryJson(raw.toString('utf8').replace(/^\uFEFF/, ''))
               : body;
-        const rootContentDigest =
-            response && response.headers
-                ? response.headers['docker-content-digest']
-                : undefined;
+        const rootContentDigest = getResponseHeader(
+            response?.headers,
+            'docker-content-digest',
+        );
         const cacheManifestIfEligible = (
             manifest: RegistryManifest,
         ): RegistryManifest => {
@@ -1277,8 +1304,10 @@ export class Registry extends Component {
                         resolveWithFullResponse: true,
                     });
                 const resolvedDigest =
-                    responseManifest?.headers?.['docker-content-digest'] ||
-                    manifestDigestFound;
+                    getResponseHeader(
+                        responseManifest?.headers,
+                        'docker-content-digest',
+                    ) || manifestDigestFound;
                 const manifestFound: RegistryManifest = {
                     digest: resolvedDigest,
                     version: 2,
@@ -1359,7 +1388,10 @@ export class Registry extends Component {
         if (head.status !== 200) {
             throw new Error('Direct manifest HEAD requires HTTP 200');
         }
-        const headDigest = head.headers?.['docker-content-digest'];
+        const headDigest = getResponseHeader(
+            head.headers,
+            'docker-content-digest',
+        );
         if (!headDigest) {
             if (requestedDigest) return requestedDigest;
             if (verifiedGetDigest) {
@@ -1369,7 +1401,7 @@ export class Registry extends Component {
                     image,
                     url: `${image.registry.url}/${image.name}/manifests/${verifiedGetDigest}`,
                     headers: { Accept: mediaType },
-                    responseType: 'arraybuffer',
+                    responseType: 'buffer',
                     ...(selectVersion ? { rawLimit: MANIFEST_LIMIT } : {}),
                     resolveWithFullResponse: true,
                 });
@@ -1552,20 +1584,20 @@ export class Registry extends Component {
     async callRegistry<T = any>(options: {
         image: ContainerImage;
         url: string;
-        method?: Method;
-        headers?: any;
-        responseType?: 'json' | 'arraybuffer';
+        method?: string;
+        headers?: Record<string, string>;
+        responseType?: 'json' | 'buffer';
         rawLimit?: number;
         alias?: boolean;
         resolveWithFullResponse: true;
-    }): Promise<AxiosResponse<T>>;
+    }): Promise<HttpResponse<T>>;
 
     async callRegistry<T = any>(options: {
         image: ContainerImage;
         url: string;
-        method?: Method;
-        headers?: any;
-        responseType?: 'json' | 'arraybuffer';
+        method?: string;
+        headers?: Record<string, string>;
+        responseType?: 'json' | 'buffer';
         rawLimit?: number;
         resolveWithFullResponse?: false;
     }): Promise<T>;
@@ -1584,13 +1616,13 @@ export class Registry extends Component {
     }: {
         image: ContainerImage;
         url: string;
-        method?: Method;
-        headers?: any;
-        responseType?: 'json' | 'arraybuffer';
+        method?: string;
+        headers?: Record<string, string>;
+        responseType?: 'json' | 'buffer';
         rawLimit?: number;
         alias?: boolean;
         resolveWithFullResponse?: boolean;
-    }): Promise<T | AxiosResponse<T>> {
+    }): Promise<T | HttpResponse<T>> {
         if (image?.registry?.url) {
             const expectedOrigin = new URL(image.registry.url).origin;
             const targetUrl = new URL(url);
@@ -1609,50 +1641,47 @@ export class Registry extends Component {
             }
         }
 
+        const normalizedMethod = method.toUpperCase() as HttpMethod;
+        const effectiveResponseType = rawLimit ? 'buffer' : responseType;
+
         // Request options
-        const axiosOptions: AxiosRequestConfig = applyProxyConfig(
-            {
-                url,
-                method,
-                headers: {
-                    'User-Agent': getUserAgent(),
-                    ...(headers || {}),
-                },
-                responseType: rawLimit ? 'arraybuffer' : responseType,
-                // Alias lookups have a strict request budget, including redirects and retries.
-                ...(alias
-                    ? {
-                          maxRedirects: 0,
-                          timeout: 12000,
-                          maxContentLength: MANIFEST_LIMIT,
-                      }
-                    : {}),
-                ...(rawLimit
-                    ? { maxContentLength: rawLimit, timeout: 12000 }
-                    : {}),
+        const requestOptions: HttpRequestOptions = {
+            url,
+            method: normalizedMethod,
+            headers: {
+                'User-Agent': getUserAgent(),
+                ...(headers || {}),
             },
-            this.configuration?.proxy,
-        );
-        let axiosOptionsWithAuth: AxiosRequestConfig | undefined;
+            responseType: effectiveResponseType,
+            ...(this.configuration?.proxy
+                ? { proxy: this.configuration.proxy }
+                : {}),
+            // Alias lookups have a strict request budget, including redirects and retries.
+            ...(alias
+                ? {
+                      redirect: 'manual' as const,
+                      timeout: 12000,
+                      maxBytes: MANIFEST_LIMIT,
+                  }
+                : {}),
+            ...(rawLimit ? { maxBytes: rawLimit, timeout: 12000 } : {}),
+        };
+        let requestOptionsWithAuth: HttpRequestOptions | undefined;
 
         for (let retry = 0; ; retry += 1) {
             try {
                 const response = await this.withRequestPermit(async () => {
                     const start = new Date().getTime();
                     try {
-                        axiosOptionsWithAuth =
-                            axiosOptionsWithAuth ||
-                            (await this.authenticate(image, axiosOptions));
-                        return (await axios(
-                            axiosOptionsWithAuth,
-                        )) as AxiosResponse<T>;
+                        requestOptionsWithAuth =
+                            requestOptionsWithAuth ||
+                            (await this.authenticate(image, requestOptions));
+                        return await httpRequest<T>(requestOptionsWithAuth);
                     } finally {
                         this.observePrometheusSummaryTags(start);
                     }
                 });
-                // Axios adapters can return an ArrayBuffer or a view instead of a
-                // Node Buffer. Only the view's own byte range is the response.
-                if (axiosOptions.responseType === 'arraybuffer') {
+                if (effectiveResponseType === 'buffer') {
                     const data = response.data;
                     if (isArrayBuffer(data)) {
                         response.data = Buffer.from(data) as T;
@@ -1669,15 +1698,16 @@ export class Registry extends Component {
                 }
                 return resolveWithFullResponse ? response : response.data;
             } catch (error: any) {
-                // Axios errors can contain the raw config and authorization headers.
+                const errorStatus = isHttpError(error)
+                    ? error.status
+                    : error?.response?.status;
                 if (
                     rawLimit &&
-                    axiosOptionsWithAuth &&
-                    method === 'get' &&
-                    isAxiosError(error) &&
-                    error.response?.status === 404 &&
-                    error.config?.method?.toLowerCase() === 'get' &&
-                    error.config.url === url
+                    requestOptionsWithAuth &&
+                    normalizedMethod === 'GET' &&
+                    isHttpError(error) &&
+                    error.status === 404 &&
+                    error.url === url
                 ) {
                     const digest = url.split('/').pop();
                     if (
@@ -1693,7 +1723,7 @@ export class Registry extends Component {
                     : error;
                 if (
                     alias ||
-                    error?.response?.status !== 429 ||
+                    errorStatus !== 429 ||
                     retry >= MAX_RATE_LIMIT_RETRIES
                 ) {
                     throw failure;
@@ -1794,16 +1824,10 @@ export class Registry extends Component {
     }
 
     private getRetryAfterMs(error: any): number | undefined {
-        const headers = error?.response?.headers;
-        let retryAfter: unknown;
-        if (typeof headers?.get === 'function') {
-            retryAfter = headers.get('retry-after');
-        } else if (headers && typeof headers === 'object') {
-            const retryAfterKey = Object.keys(headers).find(
-                (key) => key.toLowerCase() === 'retry-after',
-            );
-            retryAfter = retryAfterKey ? headers[retryAfterKey] : undefined;
-        }
+        const headers: RegistryResponseHeaders | undefined = isHttpError(error)
+            ? error.headers
+            : error?.response?.headers;
+        const retryAfter = getResponseHeader(headers, 'retry-after');
 
         if (retryAfter === undefined || retryAfter === null) {
             return undefined;

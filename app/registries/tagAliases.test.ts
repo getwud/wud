@@ -1,14 +1,17 @@
 import { aliasWindow, TagAliasCache } from './tagAliases';
-import axios from 'axios';
+import { httpRequest } from '../http/client';
 import type { ContainerImage } from '../model/container';
 import Registry, { RegistryManifest } from './Registry';
 
-jest.mock('axios');
+jest.mock('../http/client', () => {
+    const actual = jest.requireActual('../http/client');
+    return { ...actual, httpRequest: jest.fn() };
+});
 jest.mock('../prometheus/registry', () => ({
     getSummaryTags: () => ({ observe: jest.fn() }),
 }));
 
-const request = jest.mocked(axios);
+const request = jest.mocked(httpRequest);
 const image: ContainerImage = {
     id: 'example',
     name: 'owner/app',
@@ -129,13 +132,13 @@ test('start at page one despite the update cache, check all spellings and coales
     expect(request).toHaveBeenCalledTimes(5);
     expect(request.mock.calls).toEqual(
         [
-            ['get', repository + '/tags/list?n=1000'],
-            ['get', repository + '/tags/list?n=4&last=stable'],
-            ['head', repository + '/manifests/1.2.0'],
-            ['head', repository + '/manifests/v1.2.0'],
-            ['head', repository + '/manifests/1.1.0'],
+            ['GET', repository + '/tags/list?n=1000'],
+            ['GET', repository + '/tags/list?n=4&last=stable'],
+            ['HEAD', repository + '/manifests/1.2.0'],
+            ['HEAD', repository + '/manifests/v1.2.0'],
+            ['HEAD', repository + '/manifests/1.1.0'],
         ].map(([method, url]) => [
-            expect.objectContaining({ method, url, maxRedirects: 0 }),
+            expect.objectContaining({ method, url, redirect: 'manual' }),
         ]),
     );
 });
