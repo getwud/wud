@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import logger from '../../log';
 
 const log = logger.child({ component: 'store-migrations' });
@@ -209,7 +209,7 @@ export const migrations: Migration[] = [
     },
 ];
 
-export function runMigrations(sqlite: Database.Database) {
+export function runMigrations(sqlite: DatabaseSync) {
     sqlite.exec(`
         CREATE TABLE IF NOT EXISTS __wud_migrations (
             id INTEGER PRIMARY KEY NOT NULL,
@@ -228,7 +228,8 @@ export function runMigrations(sqlite: Database.Database) {
             log.info(
                 `Applying DDL migration ${migration.id} (${migration.name})`,
             );
-            sqlite.transaction(() => {
+            sqlite.exec('BEGIN');
+            try {
                 for (const query of migration.sql) {
                     sqlite.exec(query);
                 }
@@ -237,7 +238,15 @@ export function runMigrations(sqlite: Database.Database) {
                         'INSERT INTO __wud_migrations (id, name) VALUES (?, ?)',
                     )
                     .run(migration.id, migration.name);
-            })();
+                sqlite.exec('COMMIT');
+            } catch (err) {
+                try {
+                    sqlite.exec('ROLLBACK');
+                } catch {
+                    // Ignore rollback error if transaction is already closed
+                }
+                throw err;
+            }
         }
     }
 }

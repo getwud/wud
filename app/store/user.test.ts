@@ -273,7 +273,11 @@ describe('User Store', () => {
                 oidcIssuer: 'https://idp.example.com',
                 oidcSubject: 'sub-123',
             }),
-        ).rejects.toThrow(/UNIQUE constraint failed/);
+        ).rejects.toMatchObject({
+            cause: expect.objectContaining({
+                message: expect.stringMatching(/UNIQUE constraint failed/),
+            }),
+        });
 
         // Updating legacy unbound OIDC user binds identity
         const legacyUser = await createUser({

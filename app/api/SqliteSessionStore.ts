@@ -1,6 +1,6 @@
 import session from 'express-session';
 import { eq, sql } from 'drizzle-orm';
-import { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
 import * as schema from '../store/db/schema';
 import { getDb } from '../store/db';
 import { deleteSessionsByUserId } from '../store/user';
@@ -13,7 +13,7 @@ class SqliteSessionStore extends session.Store {
         this.ttlMs = ttlSeconds > 0 ? ttlSeconds * 1000 : null;
     }
 
-    private getDb(): BetterSQLite3Database<typeof schema> {
+    private getDb(): NodeSQLiteDatabase {
         return getDb();
     }
 
@@ -141,7 +141,7 @@ class SqliteSessionStore extends session.Store {
                 .select({ count: sql<number>`count(*)` })
                 .from(schema.sessions)
                 .get();
-            callback(null, result?.count ?? 0);
+            callback(null, Number(result?.count ?? 0));
         } catch (e) {
             callback(e);
         }

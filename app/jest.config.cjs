@@ -34,7 +34,7 @@ module.exports = {
     },
     extensionsToTreatAsEsm: ['.ts'],
     transformIgnorePatterns: [
-        'node_modules/(?!(oauth4webapi|openid-client|jose|@xmpp)/)',
+        'node_modules/(?!(oauth4webapi|openid-client|jose|@xmpp|drizzle-orm)/)',
     ],
     coverageDirectory: 'coverage',
     collectCoverageFrom: [
