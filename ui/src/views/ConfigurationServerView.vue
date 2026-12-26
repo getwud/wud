@@ -5,7 +5,7 @@
       <v-toolbar color="surface" density="compact" class="px-3 py-1">
         <v-icon :icon="serverIcon" class="mr-2 text-primary" size="24"></v-icon>
         <div class="d-flex align-center">
-          <span class="text-subtitle-1 font-weight-bold mr-2">Server &amp; System Configuration</span>
+          <span class="text-title-medium font-weight-bold mr-2">Server &amp; System Configuration</span>
         </div>
 
         <v-spacer></v-spacer>
@@ -53,7 +53,7 @@
           <v-toolbar color="surface" density="compact" class="px-3 py-1 border-b">
             <v-icon :icon="card.icon" class="mr-2 text-primary" size="22"></v-icon>
             <div class="d-flex flex-column justify-center overflow-hidden mr-2">
-              <span class="text-subtitle-2 font-weight-bold text-truncate">{{ card.title }}</span>
+              <span class="text-title-small font-weight-bold text-truncate">{{ card.title }}</span>
             </div>
             <v-spacer></v-spacer>
             <v-chip
@@ -72,7 +72,7 @@
               <template v-for="(cfg, index) in card.filteredItems" :key="cfg.key">
                 <v-list-item class="py-2 px-3">
                   <div class="d-flex align-center justify-space-between mb-1">
-                    <span class="text-caption font-weight-bold text-capitalize text-medium-emphasis">
+                    <span class="text-body-small font-weight-bold text-capitalize text-medium-emphasis">
                       {{ cfg.key }}
                     </span>
                     <v-btn
@@ -100,15 +100,15 @@
                     </template>
                     <!-- Empty / Null Value or Empty Object -->
                     <template v-else-if="cfg.value === undefined || cfg.value === null || cfg.value === '' || (typeof cfg.value === 'object' && Object.keys(cfg.value).length === 0)">
-                      <span class="text-caption text-medium-emphasis font-italic">&lt;empty&gt;</span>
+                      <span class="text-body-small text-medium-emphasis font-italic">&lt;empty&gt;</span>
                     </template>
                     <!-- Complex Object or Array -->
                     <template v-else-if="typeof cfg.value === 'object'">
-                      <pre class="bg-surface-light border pa-2 rounded text-caption overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
+                      <pre class="bg-surface-light border pa-2 rounded text-body-small overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
                     </template>
                     <!-- Standard string / number -->
                     <template v-else>
-                      <span class="text-body-2 font-weight-medium text-high-emphasis word-break-all">
+                      <span class="text-body-medium font-weight-medium text-high-emphasis word-break-all">
                         {{ cfg.value }}
                       </span>
                     </template>
@@ -121,9 +121,9 @@
             <!-- Empty State -->
             <div v-else class="pa-6 text-center text-medium-emphasis">
               <v-icon size="36" class="mb-2 opacity-50">{{ card.icon }}</v-icon>
-              <div class="text-body-2" v-if="search">No matching parameters</div>
-              <div class="text-body-2" v-else>Default configuration</div>
-              <div class="text-caption text-medium-emphasis" v-if="!search">No custom parameters set</div>
+              <div class="text-body-medium" v-if="search">No matching parameters</div>
+              <div class="text-body-medium" v-else>Default configuration</div>
+              <div class="text-body-small text-medium-emphasis" v-if="!search">No custom parameters set</div>
             </div>
           </v-card-text>
         </v-card>

@@ -4,10 +4,10 @@
       <v-avatar color="primary" variant="tonal" size="56" class="mb-3 rounded-lg">
         <v-icon size="32" color="primary">mdi-shield-account-outline</v-icon>
       </v-avatar>
-      <div class="text-subtitle-1 font-weight-bold text-high-emphasis">
+      <div class="text-title-medium font-weight-bold text-high-emphasis">
         Single Sign-On
       </div>
-      <div class="text-body-2 text-medium-emphasis">
+      <div class="text-body-medium text-medium-emphasis">
         Authenticate using your {{ displayName }} identity provider
       </div>
     </div>

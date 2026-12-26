@@ -1,6 +1,32 @@
 import { config } from '@vue/test-utils';
 import { createVuetify } from 'vuetify';
 
+// JSDOM's built-in matchMedia does not react to window.innerWidth changes.
+// Vuetify 4's useDisplay/useBreakpoints evaluates `(min-width: Xpx)` via
+// window.matchMedia, so keep matchMedia synchronized with window.innerWidth.
+if (typeof window !== 'undefined') {
+  window.matchMedia = ((query: string): MediaQueryList => {
+    const minWidthMatch = query.match(/\(min-width:\s*(\d+(?:\.\d+)?)px\)/);
+    const maxWidthMatch = query.match(/\(max-width:\s*(\d+(?:\.\d+)?)px\)/);
+    let matches = false;
+    if (minWidthMatch) {
+      matches = window.innerWidth >= Number(minWidthMatch[1]);
+    } else if (maxWidthMatch) {
+      matches = window.innerWidth <= Number(maxWidthMatch[1]);
+    }
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    };
+  }) as typeof window.matchMedia;
+}
+
 // Create a Vuetify instance for testing
 const vuetify = createVuetify({
   theme: {

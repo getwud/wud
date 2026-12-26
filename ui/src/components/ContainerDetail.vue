@@ -19,7 +19,7 @@
               <v-icon size="small">mdi-clipboard</v-icon>
             </v-btn>
           </template>
-          <span class="text-caption">Copy to clipboard</span>
+          <span class="text-body-small">Copy to clipboard</span>
         </v-tooltip>
       </v-list-item-subtitle>
     </v-list-item>

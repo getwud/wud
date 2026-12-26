@@ -17,7 +17,7 @@ test.describe('User Profile & Personal API Tokens', () => {
 
     // Verify Profile header
     await expect(page.getByText('My Profile')).toBeVisible();
-    await expect(page.locator('.text-h6').getByText('john')).toBeVisible();
+    await expect(page.locator('.text-title-large').getByText('john')).toBeVisible();
     await expect(page.getByText(/Admin/i).first()).toBeVisible();
 
     // Verify Appearance section & theme radios

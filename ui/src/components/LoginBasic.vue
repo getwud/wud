@@ -57,7 +57,7 @@
 
       <!-- Demo Mode Quick Login Helpers -->
       <div v-if="isDemo" class="mt-4 pt-3 border-t">
-        <div class="d-flex align-center text-caption font-weight-bold text-medium-emphasis mb-2">
+        <div class="d-flex align-center text-body-small font-weight-bold text-medium-emphasis mb-2">
           <v-icon size="small" class="mr-1 text-primary">mdi-lightning-bolt</v-icon>
           Demo Quick Sign-In:
         </div>
@@ -93,7 +93,7 @@
             Read-Only <span class="text-medium-emphasis ml-1 font-weight-regular">(viewer-oidc)</span>
           </v-btn>
         </div>
-        <div class="text-caption text-medium-emphasis mt-2 text-center">
+        <div class="text-body-small text-medium-emphasis mt-2 text-center">
           Any password accepted in demo mode.
         </div>
       </div>

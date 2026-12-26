@@ -618,8 +618,8 @@ describe('ContainersView', () => {
 
           const heading = wrapper.get('.detail-heading');
           const wording = heading.get('.detail-wording');
-          expect(wording.get('.text-subtitle-1').text()).toBe(displayName);
-          expect(wording.get('.text-caption').text()).toContain(watcher);
+          expect(wording.get('.text-title-medium').text()).toBe(displayName);
+          expect(wording.get('.text-body-small').text()).toContain(watcher);
           expect(heading.get('.detail-icon').classes().includes('mr-3')).toBe(width === 1440);
           expect(wording.classes().includes('text-truncate')).toBe(width === 1440);
           expect(wrapper.get('.detail-actions').find('[title="Close details"]').exists()).toBe(true);

@@ -11,7 +11,7 @@
       <div class="d-flex align-center justify-space-between flex-wrap" style="gap: 8px">
         <div>
           <div class="font-weight-medium">Update in cool-down</div>
-          <div class="text-caption">
+          <div class="text-body-small">
             A new version is available but currently held in cool-down period{{ coolingDownUntil ? ` until ${new Date(coolingDownUntil).toLocaleString()}` : '' }}.
           </div>
         </div>
@@ -37,7 +37,7 @@
       class="mb-3"
     >
       <div class="font-weight-medium">Rebuild required</div>
-      <div class="text-caption">
+      <div class="text-body-small">
         This container runs a locally built image tracking upstream
         {{ upstream.name }}:{{ upstream.tag }}. Rebuild it from
         {{ upstream.name }}:{{ result?.tag }} to apply the update; pulling the upstream image
@@ -54,7 +54,7 @@
       class="mb-3"
     >
       <div class="font-weight-medium">Update snoozed</div>
-      <div class="text-caption">
+      <div class="text-body-small">
         Version {{ snoozedVersion }} is snoozed{{ snoozedUntil ? ` until ${new Date(snoozedUntil).toLocaleString()}` : ' indefinitely' }}.
       </div>
     </v-alert>
@@ -84,7 +84,7 @@
                 <v-icon size="small">mdi-clipboard</v-icon>
               </v-btn>
             </template>
-            <span class="text-caption">Copy to clipboard</span>
+            <span class="text-body-small">Copy to clipboard</span>
           </v-tooltip>
         </v-list-item-subtitle>
       </v-list-item>
@@ -134,7 +134,7 @@
                 <v-icon size="small">mdi-clipboard</v-icon>
               </v-btn>
             </template>
-            <span class="text-caption">Copy to clipboard</span>
+            <span class="text-body-small">Copy to clipboard</span>
           </v-tooltip>
         </v-list-item-subtitle>
       </v-list-item>

@@ -5,7 +5,7 @@
       <v-toolbar color="surface" density="compact" class="px-3 py-1">
         <v-icon :icon="logIcon" class="mr-2 text-primary" size="24"></v-icon>
         <div class="d-flex align-center mr-3">
-          <span class="text-subtitle-1 font-weight-bold mr-2">Application Logs</span>
+          <span class="text-title-medium font-weight-bold mr-2">Application Logs</span>
           <v-chip
             v-if="log.level"
             size="x-small"
@@ -58,13 +58,13 @@
     <!-- Terminal / Logs Card -->
     <v-card class="border flex-grow-1 d-flex flex-column overflow-hidden" elevation="0" rounded="lg" style="background-color: #121212; min-height: 400px;">
       <!-- Terminal Header Info Bar -->
-      <div class="d-flex align-center justify-space-between px-3 py-1 bg-surface border-b text-caption text-medium-emphasis">
+      <div class="d-flex align-center justify-space-between px-3 py-1 bg-surface border-b text-body-small text-medium-emphasis">
         <div class="d-flex align-center">
           <v-icon size="12" color="success" class="mr-2">mdi-circle</v-icon>
           <span>Live Stream (SSE)</span>
           <span class="ml-2">({{ filteredLogs.length }} lines)</span>
         </div>
-        <div class="font-monospace text-caption">
+        <div class="font-monospace text-body-small">
           Buffer: {{ logLines.length }}
         </div>
       </div>
@@ -73,14 +73,14 @@
       <v-card-text class="flex-grow-1 overflow-y-auto pa-3 font-monospace" ref="logContainer">
         <div v-if="filteredLogs.length === 0" class="text-center text-grey py-10">
           <v-icon size="36" class="mb-2 opacity-50">mdi-text-box-outline</v-icon>
-          <div class="text-body-2" v-if="search">No logs match the filter</div>
-          <div class="text-body-2" v-else>Waiting for incoming logs...</div>
+          <div class="text-body-medium" v-if="search">No logs match the filter</div>
+          <div class="text-body-medium" v-else>Waiting for incoming logs...</div>
         </div>
 
         <div
           v-for="(logLine, index) in filteredLogs"
           :key="index"
-          class="d-flex align-start text-caption log-entry py-1"
+          class="d-flex align-start text-body-small log-entry py-1"
         >
           <span class="text-grey mr-3 flex-shrink-0" style="width: 175px;">
             {{ formatDate(logLine.time) }}

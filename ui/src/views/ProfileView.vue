@@ -4,7 +4,7 @@
     <v-card class="border mb-4" elevation="0" rounded="lg">
       <v-toolbar color="surface" density="compact" class="px-3 py-1">
         <v-icon icon="mdi-account-circle-outline" class="mr-2 text-primary" size="24"></v-icon>
-        <span class="text-subtitle-1 font-weight-bold">My Profile</span>
+        <span class="text-title-medium font-weight-bold">My Profile</span>
         <v-spacer></v-spacer>
         <v-btn
           icon="mdi-refresh"
@@ -16,14 +16,14 @@
         ></v-btn>
       </v-toolbar>
       <v-card-text class="pt-4 pb-4">
-        <v-row align="center">
+        <v-row class="align-center">
           <v-col cols="auto">
-            <v-avatar color="primary" variant="tonal" size="64" class="text-h5 font-weight-bold">
+            <v-avatar color="primary" variant="tonal" size="64" class="text-headline-small font-weight-bold">
               {{ profile?.username ? profile.username.charAt(0).toUpperCase() : 'U' }}
             </v-avatar>
           </v-col>
           <v-col>
-            <div class="text-h6 font-weight-bold">{{ profile?.username }}</div>
+            <div class="text-title-large font-weight-bold">{{ profile?.username }}</div>
             <div class="d-flex align-center mt-1 flex-wrap ga-2">
               <v-chip
                 size="small"
@@ -40,7 +40,7 @@
               >
                 {{ profile?.provider === 'oidc' ? 'OIDC' : 'Local' }}
               </v-chip>
-              <span class="text-caption text-medium-emphasis ml-2" v-if="profile?.createdAt">
+              <span class="text-body-small text-medium-emphasis ml-2" v-if="profile?.createdAt">
                 Member since: {{ formatDate(profile.createdAt) }}
               </span>
             </div>
@@ -54,13 +54,13 @@
       <v-col cols="12" md="5">
         <!-- Appearance & Preferences -->
         <v-card class="border mb-4" elevation="0" rounded="lg">
-          <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center">
+          <v-card-title class="text-title-medium font-weight-bold d-flex align-center">
             <v-icon icon="mdi-palette-outline" class="mr-2 text-primary"></v-icon>
             Appearance
           </v-card-title>
           <v-divider></v-divider>
           <v-card-text>
-            <div class="text-body-2 font-weight-medium mb-3">Theme Preference</div>
+            <div class="text-body-medium font-weight-medium mb-3">Theme Preference</div>
             <v-radio-group
               v-model="selectedTheme"
               @update:model-value="onThemeChange"
@@ -90,7 +90,7 @@
 
         <!-- Password Change (Local users only) -->
         <v-card v-if="profile?.provider === 'local'" class="border mb-4" elevation="0" rounded="lg">
-          <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center">
+          <v-card-title class="text-title-medium font-weight-bold d-flex align-center">
             <v-icon icon="mdi-shield-lock-outline" class="mr-2 text-primary"></v-icon>
             Change Password
           </v-card-title>
@@ -139,7 +139,7 @@
                 class="mb-2"
               ></v-checkbox>
 
-              <div class="text-caption text-medium-emphasis mb-3">
+              <div class="text-body-small text-medium-emphasis mb-3">
                 Updating your password automatically signs out all other active sessions.
               </div>
 
@@ -159,13 +159,13 @@
 
         <!-- Active Sessions (Local & OIDC users) -->
         <v-card class="border mb-4" elevation="0" rounded="lg">
-          <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center">
+          <v-card-title class="text-title-medium font-weight-bold d-flex align-center">
             <v-icon icon="mdi-devices" class="mr-2 text-primary"></v-icon>
             Active Sessions
           </v-card-title>
           <v-divider></v-divider>
           <v-card-text>
-            <div class="text-body-2 text-medium-emphasis mb-3">
+            <div class="text-body-medium text-medium-emphasis mb-3">
               Sign out of all other browsers and devices while keeping your current session active.
             </div>
             <v-btn
@@ -187,7 +187,7 @@
         <v-card class="border mb-4" elevation="0" rounded="lg">
           <v-toolbar color="surface" density="compact" class="px-3 py-1">
             <v-icon icon="mdi-key-variant" class="mr-2 text-primary"></v-icon>
-            <span class="text-subtitle-1 font-weight-bold mr-2">Personal API Tokens</span>
+            <span class="text-title-medium font-weight-bold mr-2">Personal API Tokens</span>
             <v-chip size="small" variant="tonal" color="primary">
               {{ tokens.length }}
             </v-chip>
@@ -206,7 +206,7 @@
           <v-divider></v-divider>
 
           <v-card-text class="pa-0">
-            <div class="px-4 py-2 text-caption text-medium-emphasis">
+            <div class="px-4 py-2 text-body-small text-medium-emphasis">
               API tokens can be used to authenticate requests to the WUD API (using <code>Authorization: Bearer wud_...</code> header).
             </div>
 
@@ -244,12 +244,12 @@
                       </v-chip>
                     </div>
                   </td>
-                  <td class="text-caption text-medium-emphasis">{{ formatDate(token.createdAt) }}</td>
-                  <td class="text-caption text-medium-emphasis">
+                  <td class="text-body-small text-medium-emphasis">{{ formatDate(token.createdAt) }}</td>
+                  <td class="text-body-small text-medium-emphasis">
                     <span v-if="token.expiresAt">{{ formatDate(token.expiresAt) }}</span>
                     <span v-else class="text-success">Never</span>
                   </td>
-                  <td class="text-caption text-medium-emphasis">
+                  <td class="text-body-small text-medium-emphasis">
                     <span v-if="token.lastUsedAt">{{ formatDate(token.lastUsedAt) }}</span>
                     <span v-else>Never</span>
                   </td>
@@ -292,7 +292,7 @@
               autofocus
             ></v-text-field>
 
-            <div class="text-subtitle-2 font-weight-bold mb-1">Permissions (Scopes)</div>
+            <div class="text-title-small font-weight-bold mb-1">Permissions (Scopes)</div>
             <v-checkbox
               v-model="newToken.scopes"
               value="read"

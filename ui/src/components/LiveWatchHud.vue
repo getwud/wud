@@ -1,7 +1,7 @@
 <template>
-  <v-card v-if="isVisible" class="live-watch-hud" elevation="8">
+  <v-card v-if="isVisible" class="live-watch-hud" elevation="5">
     <v-card-title class="d-flex justify-space-between align-center pa-2 pb-0">
-      <span class="text-subtitle-2 font-weight-bold">
+      <span class="text-title-small font-weight-bold">
         <v-icon size="small" color="primary" class="mr-1">mdi-eye</v-icon>
         Live Watch
       </span>
@@ -9,13 +9,13 @@
     </v-card-title>
     
     <v-card-text class="pa-3">
-      <div class="d-flex justify-space-between text-caption mb-1">
+      <div class="d-flex justify-space-between text-body-small mb-1">
         <span>Progress</span>
         <span>{{ totalProcessed }} / {{ totalCount }}</span>
       </div>
       <v-progress-linear :model-value="progressPercent" color="primary" height="8" rounded></v-progress-linear>
       
-      <div v-if="currentContainer" class="text-caption mt-2 text-truncate">
+      <div v-if="currentContainer" class="text-body-small mt-2 text-truncate">
         Inspecting: <strong>{{ currentContainer.name }}</strong> ({{ currentWatcher }})
       </div>
     </v-card-text>

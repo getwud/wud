@@ -1,9 +1,26 @@
 $body-font-family: 'Inter', sans-serif !default;
 
+:root {
+  --v-font-body: #{$body-font-family};
+  --v-font-heading: #{$body-font-family};
+}
+
 .v-application {
   font-family: $body-font-family !important;
 }
 
-h1, h2, h3, h4, h5, h6, .text-h1, .text-h2, .text-h3, .text-h4, .text-h5, .text-h6 {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+.text-display-large,
+.text-display-medium,
+.text-display-small,
+.text-headline-large,
+.text-headline-medium,
+.text-headline-small,
+.text-title-large {
   font-family: $body-font-family !important;
 }

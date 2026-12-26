@@ -13,7 +13,7 @@
       <v-icon class="mr-3 flex-shrink-0" size="22">
         {{ icon }}
       </v-icon>
-      <span class="text-body-2 font-weight-medium text-wrap message-content">
+      <span class="text-body-medium font-weight-medium text-wrap message-content">
         {{ message }}
       </span>
     </div>

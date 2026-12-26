@@ -3,7 +3,7 @@
     <div class="d-flex align-center px-4 w-100">
       <v-toolbar-title
         v-if="viewName && 'home'.toLowerCase() !== viewName.toLowerCase()"
-        class="text-subtitle-1 font-weight-bold text-capitalize ma-0 text-high-emphasis"
+        class="text-title-medium font-weight-bold text-capitalize ma-0 text-high-emphasis"
       >
         {{ viewName }}
       </v-toolbar-title>

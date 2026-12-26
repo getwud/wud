@@ -7,7 +7,7 @@
     <v-card class="rounded-lg">
       <v-toolbar color="surface" density="compact" class="border-b px-2">
         <v-icon color="primary" class="mr-2">mdi-test-tube</v-icon>
-        <v-toolbar-title class="text-subtitle-1 font-weight-bold">
+        <v-toolbar-title class="text-title-medium font-weight-bold">
           Test Trigger
         </v-toolbar-title>
         <v-spacer />
@@ -15,7 +15,7 @@
       </v-toolbar>
 
       <v-card-text class="pa-4">
-        <div class="text-caption text-medium-emphasis mb-3">
+        <div class="text-body-small text-medium-emphasis mb-3">
           Simulate a container update notification for
           <strong class="text-high-emphasis">{{ trigger?.type }} / {{ trigger?.name }}</strong>.
         </div>
