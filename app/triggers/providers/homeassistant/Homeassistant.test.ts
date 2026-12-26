@@ -2,9 +2,10 @@
 import Homeassistant from './Homeassistant';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({ data: { message: 'success' } }),
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({ data: { message: 'success' } }),
 }));
 
 describe('Homeassistant Trigger', () => {
@@ -46,7 +47,6 @@ describe('Homeassistant Trigger', () => {
     });
 
     test('should send webhook payload in simple mode', async () => {
-        const { default: axios } = await import('axios');
         homeassistant.configuration = {
             url: 'http://homeassistant.local:8123/api/webhook/secret_hook_123',
             event: 'docker_update',
@@ -62,7 +62,7 @@ describe('Homeassistant Trigger', () => {
             .mockReturnValue('Update to 1.25');
 
         await homeassistant.trigger(container);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'http://homeassistant.local:8123/api/webhook/secret_hook_123',
             {
                 event: 'docker_update',
@@ -80,7 +80,6 @@ describe('Homeassistant Trigger', () => {
     });
 
     test('should send webhook payload in batch mode', async () => {
-        const { default: axios } = await import('axios');
         homeassistant.configuration = {
             url: 'http://homeassistant.local:8123/api/webhook/secret_hook_123',
             event: 'docker_update',
@@ -94,7 +93,7 @@ describe('Homeassistant Trigger', () => {
             .mockReturnValue('nginx and redis');
 
         await homeassistant.triggerBatch(containers);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'http://homeassistant.local:8123/api/webhook/secret_hook_123',
             {
                 event: 'docker_update',

@@ -2,9 +2,10 @@
 import Mattermost from './Mattermost';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({ data: {} }),
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({ data: 'ok' }),
 }));
 
 describe('Mattermost Trigger', () => {
@@ -46,7 +47,6 @@ describe('Mattermost Trigger', () => {
     });
 
     test('should send message to webhook with correct payload', async () => {
-        const { default: axios } = await import('axios');
         mattermost.configuration = {
             url: 'https://mattermost.example.com/hooks/xyz123',
             channel: 'devops',
@@ -55,7 +55,7 @@ describe('Mattermost Trigger', () => {
         };
 
         await mattermost.sendMessage('Test notification');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://mattermost.example.com/hooks/xyz123',
             {
                 text: 'Test notification',
@@ -67,6 +67,7 @@ describe('Mattermost Trigger', () => {
                 headers: {
                     'Content-Type': 'application/json',
                 },
+                responseType: 'text',
             },
         );
     });

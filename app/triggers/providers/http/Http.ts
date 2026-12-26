@@ -1,7 +1,11 @@
-import axios, { AxiosRequestConfig } from 'axios';
 import Trigger, { RollbackReport } from '../Trigger';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Container } from '../../../model/container';
+import {
+    HttpQueryParams,
+    HttpRequestOptions,
+    httpRequest,
+} from '../../../http/client';
 import { maskProxy } from '../../../http/proxy';
 
 /**
@@ -56,15 +60,15 @@ class Http extends Trigger {
     /**
      * Send an HTTP Request with new image version details.
      */
-    async trigger(container: Container) {
-        return this.sendHttpRequest(container);
+    async trigger(container: Container): Promise<void> {
+        await this.sendHttpRequest(container);
     }
 
     /**
      * Send an HTTP Request with new image versions details.
      */
-    async triggerBatch(containers: Container[]) {
-        return this.sendHttpRequest(containers);
+    async triggerBatch(containers: Container[]): Promise<void> {
+        await this.sendHttpRequest(containers);
     }
 
     /**
@@ -77,19 +81,19 @@ class Http extends Trigger {
     /**
      * Send the rollback report as an HTTP request.
      */
-    async triggerRollback(rollbackReport: RollbackReport) {
-        return this.sendHttpRequest(rollbackReport);
+    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
+        await this.sendHttpRequest(rollbackReport);
     }
 
     async sendHttpRequest(body: Container | Container[] | RollbackReport) {
-        const options: AxiosRequestConfig = {
+        const options: HttpRequestOptions = {
             method: this.configuration.method,
             url: this.configuration.url,
         };
         if (this.configuration.method === 'POST') {
-            options.data = body;
+            options.body = body;
         } else if (this.configuration.method === 'GET') {
-            options.params = body;
+            options.params = body as unknown as HttpQueryParams;
         }
         if (this.configuration.auth) {
             if (this.configuration.auth.type === 'BASIC') {
@@ -104,13 +108,9 @@ class Http extends Trigger {
             }
         }
         if (this.configuration.proxy) {
-            const proxyUrl = new URL(this.configuration.proxy);
-            options.proxy = {
-                host: proxyUrl.hostname,
-                port: Number.parseInt(proxyUrl.port),
-            };
+            options.proxy = this.configuration.proxy;
         }
-        const response = await axios(options);
+        const response = await httpRequest(options);
         return response.data;
     }
 }

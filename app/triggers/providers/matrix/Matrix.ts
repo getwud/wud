@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPut } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -103,7 +103,7 @@ class Matrix extends Trigger {
         const encodedRoomId = encodeURIComponent(this.configuration.roomid);
         const endpoint = `${this.configuration.url}/_matrix/client/v3/rooms/${encodedRoomId}/send/m.room.message/${txnId}`;
 
-        return axios.put(
+        return httpPut(
             endpoint,
             {
                 msgtype: 'm.text',

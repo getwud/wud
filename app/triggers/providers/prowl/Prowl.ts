@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 const PROWL_API_URL = 'https://api.prowlapp.com/publicapi/add';
@@ -111,10 +111,11 @@ class Prowl extends Trigger {
             params.append('providerkey', this.configuration.providerkey);
         }
 
-        return axios.post(this.configuration.url, params.toString(), {
+        return httpPost(this.configuration.url, params.toString(), {
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',
             },
+            responseType: 'text',
         });
     }
 }

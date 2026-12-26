@@ -2,9 +2,10 @@
 import Pagerduty from './Pagerduty';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({
         data: {
             status: 'success',
             message: 'Event processed',
@@ -61,7 +62,6 @@ describe('Pagerduty Trigger', () => {
     });
 
     test('should send event to PagerDuty with container details in payload', async () => {
-        const { default: axios } = await import('axios');
         pagerduty.configuration = {
             routingkey: 'abcdef1234567890abcdef1234567890',
             severity: 'warning',
@@ -80,7 +80,7 @@ describe('Pagerduty Trigger', () => {
             'New image found',
             container,
         );
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://events.pagerduty.com/v2/enqueue',
             {
                 routing_key: 'abcdef1234567890abcdef1234567890',

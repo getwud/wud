@@ -1,9 +1,11 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import { ValidationError } from 'joi';
 
-jest.mock('axios');
-const mockedAxios = axios as unknown as jest.Mock;
+jest.mock('../../../http/client', () => ({
+    httpRequest: jest.fn(),
+}));
+const mockedHttpRequest = httpRequest as unknown as jest.Mock;
 
 import Pushover from './Pushover';
 import { testTriggerProvider } from '../TriggerTestHelper';
@@ -32,7 +34,9 @@ const configurationValid = {
 
 beforeEach(() => {
     jest.resetAllMocks();
-    mockedAxios.mockImplementation(({ data }) => Promise.resolve({ data }));
+    mockedHttpRequest.mockImplementation(({ body }) =>
+        Promise.resolve({ data: body }),
+    );
 });
 
 testTriggerProvider(Pushover, configurationValid);
@@ -148,10 +152,10 @@ test('trigger should send message to pushover', async () => {
         },
     };
     await pushover.trigger(container);
-    expect(mockedAxios).toHaveBeenCalledWith({
+    expect(mockedHttpRequest).toHaveBeenCalledWith({
         method: 'POST',
         url: 'https://api.pushover.net/1/messages.json',
-        data: {
+        body: {
             user: 'user',
             token: 'token',
             message:
@@ -174,10 +178,10 @@ test('trigger should include device, ttl, expire, and retry when configured', as
         ttl: 600,
     };
     await pushover.sendMessage({ title: 'Alert', message: 'Urgent update' });
-    expect(mockedAxios).toHaveBeenCalledWith({
+    expect(mockedHttpRequest).toHaveBeenCalledWith({
         method: 'POST',
         url: 'https://api.pushover.net/1/messages.json',
-        data: {
+        body: {
             user: 'user',
             token: 'token',
             device: 'iphone',
@@ -199,10 +203,10 @@ test('trigger should omit ttl when ttl is 0', async () => {
         ttl: 0,
     };
     await pushover.sendMessage({ title: 'Alert', message: 'Body' });
-    expect(mockedAxios).toHaveBeenCalledWith({
+    expect(mockedHttpRequest).toHaveBeenCalledWith({
         method: 'POST',
         url: 'https://api.pushover.net/1/messages.json',
-        data: {
+        body: {
             user: 'user',
             token: 'token',
             priority: 0,
@@ -212,7 +216,7 @@ test('trigger should omit ttl when ttl is 0', async () => {
             message: 'Body',
         },
     });
-    expect(mockedAxios.mock.calls[0][0].data.ttl).toBeUndefined();
+    expect(mockedHttpRequest.mock.calls[0][0].body.ttl).toBeUndefined();
 });
 
 test('triggerBatch should send batch notification', async () => {
@@ -236,10 +240,10 @@ test('triggerBatch should send batch notification', async () => {
         },
     ];
     await pushover.triggerBatch(containers);
-    expect(mockedAxios).toHaveBeenCalledWith({
+    expect(mockedHttpRequest).toHaveBeenCalledWith({
         method: 'POST',
         url: 'https://api.pushover.net/1/messages.json',
-        data: {
+        body: {
             user: 'user',
             token: 'token',
             message:

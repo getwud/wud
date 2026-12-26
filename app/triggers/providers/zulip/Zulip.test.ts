@@ -2,9 +2,10 @@
 import Zulip from './Zulip';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest
         .fn()
         .mockResolvedValue({ data: { id: 12345, result: 'success' } }),
 }));
@@ -84,7 +85,6 @@ describe('Zulip Trigger', () => {
     });
 
     test('should send stream message with correct parameters and Basic auth', async () => {
-        const { default: axios } = await import('axios');
         zulip.configuration = {
             url: 'https://zulip.example.com',
             botemail: 'bot@example.com',
@@ -99,7 +99,7 @@ describe('Zulip Trigger', () => {
         const expectedAuth = Buffer.from(
             'bot@example.com:secret_zulip_key',
         ).toString('base64');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://zulip.example.com/api/v1/messages',
             'type=stream&to=general&topic=Updates&content=Update+found%21',
             {
@@ -112,7 +112,6 @@ describe('Zulip Trigger', () => {
     });
 
     test('should send direct message without topic parameter', async () => {
-        const { default: axios } = await import('axios');
         zulip.configuration = {
             url: 'https://zulip.example.com',
             botemail: 'bot@example.com',
@@ -126,7 +125,7 @@ describe('Zulip Trigger', () => {
         const expectedAuth = Buffer.from(
             'bot@example.com:secret_zulip_key',
         ).toString('base64');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://zulip.example.com/api/v1/messages',
             'type=direct&to=user%40example.com&content=Direct+alert',
             {

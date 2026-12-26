@@ -2,9 +2,10 @@
 import Gitlabci from './Gitlabci';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest
         .fn()
         .mockResolvedValue({ data: { id: 12345, status: 'created' } }),
 }));
@@ -56,7 +57,6 @@ describe('Gitlabci Trigger', () => {
     });
 
     test('should trigger pipeline with variables in simple mode', async () => {
-        const { default: axios } = await import('axios');
         gitlabci.configuration = {
             projectid: '12345678',
             token: 'glptt-secrettrigger123456',
@@ -76,7 +76,7 @@ describe('Gitlabci Trigger', () => {
         gitlabci.renderSimpleBody = jest.fn().mockReturnValue('Update ready');
 
         await gitlabci.trigger(container);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://gitlab.example.com/api/v4/projects/12345678/trigger/pipeline',
             {
                 token: 'glptt-secrettrigger123456',
@@ -102,7 +102,6 @@ describe('Gitlabci Trigger', () => {
     });
 
     test('should trigger pipeline with variables in batch mode', async () => {
-        const { default: axios } = await import('axios');
         gitlabci.configuration = {
             projectid: 'group/subgroup/project',
             token: 'glptt-secrettrigger123456',
@@ -115,7 +114,7 @@ describe('Gitlabci Trigger', () => {
         gitlabci.renderBatchBody = jest.fn().mockReturnValue('nginx, redis');
 
         await gitlabci.triggerBatch(containers);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://gitlab.com/api/v4/projects/group%2Fsubgroup%2Fproject/trigger/pipeline',
             {
                 token: 'glptt-secrettrigger123456',

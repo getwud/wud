@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -122,7 +122,7 @@ class Signal extends Trigger {
             headers.Authorization = `Bearer ${this.configuration.apikey}`;
         }
 
-        return axios.post(`${this.configuration.url}/v2/send`, payload, {
+        return httpPost(`${this.configuration.url}/v2/send`, payload, {
             headers,
         });
     }

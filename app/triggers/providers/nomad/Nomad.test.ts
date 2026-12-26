@@ -1,10 +1,12 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Nomad from './Nomad';
 import * as registry from '../../../registry';
 import log from '../../../log';
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn(),
+}));
 
 const configurationValid = {
     address: 'http://127.0.0.1:4646',
@@ -54,7 +56,7 @@ test('maskConfiguration should hide the token', () => {
 });
 
 test('trigger should restart the allocation using the alloc/task labels', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
 
     const container = {
         name: 'romm',
@@ -66,7 +68,7 @@ test('trigger should restart the allocation using the alloc/task labels', async 
 
     await nomad.trigger(container);
 
-    expect(axios.post).toHaveBeenCalledWith(
+    expect(httpPost).toHaveBeenCalledWith(
         'http://127.0.0.1:4646/v1/client/allocation/alloc-123/restart',
         { TaskName: 'romm' },
         { headers: {} },
@@ -74,7 +76,7 @@ test('trigger should restart the allocation using the alloc/task labels', async 
 });
 
 test('trigger should send AllTasks when alltasks is enabled', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
     nomad.configuration = { ...configurationValid, alltasks: true };
 
     const container = {
@@ -87,7 +89,7 @@ test('trigger should send AllTasks when alltasks is enabled', async () => {
 
     await nomad.trigger(container);
 
-    expect(axios.post).toHaveBeenCalledWith(
+    expect(httpPost).toHaveBeenCalledWith(
         'http://127.0.0.1:4646/v1/client/allocation/alloc-123/restart',
         { AllTasks: true },
         { headers: {} },
@@ -95,7 +97,7 @@ test('trigger should send AllTasks when alltasks is enabled', async () => {
 });
 
 test('trigger should send the X-Nomad-Token header when a token is configured', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
     nomad.configuration = { ...configurationValid, token: 'secret-token' };
 
     const container = {
@@ -108,7 +110,7 @@ test('trigger should send the X-Nomad-Token header when a token is configured', 
 
     await nomad.trigger(container);
 
-    expect(axios.post).toHaveBeenCalledWith(
+    expect(httpPost).toHaveBeenCalledWith(
         'http://127.0.0.1:4646/v1/client/allocation/alloc-123/restart',
         { TaskName: 'romm' },
         { headers: { 'X-Nomad-Token': 'secret-token' } },
@@ -116,7 +118,7 @@ test('trigger should send the X-Nomad-Token header when a token is configured', 
 });
 
 test('trigger should fall back to parsing the task name from the container name when the label is missing', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
 
     const container = {
         name: 'audiobookshelf-alloc-123',
@@ -127,7 +129,7 @@ test('trigger should fall back to parsing the task name from the container name 
 
     await nomad.trigger(container);
 
-    expect(axios.post).toHaveBeenCalledWith(
+    expect(httpPost).toHaveBeenCalledWith(
         'http://127.0.0.1:4646/v1/client/allocation/alloc-123/restart',
         { TaskName: 'audiobookshelf' },
         { headers: {} },
@@ -135,7 +137,7 @@ test('trigger should fall back to parsing the task name from the container name 
 });
 
 test('trigger should refuse to restart implicitly when the task name cannot be determined', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
 
     const container = {
         name: 'some-unrelated-container-name',
@@ -146,21 +148,21 @@ test('trigger should refuse to restart implicitly when the task name cannot be d
 
     await nomad.trigger(container);
 
-    expect(axios.post).not.toHaveBeenCalled();
+    expect(httpPost).not.toHaveBeenCalled();
 });
 
 test('trigger should skip containers with no Nomad alloc label', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
 
     const container = { name: 'not-nomad', labels: {} };
 
     await nomad.trigger(container);
 
-    expect(axios.post).not.toHaveBeenCalled();
+    expect(httpPost).not.toHaveBeenCalled();
 });
 
 test('trigger should propagate errors from the Nomad API', async () => {
-    axios.post.mockRejectedValue(new Error('connection refused'));
+    httpPost.mockRejectedValue(new Error('connection refused'));
 
     const container = {
         name: 'romm',
@@ -176,7 +178,7 @@ test('trigger should propagate errors from the Nomad API', async () => {
 });
 
 test('triggerBatch should restart every container allocation', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
 
     const containers = [
         {
@@ -197,7 +199,7 @@ test('triggerBatch should restart every container allocation', async () => {
 
     await nomad.triggerBatch(containers);
 
-    expect(axios.post).toHaveBeenCalledTimes(2);
+    expect(httpPost).toHaveBeenCalledTimes(2);
 });
 
 test.each([
@@ -208,9 +210,9 @@ test.each([
     '-leading-dash',
     'alloc with spaces',
 ])(
-    'trigger should reject invalid Nomad allocation ID "%s" without calling axios.post',
+    'trigger should reject invalid Nomad allocation ID "%s" without calling httpPost',
     async (badAllocId) => {
-        axios.post.mockResolvedValue({ data: {} });
+        httpPost.mockResolvedValue({ data: {} });
         const container = {
             name: 'romm',
             labels: {
@@ -221,7 +223,7 @@ test.each([
 
         await nomad.trigger(container);
 
-        expect(axios.post).not.toHaveBeenCalled();
+        expect(httpPost).not.toHaveBeenCalled();
     },
 );
 
@@ -247,13 +249,13 @@ const upstreamTrackedContainer = {
 };
 
 test('trigger should refuse a container tracking an upstream image (#664)', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
 
     await expect(nomad.trigger(upstreamTrackedContainer)).rejects.toThrow(
         /tracks upstream image ghcr.io\/org\/base/,
     );
 
-    expect(axios.post).not.toHaveBeenCalled();
+    expect(httpPost).not.toHaveBeenCalled();
 });
 
 test('mustTrigger should skip a container tracking an upstream image on automatic runs (#664)', () => {
@@ -274,7 +276,7 @@ test('mustTrigger should skip a container tracking an upstream image on automati
 });
 
 test('triggerBatch should skip upstream-tracked containers with a warning while restarting normal containers (#664)', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
     nomad.log = {
         warn: jest.fn(),
         info: jest.fn(),
@@ -302,8 +304,8 @@ test('triggerBatch should skip upstream-tracked containers with a warning while 
             /tracks upstream image ghcr\.io\/org\/base; the nomad trigger cannot update.*=> skip/,
         ),
     );
-    expect(axios.post).toHaveBeenCalledTimes(1);
-    expect(axios.post).toHaveBeenCalledWith(
+    expect(httpPost).toHaveBeenCalledTimes(1);
+    expect(httpPost).toHaveBeenCalledWith(
         'http://127.0.0.1:4646/v1/client/allocation/alloc-456/restart',
         { TaskName: 'guacamole' },
         { headers: {} },
@@ -311,7 +313,7 @@ test('triggerBatch should skip upstream-tracked containers with a warning while 
 });
 
 test('trigger live-verifies and strips image-baked custom alloclabel/tasklabel when Docker watcher exists (GHSA-x5cq-6mj7-75v9)', async () => {
-    axios.post.mockResolvedValue({ data: {} });
+    httpPost.mockResolvedValue({ data: {} });
     const imgSha =
         'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const customNomad = new Nomad();
@@ -373,7 +375,7 @@ test('trigger live-verifies and strips image-baked custom alloclabel/tasklabel w
             },
             image: {},
         });
-        expect(axios.post).not.toHaveBeenCalled();
+        expect(httpPost).not.toHaveBeenCalled();
     } finally {
         stateSpy.mockRestore();
     }

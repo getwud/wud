@@ -1,8 +1,10 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => ({
+    httpRequest: jest.fn(),
+}));
 
 import Ifttt from './Ifttt';
 import Trigger from '../Trigger';
@@ -93,10 +95,10 @@ test('trigger should send http request to IFTTT', async () => {
             tag: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ifttt.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             value1: 'container1',
             value2: '2.0.0',
             value3: '{"name":"container1","result":{"tag":"2.0.0"}}',
@@ -107,6 +109,7 @@ test('trigger should send http request to IFTTT', async () => {
         method: 'POST',
 
         url: 'https://maker.ifttt.com/trigger/event/with/key/key',
+        responseType: 'text',
     });
 });
 
@@ -118,10 +121,10 @@ test('trigger should default value2 to empty string when container.result is mis
     const container = {
         name: 'container1',
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ifttt.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             value1: 'container1',
             value2: '',
             value3: '{"name":"container1"}',
@@ -131,6 +134,7 @@ test('trigger should default value2 to empty string when container.result is mis
         },
         method: 'POST',
         url: 'https://maker.ifttt.com/trigger/event/with/key/key',
+        responseType: 'text',
     });
 });
 

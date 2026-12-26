@@ -2,9 +2,10 @@
 import Bark from './Bark';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest
         .fn()
         .mockResolvedValue({ data: { code: 200, message: 'success' } }),
 }));
@@ -54,7 +55,6 @@ describe('Bark Trigger', () => {
     });
 
     test('should send push notification with correct payload', async () => {
-        const { default: axios } = await import('axios');
         bark.configuration = {
             url: 'https://api.day.app',
             devicekey: 'my_bark_device_key',
@@ -70,7 +70,7 @@ describe('Bark Trigger', () => {
             'Update Body',
             'https://fallback.com',
         );
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.day.app/push',
             {
                 device_key: 'my_bark_device_key',
@@ -91,7 +91,6 @@ describe('Bark Trigger', () => {
     });
 
     test('should fallback to container link when urltoopen is not configured', async () => {
-        const { default: axios } = await import('axios');
         bark.configuration = {
             url: 'https://api.day.app',
             devicekey: 'my_bark_device_key',
@@ -103,7 +102,7 @@ describe('Bark Trigger', () => {
             'Update Body',
             'https://fallback.com',
         );
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.day.app/push',
             {
                 device_key: 'my_bark_device_key',

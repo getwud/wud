@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 const DEFAULT_GRAPH_URL = 'https://graph.facebook.com/v19.0';
@@ -116,7 +116,7 @@ class Whatsapp extends Trigger {
             },
         };
 
-        return axios.post(endpoint, payload, {
+        return httpPost(endpoint, payload, {
             headers: {
                 Authorization: `Bearer ${this.configuration.token}`,
                 'Content-Type': 'application/json',

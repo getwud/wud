@@ -2,9 +2,10 @@
 import Githubactions from './Githubactions';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({ status: 204 }),
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({ status: 204 }),
 }));
 
 describe('Githubactions Trigger', () => {
@@ -67,7 +68,6 @@ describe('Githubactions Trigger', () => {
     });
 
     test('should send repository_dispatch event with correct headers and payload in simple mode', async () => {
-        const { default: axios } = await import('axios');
         githubactions.configuration = {
             owner: 'myorg',
             repo: 'myrepo',
@@ -92,7 +92,7 @@ describe('Githubactions Trigger', () => {
             .mockReturnValue('Update ready');
 
         await githubactions.trigger(container);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.github.com/repos/myorg/myrepo/dispatches',
             {
                 event_type: 'wud-update',
@@ -121,7 +121,6 @@ describe('Githubactions Trigger', () => {
     });
 
     test('should send repository_dispatch event with correct payload in batch mode', async () => {
-        const { default: axios } = await import('axios');
         githubactions.configuration = {
             owner: 'myorg',
             repo: 'myrepo',
@@ -145,7 +144,7 @@ describe('Githubactions Trigger', () => {
             .mockReturnValue('web updated');
 
         await githubactions.triggerBatch(containers);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.github.com/repos/myorg/myrepo/dispatches',
             {
                 event_type: 'wud-update',

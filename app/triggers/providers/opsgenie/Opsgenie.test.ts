@@ -2,9 +2,10 @@
 import Opsgenie from './Opsgenie';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({ data: {} }),
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({ data: {} }),
 }));
 
 describe('Opsgenie Trigger', () => {
@@ -63,7 +64,6 @@ describe('Opsgenie Trigger', () => {
     });
 
     test('should send alert to EU endpoint when region is eu', async () => {
-        const { default: axios } = await import('axios');
         opsgenie.configuration = {
             apikey: 'eb48f654-xxxx-xxxx-xxxx-xxxxxxx',
             region: 'eu',
@@ -78,7 +78,7 @@ describe('Opsgenie Trigger', () => {
         };
 
         await opsgenie.sendAlert('New version', 'Details', container);
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.eu.opsgenie.com/v2/alerts',
             {
                 message: 'New version',
@@ -103,7 +103,6 @@ describe('Opsgenie Trigger', () => {
     });
 
     test('should send alert to US endpoint when region is us', async () => {
-        const { default: axios } = await import('axios');
         opsgenie.configuration = {
             apikey: 'eb48f654-xxxx-xxxx-xxxx-xxxxxxx',
             region: 'us',
@@ -112,7 +111,7 @@ describe('Opsgenie Trigger', () => {
         };
 
         await opsgenie.sendAlert('Batch update', 'Details');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.opsgenie.com/v2/alerts',
             {
                 message: 'Batch update',

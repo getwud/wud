@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 
 import Trigger from '../Trigger';
 
@@ -87,9 +87,10 @@ class Ifttt extends Trigger {
             headers: {
                 'Content-Type': 'application/json',
             },
-            data: body,
+            body,
+            responseType: 'text',
         };
-        const response = await axios(options);
+        const response = await httpRequest(options);
         return response.data;
     }
 }

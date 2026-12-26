@@ -1,11 +1,13 @@
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import { ValidationError } from 'joi';
 import Gotify, { deepMerge, GotifyMessagePayload } from './Gotify';
 import Trigger, { RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
 
-jest.mock('axios');
-const mockedAxios = axios as unknown as jest.Mock;
+jest.mock('../../../http/client', () => ({
+    httpRequest: jest.fn(),
+}));
+const mockedHttpRequest = httpRequest as unknown as jest.Mock;
 
 describe('Gotify Trigger', () => {
     let gotify: Gotify;
@@ -373,7 +375,7 @@ describe('Gotify Trigger', () => {
     describe('trigger', () => {
         test('should send POST request to Gotify API without extras when not configured', async () => {
             gotify.configuration = configurationValid;
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             const container = {
                 name: 'container1',
@@ -385,21 +387,21 @@ describe('Gotify Trigger', () => {
             } as unknown as Container;
 
             await gotify.trigger(container);
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: 'New tag found for container container1',
                     message:
                         'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
                     priority: 2,
                 },
             });
-            const callArg = mockedAxios.mock.calls[0][0]
-                .data as GotifyMessagePayload;
+            const callArg = mockedHttpRequest.mock.calls[0][0]
+                .body as GotifyMessagePayload;
             expect(callArg.extras).toBeUndefined();
         });
 
@@ -408,20 +410,20 @@ describe('Gotify Trigger', () => {
                 ...configurationValid,
                 url: 'http://xxx.com///',
             };
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             await gotify.sendMessage({
                 title: 'Test',
                 message: 'Body',
             });
 
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: 'Test',
                     message: 'Body',
                 },
@@ -437,7 +439,7 @@ describe('Gotify Trigger', () => {
                     },
                 },
             };
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             const container = {
                 name: 'container1',
@@ -456,13 +458,13 @@ describe('Gotify Trigger', () => {
             } as unknown as Container;
 
             await gotify.trigger(container);
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: 'New tag found for container container1',
                     message:
                         'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
@@ -498,7 +500,7 @@ describe('Gotify Trigger', () => {
     describe('triggerBatch', () => {
         test('should send batch notification without extras', async () => {
             gotify.configuration = configurationValid;
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             const containers = [
                 {
@@ -521,20 +523,20 @@ describe('Gotify Trigger', () => {
 
             await gotify.triggerBatch(containers);
 
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: '2 updates available',
                     message: expect.any(String),
                     priority: 2,
                 },
             });
-            const callArg = mockedAxios.mock.calls[0][0]
-                .data as GotifyMessagePayload;
+            const callArg = mockedHttpRequest.mock.calls[0][0]
+                .body as GotifyMessagePayload;
             expect(callArg.extras).toBeUndefined();
         });
 
@@ -545,7 +547,7 @@ describe('Gotify Trigger', () => {
                     'client::display': { contentType: 'text/markdown' },
                 },
             };
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             const containers = [
                 {
@@ -560,13 +562,13 @@ describe('Gotify Trigger', () => {
 
             await gotify.triggerBatch(containers);
 
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: '1 updates available',
                     message: expect.any(String),
                     priority: 2,
@@ -589,7 +591,7 @@ describe('Gotify Trigger', () => {
                 rollbacktitle: 'Rollback ${name}',
                 rollbackbody: 'Rollback body for ${name}',
             };
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             const rollbackReport: RollbackReport = {
                 scope: 'container',
@@ -603,20 +605,20 @@ describe('Gotify Trigger', () => {
 
             await gotify.triggerRollback(rollbackReport);
 
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: 'Rollback app-web',
                     message: 'Rollback body for app-web',
                     priority: 2,
                 },
             });
-            const callArg = mockedAxios.mock.calls[0][0]
-                .data as GotifyMessagePayload;
+            const callArg = mockedHttpRequest.mock.calls[0][0]
+                .body as GotifyMessagePayload;
             expect(callArg.extras).toBeUndefined();
         });
 
@@ -629,7 +631,7 @@ describe('Gotify Trigger', () => {
                     'client::display': { contentType: 'text/markdown' },
                 },
             };
-            mockedAxios.mockResolvedValue({ data: {} });
+            mockedHttpRequest.mockResolvedValue({ data: {} });
 
             const rollbackReport: RollbackReport = {
                 scope: 'container',
@@ -647,13 +649,13 @@ describe('Gotify Trigger', () => {
 
             await gotify.triggerRollback(rollbackReport);
 
-            expect(mockedAxios).toHaveBeenCalledWith({
+            expect(mockedHttpRequest).toHaveBeenCalledWith({
                 method: 'POST',
                 url: 'http://xxx.com/message',
                 headers: {
                     'X-Gotify-Key': 'xxx',
                 },
-                data: {
+                body: {
                     title: 'Rollback app-web',
                     message: 'Rollback body for app-web',
                     priority: 2,

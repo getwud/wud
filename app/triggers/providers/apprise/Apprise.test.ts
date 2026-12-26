@@ -1,8 +1,10 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => ({
+    httpRequest: jest.fn(),
+}));
 import Apprise from './Apprise';
 import Trigger from '../Trigger';
 
@@ -85,10 +87,10 @@ test('trigger should send POST http request to notify endpoint', async () => {
             semverDiff: 'major',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await apprise.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             urls: 'maito://user:pass@gmail.com',
             title: 'New tag found for container container1',
             body: 'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
@@ -112,11 +114,11 @@ test('trigger should use config and tag when configured', async () => {
         name: 'test',
         updateKind: { kind: 'tag', localValue: '1.0', remoteValue: '2.0' },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await apprise.trigger(container);
 
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             title: expect.any(String),
             body: expect.any(String),
             format: 'text',
@@ -139,11 +141,11 @@ test('trigger should use config without tag', async () => {
         name: 'test',
         updateKind: { kind: 'tag', localValue: '1.0', remoteValue: '2.0' },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await apprise.trigger(container);
 
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             title: expect.any(String),
             body: expect.any(String),
             format: 'text',
@@ -172,11 +174,11 @@ test('triggerBatch should send batch notification', async () => {
         },
     ];
 
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await apprise.triggerBatch(containers);
 
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             urls: 'mailto://test@example.com',
             title: expect.any(String),
             body: expect.any(String),
@@ -207,11 +209,11 @@ test('triggerBatch should use config and tag when configured', async () => {
         },
     ];
 
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await apprise.triggerBatch(containers);
 
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             tag: 'mytag',
             title: expect.any(String),
             body: expect.any(String),
@@ -241,11 +243,11 @@ test('triggerBatch should use config without tag', async () => {
         },
     ];
 
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await apprise.triggerBatch(containers);
 
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             title: expect.any(String),
             body: expect.any(String),
             format: 'text',
@@ -326,7 +328,7 @@ test('maskConfiguration should handle undefined url safely', async () => {
 
 test('triggerRollback should post the rollback report to Apprise', async () => {
     apprise.configuration = configurationValid;
-    axios.mockResolvedValue({ data: 'ok' });
+    httpRequest.mockResolvedValue({ data: 'ok' });
 
     const report = {
         scope: 'container',
@@ -339,11 +341,11 @@ test('triggerRollback should post the rollback report to Apprise', async () => {
 
     await apprise.triggerRollback(report);
 
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
             method: 'POST',
             url: 'http://xxx.com/notify',
-            data: expect.objectContaining({ type: 'warning' }),
+            body: expect.objectContaining({ type: 'warning' }),
         }),
     );
 });

@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import Trigger, { RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
 
@@ -91,13 +91,13 @@ class Gotify extends Trigger {
      */
     async sendMessage(payload: GotifyMessagePayload): Promise<void> {
         const baseUrl = (this.configuration.url as string).replace(/\/+$/, '');
-        await axios({
+        await httpRequest({
             method: 'POST',
             url: `${baseUrl}/message`,
             headers: {
                 'X-Gotify-Key': this.configuration.token as string,
             },
-            data: payload,
+            body: payload,
         });
     }
 
