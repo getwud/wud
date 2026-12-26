@@ -1,4 +1,3 @@
-import { byString, byValues } from 'sort-es';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import logger from '../log';
 import * as schema from './db/schema';
@@ -743,14 +742,12 @@ export function getContainers(query: Record<string, any> = {}): Container[] {
     }
 
     return containerList.sort(
-        byValues([
-            [(container: Container) => container.watcher, byString()],
-            [(container: Container) => container.name, byString()],
-            [
-                (container: Container) => container.image?.tag?.value ?? '',
-                byString(),
-            ],
-        ]),
+        (a, b) =>
+            a.watcher.localeCompare(b.watcher) ||
+            a.name.localeCompare(b.name) ||
+            (a.image?.tag?.value ?? '').localeCompare(
+                b.image?.tag?.value ?? '',
+            ),
     );
 }
 

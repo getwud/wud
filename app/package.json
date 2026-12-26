@@ -6,7 +6,7 @@
     "scripts": {
         "build": "tsc -p tsconfig.build.json && npm run copy:openapi",
         "copy:openapi": "node -e \"const fs=require('fs'); fs.mkdirSync('dist/api', {recursive: true}); fs.copyFileSync('api/openapi.yaml', 'dist/api/openapi.yaml')\"",
-        "start": "nodemon --exec tsx index.ts | pino-pretty",
+        "start": "tsx watch index.ts | pino-pretty",
         "doc": ".docsify serve ./docs",
         "format": "prettier --write .",
         "lint:fix": "prettier --write . && eslint '**/*.ts'",
@@ -23,7 +23,6 @@
         "@nats-io/transport-node": "^3.5.0",
         "@platformatic/kafka": "^2.24.0",
         "@prometheus-io/client": "^0.16.1",
-        "@slack/web-api": "^8.10.0",
         "@xmpp/client": "^0.14.0",
         "amqplib": "^2.4.4",
         "axios": "^1.23.0",
@@ -47,7 +46,6 @@
         "proxy-from-env": "^2.1.0",
         "semver": "^7.8.6",
         "socks-proxy-agent": "^8.0.5",
-        "sort-es": "^1.7.18",
         "swagger-ui-express": "^5.0.1",
         "yaml": "^2.9.1"
     },
@@ -71,8 +69,6 @@
         "eslint-plugin-jest": "^29.18.3",
         "eslint-plugin-prettier": "^5.5.7",
         "jest": "^30.5.2",
-        "jiti": "^2.7.0",
-        "nodemon": "^3.1.14",
         "prettier": "^3.10.3",
         "supertest": "^7.3.2",
         "ts-jest": "^29.4.15",

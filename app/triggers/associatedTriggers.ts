@@ -1,4 +1,3 @@
-import { byValues, byString } from 'sort-es';
 import * as registry from '../registry';
 import { Container } from '../model/container';
 import Trigger from './providers/Trigger';
@@ -152,9 +151,6 @@ export function sortTriggersByTypeAndName<
     T extends { type: string; name: string },
 >(triggers: T[]): T[] {
     return [...triggers].sort(
-        byValues([
-            [(trigger: T) => trigger.type, byString()],
-            [(trigger: T) => trigger.name, byString()],
-        ]),
+        (a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
     );
 }

@@ -1,5 +1,4 @@
 import joi from 'joi';
-import { byString, byValues } from 'sort-es';
 import { mapComponentsToList } from '../api/component';
 import { McpMode } from '../configuration';
 import logger from '../log';
@@ -142,10 +141,8 @@ export function listFormattedTriggers(): FormattedTriggerItem[] {
             };
         })
         .sort(
-            byValues([
-                [(x: FormattedTriggerItem) => x.type, byString()],
-                [(x: FormattedTriggerItem) => x.name, byString()],
-            ]),
+            (a, b) =>
+                a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
         );
 }
 
