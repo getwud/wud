@@ -1,9 +1,7 @@
 import fs from 'fs';
-import https from 'https';
 import cron from 'node-cron';
 import { cronExpressionSchema } from '../../cron';
-import axios, { AxiosInstance } from 'axios';
-import { setupAxiosProxy } from '../../../http/proxy';
+import { HttpResponse, HttpTlsOptions, httpGet } from '../../../http/client';
 import parse from '../../../model/imageRef';
 import { Logger } from 'pino';
 import {
@@ -271,11 +269,15 @@ function pruneOldContainers(
  * Watches Nomad jobs and task groups running container images (Docker, Podman)
  * and reports update availability using the WUD pipeline.
  */
+export interface NomadApiClient {
+    get<T = unknown>(url: string): Promise<HttpResponse<T>>;
+}
+
 export class Nomad extends Watcher {
     public configuration: NomadWatcherConfiguration =
         {} as NomadWatcherConfiguration;
 
-    public apiClient!: AxiosInstance;
+    public apiClient!: NomadApiClient;
     public watchCron: any;
     public watchCronTimeout: any;
 
@@ -367,13 +369,13 @@ export class Nomad extends Watcher {
     }
 
     initApiClient() {
-        let httpsAgent: https.Agent | undefined;
+        let tls: HttpTlsOptions | undefined;
         if (
             this.configuration.cafile ||
             this.configuration.certfile ||
             this.configuration.keyfile
         ) {
-            httpsAgent = new https.Agent({
+            tls = {
                 ca: this.configuration.cafile
                     ? fs.readFileSync(this.configuration.cafile)
                     : undefined,
@@ -384,7 +386,7 @@ export class Nomad extends Watcher {
                     ? fs.readFileSync(this.configuration.keyfile)
                     : undefined,
                 rejectUnauthorized: true,
-            });
+            };
         }
 
         const headers: Record<string, string> = {};
@@ -392,13 +394,16 @@ export class Nomad extends Watcher {
             headers['X-Nomad-Token'] = this.configuration.token;
         }
 
-        this.apiClient = axios.create({
-            baseURL: this.configuration.url.replace(/\/$/, ''),
-            headers,
-            httpsAgent,
-            timeout: 10000,
-        });
-        setupAxiosProxy(this.apiClient);
+        const baseURL = this.configuration.url.replace(/\/$/, '');
+        this.apiClient = {
+            get: <T = unknown>(url: string) =>
+                httpGet<T>(url, {
+                    baseURL,
+                    headers,
+                    tls,
+                    timeout: 10000,
+                }),
+        };
     }
 
     async deregisterComponent() {
@@ -1258,14 +1263,15 @@ export class Nomad extends Watcher {
 
     async getClusterArchitecture(): Promise<string> {
         try {
-            const response = await this.apiClient.get('/v1/nodes');
+            const response =
+                await this.apiClient.get<Array<{ ID?: string }>>('/v1/nodes');
             const nodes = response.data || [];
             if (Array.isArray(nodes) && nodes.length > 0) {
                 const firstNodeId = nodes[0].ID;
                 if (firstNodeId) {
-                    const nodeDetails = await this.apiClient.get(
-                        `/v1/node/${encodeURIComponent(firstNodeId)}`,
-                    );
+                    const nodeDetails = await this.apiClient.get<{
+                        Attributes?: Record<string, string>;
+                    }>(`/v1/node/${encodeURIComponent(firstNodeId)}`);
                     const arch = nodeDetails.data?.Attributes?.['kernel.arch'];
                     if (arch) {
                         if (arch === 'x86_64' || arch === 'amd64')
