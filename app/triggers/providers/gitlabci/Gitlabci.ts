@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
@@ -94,7 +94,7 @@ class Gitlabci extends Trigger {
             variables,
         };
 
-        return axios.post(endpoint, payload, {
+        return httpPost(endpoint, payload, {
             headers: {
                 'Content-Type': 'application/json',
             },

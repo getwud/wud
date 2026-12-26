@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpGet } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -91,7 +91,7 @@ class Uptimekuma extends Trigger {
      * @returns {Promise<*>}
      */
     async sendPush(msg) {
-        return axios.get(this.configuration.url, {
+        return httpGet(this.configuration.url, {
             params: {
                 status: this.configuration.status,
                 msg: msg.substring(0, 200), // Kuma displays short status messages nicely

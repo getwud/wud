@@ -2,9 +2,10 @@
 import Rocketchat from './Rocketchat';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({ data: {} }),
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({ data: {} }),
 }));
 
 describe('Rocketchat Trigger', () => {
@@ -85,7 +86,6 @@ describe('Rocketchat Trigger', () => {
     // boilerplate tests removed in favor of testTriggerProvider
 
     test('should send message with correct data', async () => {
-        const { default: axios } = await import('axios');
         rocketchat.configuration = {
             url: 'https://open.rocket.chat',
             user: { id: 'jDdn8oh9BfJKnWdDY' },
@@ -94,7 +94,7 @@ describe('Rocketchat Trigger', () => {
         };
 
         await rocketchat.postMessage('Test message');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://open.rocket.chat/api/v1/chat.postMessage',
             {
                 channel: '#general',

@@ -1,4 +1,4 @@
-import axios, { AxiosRequestConfig } from 'axios';
+import { HttpRequestOptions, httpRequest } from '../../../http/client';
 import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
 import { Container } from '../../../model/container';
 
@@ -209,13 +209,13 @@ class Ntfy extends Trigger {
      * @returns {Promise<unknown>}
      */
     async sendHttpRequest(body: NtfyMessageBody): Promise<unknown> {
-        const options: AxiosRequestConfig = {
+        const options: HttpRequestOptions = {
             method: 'POST',
-            url: this.configuration.url,
+            url: this.configuration.url!,
             headers: {
                 'Content-Type': 'application/json',
             },
-            data: body,
+            body,
         };
         if (
             this.configuration.auth &&
@@ -233,7 +233,7 @@ class Ntfy extends Trigger {
                 Authorization: `Bearer ${this.configuration.auth.token}`,
             };
         }
-        const response = await axios(options);
+        const response = await httpRequest(options);
         return response.data;
     }
 }

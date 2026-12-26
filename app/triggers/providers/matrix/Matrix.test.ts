@@ -2,9 +2,10 @@
 import Matrix from './Matrix';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    put: jest.fn().mockResolvedValue({ data: { event_id: '$event123' } }),
+import { httpPut } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPut: jest.fn().mockResolvedValue({ data: { event_id: '$event123' } }),
 }));
 
 describe('Matrix Trigger', () => {
@@ -64,7 +65,6 @@ describe('Matrix Trigger', () => {
     });
 
     test('should send message with correct endpoint, headers and payload', async () => {
-        const { default: axios } = await import('axios');
         matrix.configuration = {
             url: 'https://matrix.example.com',
             roomid: '!myroom:example.com',
@@ -73,7 +73,7 @@ describe('Matrix Trigger', () => {
         };
 
         await matrix.sendMessage('Hello Matrix');
-        expect(axios.put).toHaveBeenCalledWith(
+        expect(httpPut).toHaveBeenCalledWith(
             expect.stringMatching(
                 /^https:\/\/matrix\.example\.com\/_matrix\/client\/v3\/rooms\/!myroom%3Aexample\.com\/send\/m\.room\.message\/wud_\d+_[a-f0-9]+$/,
             ),

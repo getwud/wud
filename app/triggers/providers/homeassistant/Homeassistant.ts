@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -110,7 +110,7 @@ class Homeassistant extends Trigger {
      * @returns {Promise<*>}
      */
     async sendWebhook(payload) {
-        return axios.post(this.configuration.url, payload, {
+        return httpPost(this.configuration.url, payload, {
             headers: {
                 'Content-Type': 'application/json',
             },

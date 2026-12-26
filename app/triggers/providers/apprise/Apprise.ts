@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 
 import Trigger from '../Trigger';
 
@@ -67,9 +67,9 @@ class Apprise extends Trigger {
         const options = {
             method: 'POST',
             url: uri,
-            data,
+            body: data,
         };
-        const response = await axios(options);
+        const response = await httpRequest(options);
         return response.data;
     }
 

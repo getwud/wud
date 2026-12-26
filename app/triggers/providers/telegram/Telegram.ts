@@ -1,9 +1,7 @@
-import axios from 'axios';
-import { HttpsProxyAgent } from 'https-proxy-agent';
-import { SocksProxyAgent } from 'socks-proxy-agent';
 import { Container } from '../../../model/container';
 import { ComponentConfiguration } from '../../../registry/Component';
 import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
+import { httpPost, isHttpError } from '../../../http/client';
 import { maskProxy } from '../../../http/proxy';
 import { escapeTelegramHtml, formatTelegramHtmlBold } from './html';
 
@@ -31,20 +29,8 @@ interface TelegramErrorResponse {
     description?: string;
 }
 
-function createProxyAgent(proxyUrl: string) {
-    const { protocol } = new URL(proxyUrl);
-    if (protocol.startsWith('socks')) {
-        return new SocksProxyAgent(proxyUrl);
-    }
-    if (protocol === 'http:' || protocol === 'https:') {
-        return new HttpsProxyAgent(proxyUrl);
-    }
-    throw new Error(`Unsupported proxy protocol (${protocol}) for proxy url`);
-}
-
 class Telegram extends Trigger {
     public configuration: TelegramConfiguration = {};
-    private proxyAgent?: ReturnType<typeof createProxyAgent>;
 
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -101,12 +87,6 @@ class Telegram extends Trigger {
             chatid: Telegram.mask(this.configuration.chatid),
             proxy: maskProxy(this.configuration.proxy),
         };
-    }
-
-    async initTrigger() {
-        this.proxyAgent = this.configuration.proxy
-            ? createProxyAgent(this.configuration.proxy)
-            : undefined;
     }
 
     private getMessageThreadId(
@@ -214,16 +194,12 @@ class Telegram extends Trigger {
         if (this.configuration.disablelinkpreview === true) {
             message.link_preview_options = { is_disabled: true };
         }
-        const requestConfig = this.proxyAgent
-            ? {
-                  httpAgent: this.proxyAgent,
-                  httpsAgent: this.proxyAgent,
-                  proxy: false as const,
-              }
+        const requestConfig = this.configuration.proxy
+            ? { proxy: this.configuration.proxy }
             : undefined;
 
         try {
-            const response = await axios.post(
+            const response = await httpPost(
                 `https://api.telegram.org/bot${this.configuration.bottoken}/sendMessage`,
                 message,
                 requestConfig,
@@ -236,10 +212,15 @@ class Telegram extends Trigger {
             }
         } catch (error: unknown) {
             if (
-                axios.isAxiosError<TelegramErrorResponse>(error) &&
-                error.response?.data?.description
+                isHttpError(error) &&
+                typeof error.data === 'object' &&
+                error.data !== null &&
+                'description' in error.data &&
+                typeof (error.data as TelegramErrorResponse).description ===
+                    'string'
             ) {
-                const description = error.response.data.description;
+                const description = (error.data as TelegramErrorResponse)
+                    .description!;
                 this.log.error(
                     `Failed to send message to Telegram: ${description}`,
                 );

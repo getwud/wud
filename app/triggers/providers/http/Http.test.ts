@@ -1,8 +1,10 @@
 // @ts-nocheck
 import Http from './Http';
+import { httpRequest } from '../../../http/client';
 
-// Mock axios
-jest.mock('axios', () => jest.fn());
+jest.mock('../../../http/client', () => ({
+    httpRequest: jest.fn(),
+}));
 
 describe('HTTP Trigger', () => {
     let http;
@@ -69,40 +71,37 @@ describe('HTTP Trigger', () => {
     });
 
     test('should trigger with container', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await http.register('trigger', 'http', 'test', {
             url: 'https://example.com/webhook',
         });
         const container = { name: 'test' };
 
         await http.trigger(container);
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'POST',
             url: 'https://example.com/webhook',
-            data: container,
+            body: container,
         });
     });
 
     test('should trigger batch with containers', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await http.register('trigger', 'http', 'test', {
             url: 'https://example.com/webhook',
         });
         const containers = [{ name: 'test1' }, { name: 'test2' }];
 
         await http.triggerBatch(containers);
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'POST',
             url: 'https://example.com/webhook',
-            data: containers,
+            body: containers,
         });
     });
 
     test('should use GET method with query string', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await http.register('trigger', 'http', 'test', {
             url: 'https://example.com/webhook',
             method: 'GET',
@@ -110,7 +109,7 @@ describe('HTTP Trigger', () => {
         const container = { name: 'test' };
 
         await http.trigger(container);
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'GET',
             url: 'https://example.com/webhook',
             params: container,
@@ -118,8 +117,7 @@ describe('HTTP Trigger', () => {
     });
 
     test('should use BASIC auth', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await http.register('trigger', 'http', 'test', {
             url: 'https://example.com/webhook',
             auth: { type: 'BASIC', user: 'user', password: 'pass' },
@@ -127,17 +125,16 @@ describe('HTTP Trigger', () => {
         const container = { name: 'test' };
 
         await http.trigger(container);
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'POST',
             url: 'https://example.com/webhook',
-            data: container,
+            body: container,
             auth: { username: 'user', password: 'pass' },
         });
     });
 
     test('should use BEARER auth', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await http.register('trigger', 'http', 'test', {
             url: 'https://example.com/webhook',
             auth: { type: 'BEARER', bearer: 'token' },
@@ -145,17 +142,16 @@ describe('HTTP Trigger', () => {
         const container = { name: 'test' };
 
         await http.trigger(container);
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'POST',
             url: 'https://example.com/webhook',
-            data: container,
+            body: container,
             headers: { Authorization: 'Bearer token' },
         });
     });
 
     test('should use proxy', async () => {
-        const { default: axios } = await import('axios');
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await http.register('trigger', 'http', 'test', {
             url: 'https://example.com/webhook',
             proxy: 'http://proxy:8080',
@@ -163,18 +159,18 @@ describe('HTTP Trigger', () => {
         const container = { name: 'test' };
 
         await http.trigger(container);
-        expect(axios).toHaveBeenCalledWith({
+        expect(httpRequest).toHaveBeenCalledWith({
             method: 'POST',
             url: 'https://example.com/webhook',
-            data: container,
-            proxy: { host: 'proxy', port: 8080 },
+            body: container,
+            proxy: 'http://proxy:8080',
         });
     });
 });
 
 describe('triggerRollback', () => {
     test('should send the rollback report as the request body', async () => {
-        const axios = require('axios');
+        httpRequest.mockResolvedValue({ data: {} });
         const http = new Http();
         http.configuration = {
             url: 'https://example.com/webhook',
@@ -188,11 +184,11 @@ describe('triggerRollback', () => {
 
         await http.triggerRollback(report);
 
-        expect(axios).toHaveBeenCalledWith(
+        expect(httpRequest).toHaveBeenCalledWith(
             expect.objectContaining({
                 method: 'POST',
                 url: 'https://example.com/webhook',
-                data: report,
+                body: report,
             }),
         );
     });

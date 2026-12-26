@@ -2,9 +2,10 @@
 import Prowl from './Prowl';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest
         .fn()
         .mockResolvedValue({ data: '<success code="200" remaining="999" />' }),
 }));
@@ -62,7 +63,6 @@ describe('Prowl Trigger', () => {
     });
 
     test('should send push notification via POST with encoded parameters', async () => {
-        const { default: axios } = await import('axios');
         prowl.configuration = {
             apikey: 'abcdef1234567890abcdef1234567890abcdef12',
             priority: 1,
@@ -77,19 +77,19 @@ describe('Prowl Trigger', () => {
             'Container nginx updated',
             'https://fallback.com',
         );
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.prowlapp.com/publicapi/add',
             'apikey=abcdef1234567890abcdef1234567890abcdef12&priority=1&application=WUD&event=New+update&description=Container+nginx+updated&url=https%3A%2F%2Fexample.com%2Fapp&providerkey=provider_key',
             {
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded',
                 },
+                responseType: 'text',
             },
         );
     });
 
     test('should fallback to link when openurl is not set', async () => {
-        const { default: axios } = await import('axios');
         prowl.configuration = {
             apikey: 'abcdef1234567890abcdef1234567890abcdef12',
             priority: 0,
@@ -102,13 +102,14 @@ describe('Prowl Trigger', () => {
             'Container nginx updated',
             'https://registry.hub.docker.com',
         );
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://api.prowlapp.com/publicapi/add',
             'apikey=abcdef1234567890abcdef1234567890abcdef12&priority=0&application=WUD&event=New+update&description=Container+nginx+updated&url=https%3A%2F%2Fregistry.hub.docker.com',
             {
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded',
                 },
+                responseType: 'text',
             },
         );
     });

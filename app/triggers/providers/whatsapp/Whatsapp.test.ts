@@ -2,9 +2,10 @@
 import Whatsapp from './Whatsapp';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({
         data: {
             messaging_product: 'whatsapp',
             contacts: [{ input: '123456789', wa_id: '123456789' }],
@@ -74,7 +75,6 @@ describe('Whatsapp Trigger', () => {
     });
 
     test('should send message to Graph API messages endpoint with Bearer token', async () => {
-        const { default: axios } = await import('axios');
         whatsapp.configuration = {
             phonenumberid: '109876543210',
             token: 'EAAXxX...secrettoken',
@@ -83,7 +83,7 @@ describe('Whatsapp Trigger', () => {
         };
 
         await whatsapp.sendMessage('Docker update alert');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'https://graph.facebook.com/v19.0/109876543210/messages',
             {
                 messaging_product: 'whatsapp',

@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 const OPSGENIE_ENDPOINTS = {
@@ -121,7 +121,7 @@ class Opsgenie extends Trigger {
             };
         }
 
-        return axios.post(endpoint, payload, {
+        return httpPost(endpoint, payload, {
             headers: {
                 Authorization: `GenieKey ${this.configuration.apikey}`,
                 'Content-Type': 'application/json',

@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import type Dockerode from 'dockerode';
 import Trigger from '../Trigger';
 import { ComponentConfiguration } from '../../../registry/Component';
@@ -184,7 +184,7 @@ class Nomad extends Trigger {
             `Restart Nomad allocation ${allocId}${body.TaskName ? ` (task ${body.TaskName})` : ''}`,
         );
         try {
-            await axios.post(
+            await httpPost(
                 `${this.configuration.address}/v1/client/allocation/${encodeURIComponent(allocId)}/restart`,
                 body,
                 { headers },

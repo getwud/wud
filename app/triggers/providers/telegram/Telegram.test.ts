@@ -1,23 +1,18 @@
-import axios from 'axios';
-import { HttpsProxyAgent } from 'https-proxy-agent';
 import { ValidationError } from 'joi';
-import { SocksProxyAgent } from 'socks-proxy-agent';
 import { Container } from '../../../model/container';
+import { HttpError, httpPost } from '../../../http/client';
 import Telegram from './Telegram';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-jest.mock('axios', () => ({
-    post: jest.fn(),
-    isAxiosError: (error: unknown): boolean =>
-        Boolean(
-            error &&
-            typeof error === 'object' &&
-            'isAxiosError' in error &&
-            (error as { isAxiosError: boolean }).isAxiosError === true,
-        ),
-}));
+jest.mock('../../../http/client', () => {
+    const actual = jest.requireActual('../../../http/client');
+    return {
+        ...actual,
+        httpPost: jest.fn(),
+    };
+});
 
-const mockedPost = axios.post as jest.MockedFunction<typeof axios.post>;
+const mockedPost = httpPost as jest.MockedFunction<typeof httpPost>;
 const emptyContainer = {} as Container;
 
 const telegram = new Telegram();
@@ -45,8 +40,12 @@ testTriggerProvider(Telegram, configurationValid);
 beforeEach(async () => {
     jest.restoreAllMocks();
     mockedPost.mockReset();
-    mockedPost.mockResolvedValue({ status: 200, data: {} } as any);
-    (telegram as any).proxyAgent = undefined;
+    mockedPost.mockResolvedValue({
+        status: 200,
+        headers: new Headers(),
+        data: {},
+        url: 'https://api.telegram.org/bottoken/sendMessage',
+    });
     telegram.configuration = { ...configurationValid };
     telegram.name = undefined as any;
 });
@@ -101,23 +100,22 @@ test('maskConfiguration should mask only the proxy password', async () => {
 });
 
 test.each([
-    { proxy: 'socks5://user:pass@host:1080', agentType: SocksProxyAgent },
-    { proxy: 'socks://user:pass@host:1080', agentType: SocksProxyAgent },
-    { proxy: 'http://user:pass@host:8118', agentType: HttpsProxyAgent },
-    { proxy: 'https://user:pass@host:8118', agentType: HttpsProxyAgent },
-])(
-    'initTrigger should build a proxy agent for %s',
-    async ({ proxy, agentType }) => {
-        telegram.configuration = { ...configurationValid, proxy };
-        await telegram.initTrigger();
-        expect((telegram as any).proxyAgent).toBeInstanceOf(agentType);
-    },
-);
-
-test('initTrigger should not set a proxy agent when proxy is not configured', async () => {
-    telegram.configuration = { ...configurationValid };
-    await telegram.initTrigger();
-    expect((telegram as any).proxyAgent).toBeUndefined();
+    'socks5://user:pass@host:1080',
+    'socks://user:pass@host:1080',
+    'http://user:pass@host:8118',
+    'https://user:pass@host:8118',
+])('sendMessage should forward proxy option %s to httpPost', async (proxy) => {
+    telegram.configuration = { ...configurationValid, proxy };
+    await (telegram as any).sendMessage('Test Body');
+    expect(mockedPost).toHaveBeenCalledWith(
+        'https://api.telegram.org/bottoken/sendMessage',
+        {
+            chat_id: configurationValid.chatid,
+            text: 'Test Body',
+            parse_mode: 'MarkdownV2',
+        },
+        { proxy },
+    );
 });
 
 test('should send message with correct text', async () => {
@@ -446,21 +444,19 @@ test('sendMessage should log error when response status is not 2xx', async () =>
 
 test('sendMessage should throw and log detailed Telegram error description when available', async () => {
     telegram.configuration = configurationValid;
-    const axiosError = {
-        isAxiosError: true,
-        name: 'AxiosError',
-        message: 'Request failed with status code 400',
-        response: {
-            status: 400,
-            data: {
-                ok: false,
-                error_code: 400,
-                description:
-                    "Bad Request: can't parse entities: Character '-' is reserved and must be escaped with the preceding '\\'",
-            },
+    const httpError = new HttpError({
+        status: 400,
+        statusText: 'Bad Request',
+        headers: new Headers(),
+        data: {
+            ok: false,
+            error_code: 400,
+            description:
+                "Bad Request: can't parse entities: Character '-' is reserved and must be escaped with the preceding '\\'",
         },
-    };
-    mockedPost.mockRejectedValueOnce(axiosError);
+        url: 'https://api.telegram.org/bottoken/sendMessage',
+    });
+    mockedPost.mockRejectedValueOnce(httpError);
     const logErrorSpy = jest.spyOn((telegram as any).log, 'error');
 
     await expect((telegram as any).sendMessage('test')).rejects.toThrow(
@@ -488,7 +484,6 @@ test('sendMessage should call the Telegram API with proxy settings when configur
         proxy: 'http://user:pass@host:8118',
     };
 
-    await telegram.initTrigger();
     await (telegram as any).sendMessage('Test Body');
 
     expect(mockedPost).toHaveBeenCalledWith(
@@ -498,11 +493,9 @@ test('sendMessage should call the Telegram API with proxy settings when configur
             text: 'Test Body',
             parse_mode: 'MarkdownV2',
         },
-        expect.objectContaining({
-            proxy: false,
-            httpAgent: expect.any(HttpsProxyAgent),
-            httpsAgent: expect.any(HttpsProxyAgent),
-        }),
+        {
+            proxy: 'http://user:pass@host:8118',
+        },
     );
 });
 

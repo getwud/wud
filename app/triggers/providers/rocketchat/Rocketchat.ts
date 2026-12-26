@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -126,7 +126,7 @@ class Rocketchat extends Trigger {
         const data = this.buildMessageBody(text);
         const options = this.buildRequestOptions();
 
-        return axios.post(
+        return httpPost(
             `${this.configuration.url}/api/v1/chat.postMessage`,
             data,
             options,

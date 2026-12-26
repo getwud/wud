@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -114,7 +114,7 @@ class Zulip extends Trigger {
             `${this.configuration.botemail}:${this.configuration.apikey}`,
         ).toString('base64');
 
-        return axios.post(
+        return httpPost(
             `${this.configuration.url}/api/v1/messages`,
             params.toString(),
             {

@@ -2,9 +2,10 @@
 import Signal from './Signal';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    post: jest.fn().mockResolvedValue({ data: { timestamp: 123456789 } }),
+import { httpPost } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpPost: jest.fn().mockResolvedValue({ data: { timestamp: 123456789 } }),
 }));
 
 describe('Signal Trigger', () => {
@@ -69,7 +70,6 @@ describe('Signal Trigger', () => {
     });
 
     test('should send message to /v2/send with Authorization header and split recipients', async () => {
-        const { default: axios } = await import('axios');
         signal.configuration = {
             url: 'http://signal-cli:8080',
             number: '+1234567890',
@@ -78,7 +78,7 @@ describe('Signal Trigger', () => {
         };
 
         await signal.sendMessage('New image available');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'http://signal-cli:8080/v2/send',
             {
                 message: 'New image available',
@@ -95,7 +95,6 @@ describe('Signal Trigger', () => {
     });
 
     test('should send message without Authorization header when apikey is not set', async () => {
-        const { default: axios } = await import('axios');
         signal.configuration = {
             url: 'http://signal-cli:8080',
             number: '+1234567890',
@@ -103,7 +102,7 @@ describe('Signal Trigger', () => {
         };
 
         await signal.sendMessage('New image available');
-        expect(axios.post).toHaveBeenCalledWith(
+        expect(httpPost).toHaveBeenCalledWith(
             'http://signal-cli:8080/v2/send',
             {
                 message: 'New image available',

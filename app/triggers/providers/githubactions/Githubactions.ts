@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 const DEFAULT_GITHUB_API = 'https://api.github.com';
@@ -99,7 +99,7 @@ class Githubactions extends Trigger {
     async sendDispatch(payload) {
         const endpoint = `${this.configuration.url}/repos/${encodeURIComponent(this.configuration.owner)}/${encodeURIComponent(this.configuration.repo)}/dispatches`;
 
-        return axios.post(endpoint, payload, {
+        return httpPost(endpoint, payload, {
             headers: {
                 Authorization: `Bearer ${this.configuration.token}`,
                 Accept: 'application/vnd.github+json',

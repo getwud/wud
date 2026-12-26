@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 
 import Trigger from '../Trigger';
 
@@ -139,10 +139,10 @@ class Discord extends Trigger {
                 ],
             };
 
-            response = await axios({
+            response = await httpRequest({
                 method: 'POST',
                 url: this.configuration.url,
-                data: body,
+                body,
             });
         }
         return response.data;

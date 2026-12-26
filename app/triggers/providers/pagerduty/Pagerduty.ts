@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 const PAGERDUTY_EVENTS_API = 'https://events.pagerduty.com/v2/enqueue';
@@ -117,7 +117,7 @@ class Pagerduty extends Trigger {
             }
         }
 
-        return axios.post(PAGERDUTY_EVENTS_API, payload, {
+        return httpPost(PAGERDUTY_EVENTS_API, payload, {
             headers: {
                 'Content-Type': 'application/json',
             },

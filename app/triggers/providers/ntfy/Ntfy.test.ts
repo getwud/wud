@@ -1,10 +1,12 @@
 // @ts-nocheck
 import { ValidationError } from 'joi';
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import Ntfy from './Ntfy';
 import Trigger from '../Trigger';
 
-jest.mock('axios');
+jest.mock('../../../http/client', () => ({
+    httpRequest: jest.fn(),
+}));
 
 const ntfy = new Ntfy();
 
@@ -125,10 +127,10 @@ test('trigger should call http client', async () => {
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
             priority: 2,
@@ -157,10 +159,10 @@ test('trigger should use basic auth when configured like that', async () => {
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
             priority: 2,
@@ -190,10 +192,10 @@ test('trigger should use bearer auth when configured like that', async () => {
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
             priority: 2,
@@ -223,10 +225,10 @@ test('trigger should include tags and icon in payload when configured', async ()
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
             priority: 2,
@@ -255,10 +257,10 @@ test('triggerBatch should call http client without tags and icon when not config
             },
         },
     ];
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerBatch(containers);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 '- Container container1 running with tag 1.0.0 can be updated to tag 2.0.0\n',
             priority: 2,
@@ -289,10 +291,10 @@ test('triggerBatch should call http client with tags and icon when configured', 
             },
         },
     ];
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerBatch(containers);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 '- Container container1 running with tag 1.0.0 can be updated to tag 2.0.0\n',
             priority: 2,
@@ -354,11 +356,11 @@ test('trigger should include evaluated click in payload when configured with tem
             link: 'https://github.com/my/repo/releases/v2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-            data: expect.objectContaining({
+            body: expect.objectContaining({
                 click: 'https://github.com/my/repo/releases/v2.0.0',
             }),
         }),
@@ -378,11 +380,11 @@ test('trigger should include static click url in payload when configured', async
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-            data: expect.objectContaining({
+            body: expect.objectContaining({
                 click: 'https://dashboard.example.com',
             }),
         }),
@@ -402,9 +404,9 @@ test('trigger should omit click when template evaluates to empty string', async 
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    const sentData = axios.mock.calls[0][0].data;
+    const sentData = httpRequest.mock.calls[0][0].body;
     expect(sentData.click).toBeUndefined();
 });
 
@@ -426,11 +428,11 @@ test('triggerBatch should include evaluated click in payload when configured', a
     const prevEnv = process.env.WUD_LOG_HOSTNAME;
     try {
         process.env.WUD_LOG_HOSTNAME = 'docker-host';
-        axios.mockResolvedValue({ data: {} });
+        httpRequest.mockResolvedValue({ data: {} });
         await ntfy.triggerBatch(containers);
-        expect(axios).toHaveBeenCalledWith(
+        expect(httpRequest).toHaveBeenCalledWith(
             expect.objectContaining({
-                data: expect.objectContaining({
+                body: expect.objectContaining({
                     click: 'https://docker-host.local/updates',
                 }),
             }),
@@ -460,11 +462,11 @@ test('triggerRollback should include click in payload when configured', async ()
         oldImageRef: 'repo:1.0.0',
         newImageRef: 'repo:2.0.0',
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerRollback(rollbackReport);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-            data: expect.objectContaining({
+            body: expect.objectContaining({
                 click: 'https://rollback-link.example.com',
             }),
         }),
@@ -481,11 +483,11 @@ test('triggerRollback should support static click url without container', async 
         composeFile: 'docker-compose.yml',
         status: 'failed',
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerRollback(rollbackReport);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-            data: expect.objectContaining({
+            body: expect.objectContaining({
                 click: 'https://status.example.com',
             }),
         }),
@@ -550,9 +552,9 @@ test('trigger should omit markdown from payload when disabled', async () => {
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    const sentData = axios.mock.calls[0][0].data;
+    const sentData = httpRequest.mock.calls[0][0].body;
     expect(sentData).not.toHaveProperty('markdown');
 });
 
@@ -569,10 +571,10 @@ test('trigger should include markdown in payload when enabled', async () => {
             remoteValue: '2.0.0',
         },
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.trigger(container);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 'Container container1 running with tag 1.0.0 can be updated to tag 2.0.0',
             priority: 2,
@@ -603,9 +605,9 @@ test('triggerBatch should omit markdown from payload when disabled', async () =>
             },
         },
     ];
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerBatch(containers);
-    const sentData = axios.mock.calls[0][0].data;
+    const sentData = httpRequest.mock.calls[0][0].body;
     expect(sentData).not.toHaveProperty('markdown');
 });
 
@@ -624,10 +626,10 @@ test('triggerBatch should include markdown in payload when enabled', async () =>
             },
         },
     ];
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerBatch(containers);
-    expect(axios).toHaveBeenCalledWith({
-        data: {
+    expect(httpRequest).toHaveBeenCalledWith({
+        body: {
             message:
                 '- Container container1 running with tag 1.0.0 can be updated to tag 2.0.0\n',
             priority: 2,
@@ -658,9 +660,9 @@ test('triggerRollback should omit markdown from payload when disabled', async ()
         oldImageRef: 'repo:1.0.0',
         newImageRef: 'repo:2.0.0',
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerRollback(rollbackReport);
-    const sentData = axios.mock.calls[0][0].data;
+    const sentData = httpRequest.mock.calls[0][0].body;
     expect(sentData).not.toHaveProperty('markdown');
 });
 
@@ -679,11 +681,11 @@ test('triggerRollback should include markdown in payload when enabled', async ()
         oldImageRef: 'repo:1.0.0',
         newImageRef: 'repo:2.0.0',
     };
-    axios.mockResolvedValue({ data: {} });
+    httpRequest.mockResolvedValue({ data: {} });
     await ntfy.triggerRollback(rollbackReport);
-    expect(axios).toHaveBeenCalledWith(
+    expect(httpRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-            data: expect.objectContaining({
+            body: expect.objectContaining({
                 markdown: true,
             }),
         }),

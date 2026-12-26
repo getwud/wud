@@ -2,9 +2,10 @@
 import Uptimekuma from './Uptimekuma';
 import { testTriggerProvider } from '../TriggerTestHelper';
 
-// Mock axios
-jest.mock('axios', () => ({
-    get: jest
+import { httpGet } from '../../../http/client';
+
+jest.mock('../../../http/client', () => ({
+    httpGet: jest
         .fn()
         .mockResolvedValue({ data: { ok: true, msg: 'Successfully pushed' } }),
 }));
@@ -56,14 +57,13 @@ describe('Uptimekuma Trigger', () => {
     });
 
     test('should send GET request to push endpoint with params', async () => {
-        const { default: axios } = await import('axios');
         uptimekuma.configuration = {
             url: 'https://kuma.example.com/api/push/key123456789',
             status: 'up',
         };
 
         await uptimekuma.sendPush('Container nginx updated to 1.25');
-        expect(axios.get).toHaveBeenCalledWith(
+        expect(httpGet).toHaveBeenCalledWith(
             'https://kuma.example.com/api/push/key123456789',
             {
                 params: {
@@ -75,7 +75,6 @@ describe('Uptimekuma Trigger', () => {
     });
 
     test('should use custom msg if configured when triggered', async () => {
-        const { default: axios } = await import('axios');
         uptimekuma.configuration = {
             url: 'https://kuma.example.com/api/push/key123456789',
             status: 'up',
@@ -84,7 +83,7 @@ describe('Uptimekuma Trigger', () => {
 
         const container = { name: 'redis' };
         await uptimekuma.trigger(container);
-        expect(axios.get).toHaveBeenCalledWith(
+        expect(httpGet).toHaveBeenCalledWith(
             'https://kuma.example.com/api/push/key123456789',
             {
                 params: {

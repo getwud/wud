@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpRequest } from '../../../http/client';
 import Trigger, {
     type RollbackReport,
     type TriggerConfiguration,
@@ -183,10 +183,10 @@ class Pushover extends Trigger {
             messageToSend.ttl = this.configuration.ttl;
         }
 
-        const response = await axios({
+        const response = await httpRequest({
             method: 'POST',
             url: PUSHOVER_API_URL,
-            data: messageToSend,
+            body: messageToSend,
         });
         return response.data;
     }

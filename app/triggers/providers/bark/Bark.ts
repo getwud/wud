@@ -1,5 +1,5 @@
 // @ts-nocheck
-import axios from 'axios';
+import { httpPost } from '../../../http/client';
 import Trigger from '../Trigger';
 
 /**
@@ -119,7 +119,7 @@ class Bark extends Trigger {
             payload.url = openUrl;
         }
 
-        return axios.post(`${this.configuration.url}/push`, payload, {
+        return httpPost(`${this.configuration.url}/push`, payload, {
             headers: {
                 'Content-Type': 'application/json',
             },
