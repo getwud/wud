@@ -1,30 +1,29 @@
-import Database from 'better-sqlite3';
-import { drizzle, BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
-import * as schema from './schema';
+import { DatabaseSync } from 'node:sqlite';
+import { drizzle, NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
 import { runMigrations } from './migrations';
 import logger from '../../log';
 
 const log = logger.child({ component: 'store-db' });
 
-let sqliteInstance: Database.Database | undefined;
-let dbInstance: BetterSQLite3Database<typeof schema> | undefined;
+let sqliteInstance: DatabaseSync | undefined;
+let dbInstance: NodeSQLiteDatabase | undefined;
 
 export function initDatabase(dbFilePath: string) {
     log.info(`Initializing SQLite database at ${dbFilePath}`);
-    sqliteInstance = new Database(dbFilePath);
+    sqliteInstance = new DatabaseSync(dbFilePath);
 
     // Optimize performance and enforce integrity
-    sqliteInstance.pragma('journal_mode = WAL');
-    sqliteInstance.pragma('foreign_keys = ON');
+    sqliteInstance.exec('PRAGMA journal_mode = WAL');
+    sqliteInstance.exec('PRAGMA foreign_keys = ON');
 
     // Run pending DDL schema migrations
     runMigrations(sqliteInstance);
 
-    dbInstance = drizzle(sqliteInstance, { schema });
+    dbInstance = drizzle({ client: sqliteInstance });
     return { sqlite: sqliteInstance, db: dbInstance };
 }
 
-export function getDb(): BetterSQLite3Database<typeof schema> {
+export function getDb(): NodeSQLiteDatabase {
     if (!dbInstance) {
         throw new Error(
             'Database is not initialized. Call initDatabase first.',
@@ -33,7 +32,7 @@ export function getDb(): BetterSQLite3Database<typeof schema> {
     return dbInstance;
 }
 
-export function getSqlite(): Database.Database {
+export function getSqlite(): DatabaseSync {
     if (!sqliteInstance) {
         throw new Error('SQLite is not initialized. Call initDatabase first.');
     }

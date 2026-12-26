@@ -261,7 +261,7 @@ export async function deleteSessionsByUserId(
             : userMatchCondition;
 
     const result = db.delete(sessions).where(whereClause).run();
-    return result.changes ?? 0;
+    return Number(result.changes ?? 0);
 }
 
 /**

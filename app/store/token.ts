@@ -171,7 +171,7 @@ export async function deleteTokensByUserId(userId: string): Promise<number> {
         .delete(apiTokens)
         .where(eq(apiTokens.userId, userId))
         .run();
-    const revokedCount = result.changes ?? 0;
+    const revokedCount = Number(result.changes ?? 0);
     log.info(`Revoked ${revokedCount} API token(s) for user ${userId}`);
     return revokedCount;
 }

@@ -859,7 +859,14 @@ class Oidc extends Authentication {
             };
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
-            if (message.includes('UNIQUE constraint failed')) {
+            const causeMessage =
+                err instanceof Error && err.cause instanceof Error
+                    ? err.cause.message
+                    : '';
+            if (
+                message.includes('UNIQUE constraint failed') ||
+                causeMessage.includes('UNIQUE constraint failed')
+            ) {
                 const racedUser = await getUserByOidcIdentity(issuer, subject);
                 if (racedUser && racedUser.provider === 'oidc') {
                     return {

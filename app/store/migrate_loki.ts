@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { eq } from 'drizzle-orm';
-import { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
 import logger from '../log';
 import * as schema from './db/schema';
 import { validate as validateContainer } from '../model/container';
@@ -24,7 +24,7 @@ interface LokiDatabase {
  */
 export function migrateLokiToSqlite(
     lokiFilePath: string,
-    db: BetterSQLite3Database<typeof schema>,
+    db: NodeSQLiteDatabase,
 ) {
     if (!fs.existsSync(lokiFilePath)) {
         return;

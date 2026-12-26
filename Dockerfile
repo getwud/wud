@@ -1,20 +1,19 @@
 # App build stage
 FROM node:26-alpine AS app-build
 WORKDIR /home/node/app
-RUN apk add --no-cache python3 make g++
 COPY app/package*.json ./
 RUN npm ci --include=dev --omit=optional --no-audit --no-fund --no-update-notifier
 COPY app/ ./
 RUN npm run build
 RUN npm prune --omit=dev \
-    && find node_modules -path 'node_modules/better-sqlite3' -prune -o \
+    && find node_modules \
         -type d \( \
             -name '__tests__' -o -name '__mocks__' -o -name 'test' -o -name 'tests' \
             -o -name 'example' -o -name 'examples' -o -name 'docs' \
             -o -name '.github' -o -name '.vscode' -o -name '.idea' \
             -o -name 'coverage' -o -name '@types' \
         \) -prune -exec rm -rf {} + \
-    && find node_modules -path 'node_modules/better-sqlite3' -prune -o \
+    && find node_modules \
         -type f \( \
             -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \
             -o -iname '*.md' -o -iname '*.markdown' -o -iname '*.mkd' \
@@ -47,7 +46,7 @@ HEALTHCHECK --interval=30s --timeout=5s CMD \
         *) curl --fail --silent --show-error "http://localhost:${WUD_SERVER_PORT:-3000}/health" || exit 1 ;; \
     esac
 
-RUN apk add --no-cache tzdata openssl curl bash libstdc++
+RUN apk add --no-cache tzdata openssl curl bash
 
 COPY Docker.entrypoint.sh /usr/bin/entrypoint.sh
 RUN chmod +x /usr/bin/entrypoint.sh

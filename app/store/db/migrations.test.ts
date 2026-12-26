@@ -1,9 +1,9 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { migrations, runMigrations } from './migrations';
 
 describe('SQLite DDL migrations', () => {
     test('applies all migrations cleanly including 0013_image_and_result_revision and is idempotent', () => {
-        const sqlite = new Database(':memory:');
+        const sqlite = new DatabaseSync(':memory:');
         try {
             runMigrations(sqlite);
 
