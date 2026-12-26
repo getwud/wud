@@ -7,7 +7,7 @@
     <v-card class="rounded-lg">
       <v-toolbar color="primary" density="compact" class="px-2">
         <v-icon class="mr-2">mdi-package-down</v-icon>
-        <v-toolbar-title class="text-subtitle-1 font-weight-bold">
+        <v-toolbar-title class="text-title-medium font-weight-bold">
           Update {{ containers.length }} {{ containers.length === 1 ? 'container' : 'containers' }}
         </v-toolbar-title>
         <v-spacer />
@@ -27,7 +27,7 @@
           variant="tonal"
           density="compact"
           icon="mdi-layers-outline"
-          class="mb-3 text-caption"
+          class="mb-3 text-body-small"
         >
           Containers in the same stack are handed to the trigger together, so a compose
           stack is rewritten and recreated only once.
@@ -48,7 +48,7 @@
             </template>
             <div class="d-flex align-center justify-space-between flex-wrap" style="gap: 8px">
               <div class="batch-update-item-main">
-                <div class="text-body-2 font-weight-medium">
+                <div class="text-body-medium font-weight-medium">
                   {{ container.displayName || container.name }}
                   <v-chip
                     v-if="container.stack"
@@ -61,7 +61,7 @@
                     {{ container.stack }}
                   </v-chip>
                 </div>
-                <div class="text-caption text-medium-emphasis">
+                <div class="text-body-small text-medium-emphasis">
                   {{ container.image?.name || container.image?.path || '' }}
                 </div>
               </div>
@@ -72,7 +72,7 @@
                       {{ currentVersion(container) }}
                     </v-chip>
                   </template>
-                  <span class="text-caption">{{ currentVersionTooltip(container) }}</span>
+                  <span class="text-body-small">{{ currentVersionTooltip(container) }}</span>
                 </v-tooltip>
                 <v-chip v-else label size="x-small" variant="outlined" color="info">
                   {{ currentVersion(container) }}
@@ -84,7 +84,7 @@
                       {{ newVersion(container) }}
                     </v-chip>
                   </template>
-                  <span class="text-caption">{{ newVersionTooltip(container) }}</span>
+                  <span class="text-body-small">{{ newVersionTooltip(container) }}</span>
                 </v-tooltip>
                 <v-chip v-else label size="x-small" variant="flat" color="primary">
                   {{ newVersion(container) }}
@@ -101,7 +101,7 @@
             size="24"
             class="mr-2"
           />
-          <span class="text-caption text-medium-emphasis">Loading triggers...</span>
+          <span class="text-body-small text-medium-emphasis">Loading triggers...</span>
         </div>
 
         <v-alert
@@ -109,7 +109,7 @@
           type="warning"
           variant="tonal"
           density="compact"
-          class="mt-3 text-caption"
+          class="mt-3 text-body-small"
         >
           No command trigger is configured for all the selected containers. Some of them run a
           locally built image that tracks an upstream image, so pull-based triggers (docker,
@@ -122,7 +122,7 @@
           type="warning"
           variant="tonal"
           density="compact"
-          class="mt-3 text-caption"
+          class="mt-3 text-body-small"
         >
           No update trigger (docker, dockercompose, command, nomad) is configured for all the
           selected containers. Select containers that share a trigger, or update them one by one.
@@ -135,8 +135,8 @@
           <div class="d-flex align-center">
             <v-icon color="primary" size="small" class="mr-2">mdi-cog-play-outline</v-icon>
             <div>
-              <div class="text-caption text-medium-emphasis">Target trigger</div>
-              <div class="text-body-2 font-weight-medium">
+              <div class="text-body-small text-medium-emphasis">Target trigger</div>
+              <div class="text-body-medium font-weight-medium">
                 {{ singleTriggerLabel }}
               </div>
             </div>

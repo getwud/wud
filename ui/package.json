@@ -19,7 +19,7 @@
     "@iconify/vue": "^5.0.6",
     "vue": "^3.5.48",
     "vue-router": "^5.7.7",
-    "vuetify": "^3.13.8"
+    "vuetify": "^4.4.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

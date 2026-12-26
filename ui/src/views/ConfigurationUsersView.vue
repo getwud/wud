@@ -5,7 +5,7 @@
       <v-toolbar color="surface" density="compact" class="px-3 py-1">
         <v-icon icon="mdi-account-group-outline" class="mr-2 text-primary" size="24"></v-icon>
         <div class="d-flex align-center">
-          <span class="text-subtitle-1 font-weight-bold mr-2">User Management</span>
+          <span class="text-title-medium font-weight-bold mr-2">User Management</span>
           <v-chip size="small" variant="tonal" color="primary">
             {{ users.length }} user{{ users.length > 1 ? 's' : '' }}
           </v-chip>
@@ -72,12 +72,12 @@
             <!-- Username with avatar -->
             <td class="py-3">
               <div class="d-flex align-center">
-                <v-avatar color="primary" variant="tonal" size="32" class="mr-3 font-weight-bold text-caption">
+                <v-avatar color="primary" variant="tonal" size="32" class="mr-3 font-weight-bold text-body-small">
                   {{ user.username.charAt(0).toUpperCase() }}
                 </v-avatar>
                 <div>
                   <div class="font-weight-bold">{{ user.username }}</div>
-                  <div class="text-caption text-medium-emphasis">ID: {{ user.id }}</div>
+                  <div class="text-body-small text-medium-emphasis">ID: {{ user.id }}</div>
                 </div>
               </div>
             </td>
@@ -106,7 +106,7 @@
             </td>
 
             <!-- Created at -->
-            <td class="text-caption text-medium-emphasis">
+            <td class="text-body-small text-medium-emphasis">
               {{ formatDate(user.createdAt) }}
             </td>
 
@@ -188,7 +188,7 @@
               class="mb-2"
             >
               <template #item="{ props, item }">
-                <v-list-item v-bind="props" :subtitle="item.raw.subtitle"></v-list-item>
+                <v-list-item v-bind="props" :subtitle="item.subtitle"></v-list-item>
               </template>
             </v-select>
           </v-form>
@@ -229,7 +229,7 @@
             class="mb-3"
           >
             <template #item="{ props, item }">
-              <v-list-item v-bind="props" :subtitle="item.raw.subtitle"></v-list-item>
+              <v-list-item v-bind="props" :subtitle="item.subtitle"></v-list-item>
             </template>
           </v-select>
 
@@ -238,7 +238,7 @@
             type="info"
             variant="tonal"
             density="compact"
-            class="mb-3 text-caption"
+            class="mb-3 text-body-small"
           >
             Note: If OIDC group mapping is configured in WUD, this role will be updated by the identity provider on next login.
           </v-alert>

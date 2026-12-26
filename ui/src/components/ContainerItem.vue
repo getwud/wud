@@ -7,7 +7,7 @@
           this.container.labels?.[this.groupingLabel]
       "
     >
-      <div class="text-h6">
+      <div class="text-title-large">
         {{ this.groupingLabel }} =
         {{ this.container.labels?.[this.groupingLabel] ?? "(empty)" }}
       </div>
@@ -79,7 +79,7 @@
                 Official
               </v-chip>
             </template>
-            <span class="text-caption">Official Docker Image</span>
+            <span class="text-body-small">Official Docker Image</span>
           </v-tooltip>
           <v-tooltip v-if="container.image.upstream" bottom>
             <template v-slot:activator="{ props }">
@@ -94,7 +94,7 @@
                 <span v-if="smAndUp">Tracks {{ container.image.upstream.name }}</span>
               </v-chip>
             </template>
-            <span class="text-caption">
+            <span class="text-body-small">
               Locally built image tracking upstream
               {{ container.image.upstream.name }}:{{ container.image.upstream.tag }}.
               Updates require a rebuild.
@@ -118,7 +118,7 @@
                   <v-icon end size="small">mdi-clipboard-outline</v-icon>
                 </v-chip>
               </template>
-              <span class="text-caption">{{ newVersionTooltip }}</span>
+              <span class="text-body-small">{{ newVersionTooltip }}</span>
             </v-tooltip>
           </span>
         </div>
@@ -128,7 +128,7 @@
         <div class="d-flex align-center" style="gap: 8px">
           <span
             v-if="smAndUp && oldestFirst"
-            class="text-caption"
+            class="text-body-small"
           >
             {{ this.$filters.date(container.image.created) }}
           </span>
@@ -280,11 +280,11 @@
 
                   <v-card class="text-center">
                     <v-app-bar color="error" dark flat dense>
-                      <v-toolbar-title class="text-body-1">
+                      <v-toolbar-title class="text-body-large">
                         Delete the container?
                       </v-toolbar-title>
                     </v-app-bar>
-                    <v-card-subtitle class="text-body-2">
+                    <v-card-subtitle class="text-body-medium">
                       <v-row class="mt-2" no-gutters>
                         <v-col>
                           Delete

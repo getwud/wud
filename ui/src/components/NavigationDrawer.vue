@@ -15,7 +15,7 @@
           W
         </v-avatar>
         <div class="d-flex flex-column overflow-hidden">
-          <span class="text-subtitle-1 font-weight-black tracking-wide brand-title text-truncate">WUD</span>
+          <span class="text-title-medium font-weight-black tracking-wide brand-title text-truncate">WUD</span>
         </div>
       </div>
       <v-btn
@@ -53,7 +53,7 @@
       </v-list-item>
 
       <!-- Section Label: Monitoring -->
-      <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-overline text-medium-emphasis">
+      <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-label-small text-medium-emphasis">
         Monitoring
       </div>
       <v-divider v-else class="my-3 mx-2 opacity-50" />
@@ -69,7 +69,7 @@
       </v-list-item>
 
       <!-- Section Label: Configuration -->
-      <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-overline text-medium-emphasis">
+      <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-label-small text-medium-emphasis">
         Configuration
       </div>
       <v-divider v-else class="my-3 mx-2 opacity-50" />
@@ -122,7 +122,7 @@
           prepend-icon="mdi-book-open-page-variant-outline"
           append-icon="mdi-open-in-new"
         >
-          <v-list-item-title class="text-body-2 font-weight-medium">Documentation</v-list-item-title>
+          <v-list-item-title class="text-body-medium font-weight-medium">Documentation</v-list-item-title>
         </v-list-item>
 
         <!-- Sponsor Link -->
@@ -150,14 +150,14 @@
           prepend-icon="mdi-heart"
           append-icon="mdi-open-in-new"
         >
-          <v-list-item-title class="text-body-2 font-weight-medium">Sponsor WUD</v-list-item-title>
+          <v-list-item-title class="text-body-medium font-weight-medium">Sponsor WUD</v-list-item-title>
         </v-list-item>
 
         <!-- User / Settings Menu -->
         <v-menu location="top end" offset="8" :close-on-content-click="false">
           <template v-slot:activator="{ props }">
             <div v-if="mini" v-bind="props" class="d-flex justify-center py-1 cursor-pointer">
-              <v-avatar color="primary" variant="tonal" size="32" class="font-weight-bold text-caption text-primary">
+              <v-avatar color="primary" variant="tonal" size="32" class="font-weight-bold text-body-small text-primary">
                 {{ userInitial }}
               </v-avatar>
               <v-tooltip activator="parent" location="right">{{ userName }}</v-tooltip>
@@ -169,14 +169,14 @@
               class="nav-item user-item"
             >
               <template v-slot:prepend>
-                <v-avatar color="primary" variant="tonal" size="30" class="font-weight-bold text-caption text-primary mr-2">
+                <v-avatar color="primary" variant="tonal" size="30" class="font-weight-bold text-body-small text-primary mr-2">
                   {{ userInitial }}
                 </v-avatar>
               </template>
-              <v-list-item-title class="text-body-2 font-weight-bold text-truncate">
+              <v-list-item-title class="text-body-medium font-weight-bold text-truncate">
                 {{ userName }}
               </v-list-item-title>
-              <v-list-item-subtitle class="text-caption text-medium-emphasis">
+              <v-list-item-subtitle class="text-body-small text-medium-emphasis">
                 {{ userSubtitle }}
               </v-list-item-subtitle>
               <template v-slot:append>
@@ -186,15 +186,15 @@
           </template>
 
           <!-- Popover Card -->
-          <v-card min-width="280" rounded="lg" elevation="6" class="pa-2 bg-surface border">
+          <v-card min-width="280" rounded="lg" elevation="4" class="pa-2 bg-surface border">
             <!-- User info header -->
             <div class="px-3 py-2 d-flex align-center">
               <v-avatar color="primary" variant="tonal" size="36" class="font-weight-bold text-primary mr-3">
                 {{ userInitial }}
               </v-avatar>
               <div class="overflow-hidden">
-                <div class="text-subtitle-2 font-weight-bold text-truncate">{{ userName }}</div>
-                <div class="text-caption text-medium-emphasis">{{ userSubtitle }}</div>
+                <div class="text-title-small font-weight-bold text-truncate">{{ userName }}</div>
+                <div class="text-body-small text-medium-emphasis">{{ userSubtitle }}</div>
                 <div v-if="userRole" class="mt-1">
                   <v-chip size="x-small" :color="roleColor" variant="flat" class="font-weight-bold text-uppercase">
                     {{ userRole }}
@@ -210,7 +210,7 @@
               <template v-slot:prepend>
                 <v-icon icon="mdi-account-circle-outline" class="mr-2" size="20" />
               </template>
-              <v-list-item-title class="text-body-2">My Profile</v-list-item-title>
+              <v-list-item-title class="text-body-medium">My Profile</v-list-item-title>
             </v-list-item>
 
             <v-divider class="my-2 opacity-50" />
@@ -220,7 +220,7 @@
               <template v-slot:prepend>
                 <v-icon icon="mdi-palette-outline" class="mr-2" size="20" />
               </template>
-              <v-list-item-title class="text-body-2">Theme</v-list-item-title>
+              <v-list-item-title class="text-body-medium">Theme</v-list-item-title>
               <template v-slot:append>
                 <v-btn-toggle
                   :model-value="themePreference"
@@ -248,7 +248,7 @@
             <!-- Demo Role Switcher -->
             <template v-if="isDemo">
               <v-divider class="my-2 opacity-50" />
-              <div class="px-3 py-1 text-caption font-weight-bold text-medium-emphasis d-flex align-center">
+              <div class="px-3 py-1 text-body-small font-weight-bold text-medium-emphasis d-flex align-center">
                 <v-icon size="small" class="mr-1 text-primary">mdi-swap-horizontal-bold</v-icon>
                 Switch Demo Role:
               </div>
@@ -256,7 +256,7 @@
                 <template v-slot:prepend>
                   <v-icon icon="mdi-shield-crown-outline" color="error" class="mr-2" size="18" />
                 </template>
-                <v-list-item-title class="text-caption">
+                <v-list-item-title class="text-body-small">
                   Admin <span class="text-medium-emphasis font-weight-light">(homelab-admin)</span>
                 </v-list-item-title>
               </v-list-item>
@@ -264,7 +264,7 @@
                 <template v-slot:prepend>
                   <v-icon icon="mdi-pencil-outline" color="primary" class="mr-2" size="18" />
                 </template>
-                <v-list-item-title class="text-caption">
+                <v-list-item-title class="text-body-small">
                   Read/Write <span class="text-medium-emphasis font-weight-light">(developer)</span>
                 </v-list-item-title>
               </v-list-item>
@@ -272,7 +272,7 @@
                 <template v-slot:prepend>
                   <v-icon icon="mdi-eye-outline" class="mr-2 text-medium-emphasis" size="18" />
                 </template>
-                <v-list-item-title class="text-caption">
+                <v-list-item-title class="text-body-small">
                   Read-Only <span class="text-medium-emphasis font-weight-light">(viewer-oidc)</span>
                 </v-list-item-title>
               </v-list-item>
@@ -285,14 +285,14 @@
                 <template v-slot:prepend>
                   <v-icon icon="mdi-logout" color="error" class="mr-2" size="20" />
                 </template>
-                <v-list-item-title class="text-body-2 font-weight-medium">Log out</v-list-item-title>
+                <v-list-item-title class="text-body-medium font-weight-medium">Log out</v-list-item-title>
               </v-list-item>
             </template>
           </v-card>
         </v-menu>
 
         <!-- Version Info (Option 1: separate line at bottom) -->
-        <div v-if="!mini && version" class="app-version text-caption text-medium-emphasis text-center pt-2 font-weight-medium">
+        <div v-if="!mini && version" class="app-version text-body-small text-medium-emphasis text-center pt-2 font-weight-medium">
           WUD v{{ version }}
         </div>
       </div>

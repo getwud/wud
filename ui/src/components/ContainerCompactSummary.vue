@@ -4,7 +4,7 @@
       <IconRenderer :icon="icon || 'mdi:docker'" :size="20" :margin-right="8" aria-hidden="true" />
       <span>{{ name }}</span>
     </span>
-    <span class="version-summary d-flex align-center flex-wrap ga-1 mt-1 text-caption">
+    <span class="version-summary d-flex align-center flex-wrap ga-1 mt-1 text-body-small">
       <v-chip label variant="tonal" size="small" class="version font-weight-medium">
         <span class="version-label">
           <span class="d-sr-only">Installed: </span>{{ installed.primary || installed.inlineLabel }}<template v-if="installed.primary && installed.secondary">{{ ' ' }}<span class="version-annotation">({{ installed.secondary }})</span></template>
@@ -26,7 +26,7 @@
       <span v-else-if="status" class="text-medium-emphasis">{{ status.label }}</span>
     </span>
   </button>
-  <details v-if="hasDetails" class="compact-details text-caption pb-2" @click.stop>
+  <details v-if="hasDetails" class="compact-details text-body-small pb-2" @click.stop>
     <summary :aria-label="`Details for ${name}`">Details</summary>
     <dl v-if="hasMetadata" class="mt-1">
       <template v-if="watcher">

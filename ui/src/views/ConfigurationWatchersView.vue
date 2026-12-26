@@ -5,7 +5,7 @@
       <v-toolbar color="surface" density="compact" class="px-3 py-1">
         <v-icon :icon="watcherIcon" class="mr-2 text-primary" size="24"></v-icon>
         <div class="d-flex align-center">
-          <span class="text-subtitle-1 font-weight-bold mr-2">Watchers</span>
+          <span class="text-title-medium font-weight-bold mr-2">Watchers</span>
           <v-chip size="x-small" color="primary" variant="tonal" class="font-weight-medium">
             {{ watchersFiltered.length }}
           </v-chip>
@@ -77,9 +77,9 @@
         <template v-slot:no-data>
           <div class="pa-8 text-center text-medium-emphasis">
             <v-icon size="64" class="mb-4 opacity-50">{{ watcherIcon }}</v-icon>
-            <div class="text-h6">No watchers found</div>
-            <div class="text-body-2" v-if="search">Try clearing your search</div>
-            <div class="text-body-2" v-else>No watchers configured</div>
+            <div class="text-title-large">No watchers found</div>
+            <div class="text-body-medium" v-if="search">Try clearing your search</div>
+            <div class="text-body-medium" v-else>No watchers configured</div>
           </div>
         </template>
       </v-data-table>
@@ -92,7 +92,7 @@
       temporary
       :width="560"
       class="border-s"
-      elevation="16"
+      elevation="5"
     >
       <template v-if="selectedWatcher">
         <!-- Drawer Header -->
@@ -100,10 +100,10 @@
           <div class="d-flex align-center overflow-hidden mr-2" style="flex: 1">
             <v-icon :icon="watcherIcon" size="24" class="mr-2 text-primary flex-shrink-0" />
             <div class="text-truncate">
-              <div class="text-subtitle-1 font-weight-bold text-truncate">
+              <div class="text-title-medium font-weight-bold text-truncate">
                 {{ selectedWatcher.name }}
               </div>
-              <div class="text-caption text-medium-emphasis text-truncate">
+              <div class="text-body-small text-medium-emphasis text-truncate">
                 {{ selectedWatcher.type }} watcher details
               </div>
             </div>

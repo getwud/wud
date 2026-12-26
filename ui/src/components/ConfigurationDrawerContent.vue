@@ -16,14 +16,14 @@
         class="mr-3 text-primary flex-shrink-0"
       />
       <div class="overflow-hidden">
-        <div class="text-subtitle-1 font-weight-bold text-truncate">
+        <div class="text-title-medium font-weight-bold text-truncate">
           {{ item.name || item.id }}
         </div>
         <div class="d-flex align-center gap-1 mt-1">
           <v-chip label color="primary" size="x-small" variant="tonal" class="font-weight-medium">
             {{ item.type }}
           </v-chip>
-          <span class="text-caption text-medium-emphasis ml-2" v-if="item.id && item.id !== item.name">
+          <span class="text-body-small text-medium-emphasis ml-2" v-if="item.id && item.id !== item.name">
             ID: {{ item.id }}
           </span>
         </div>
@@ -37,7 +37,7 @@
 
     <!-- Configuration Section Header -->
     <div class="d-flex align-center justify-space-between mb-2">
-      <span class="text-subtitle-2 font-weight-bold text-medium-emphasis">
+      <span class="text-title-small font-weight-bold text-medium-emphasis">
         Configuration Parameters
       </span>
       <v-chip size="x-small" variant="outlined" class="text-medium-emphasis">
@@ -51,7 +51,7 @@
         <template v-for="(cfg, index) in configurationItems" :key="cfg.key">
           <v-list-item class="py-2 px-3">
             <div class="d-flex align-center justify-space-between mb-1">
-              <span class="text-caption font-weight-bold text-capitalize text-medium-emphasis">
+              <span class="text-body-small font-weight-bold text-capitalize text-medium-emphasis">
                 {{ cfg.key }}
               </span>
               <v-btn
@@ -79,15 +79,15 @@
               </template>
               <!-- Empty / Null Value or Empty Object -->
               <template v-else-if="cfg.value === undefined || cfg.value === null || cfg.value === '' || (typeof cfg.value === 'object' && Object.keys(cfg.value).length === 0)">
-                <span class="text-caption text-medium-emphasis font-italic">&lt;empty&gt;</span>
+                <span class="text-body-small text-medium-emphasis font-italic">&lt;empty&gt;</span>
               </template>
               <!-- Complex Object or Array -->
               <template v-else-if="typeof cfg.value === 'object'">
-                <pre class="bg-surface-light border pa-2 rounded text-caption overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
+                <pre class="bg-surface-light border pa-2 rounded text-body-small overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
               </template>
               <!-- Standard string / number -->
               <template v-else>
-                <span class="text-body-2 font-weight-medium text-high-emphasis word-break-all">
+                <span class="text-body-medium font-weight-medium text-high-emphasis word-break-all">
                   {{ cfg.value }}
                 </span>
               </template>
@@ -99,8 +99,8 @@
 
       <div v-else class="pa-6 text-center text-medium-emphasis">
         <v-icon size="36" class="mb-2 opacity-50">mdi-tune-variant</v-icon>
-        <div class="text-body-2">Default configuration</div>
-        <div class="text-caption text-medium-emphasis">No custom parameters set</div>
+        <div class="text-body-medium">Default configuration</div>
+        <div class="text-body-small text-medium-emphasis">No custom parameters set</div>
       </div>
     </v-card>
   </div>

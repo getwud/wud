@@ -10,8 +10,8 @@
             <v-icon size="28" color="primary">mdi-view-dashboard-outline</v-icon>
           </v-avatar>
           <div>
-            <h1 class="text-h5 font-weight-bold mb-1 text-high-emphasis">What's Up Docker?</h1>
-            <p class="text-body-2 text-medium-emphasis mb-0">
+            <h1 class="text-headline-small font-weight-bold mb-1 text-high-emphasis">What's Up Docker?</h1>
+            <p class="text-body-medium text-medium-emphasis mb-0">
               <span v-if="containersToUpdateCount > 0" class="d-inline-flex align-center text-warning font-weight-medium">
                 <v-icon size="16" class="mr-1">mdi-alert-circle</v-icon>
                 {{ containersToUpdateCount }} update{{ containersToUpdateCount > 1 ? 's' : '' }} available for your containers
@@ -67,10 +67,10 @@
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
               {{ containersCount }}
             </div>
-            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
+            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Containers
             </div>
           </div>
@@ -121,17 +121,17 @@
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
               {{ triggersCount }}
             </div>
-            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
+            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Triggers
             </div>
           </div>
 
           <div class="mt-4 pt-3 border-t">
             <div class="status-slot mb-2">
-              <span class="text-caption text-medium-emphasis">
+              <span class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
                 Automations active
               </span>
@@ -165,17 +165,17 @@
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
               {{ watchersCount }}
             </div>
-            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
+            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Watchers
             </div>
           </div>
 
           <div class="mt-4 pt-3 border-t">
             <div class="status-slot mb-2">
-              <span class="text-caption text-medium-emphasis">
+              <span class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
                 Polling active
               </span>
@@ -209,17 +209,17 @@
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-h3 font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
               {{ registriesCount }}
             </div>
-            <div class="text-caption font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
+            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
               Registries
             </div>
           </div>
 
           <div class="mt-4 pt-3 border-t">
             <div class="status-slot mb-2">
-              <span class="text-caption text-medium-emphasis">
+              <span class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
                 Registries synced
               </span>

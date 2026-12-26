@@ -5,7 +5,7 @@
       <v-toolbar color="surface" density="compact" class="px-3 py-1">
         <v-icon :icon="registryIcon" class="mr-2 text-primary" size="24"></v-icon>
         <div class="d-flex align-center">
-          <span class="text-subtitle-1 font-weight-bold mr-2">Registries</span>
+          <span class="text-title-medium font-weight-bold mr-2">Registries</span>
           <v-chip size="x-small" color="primary" variant="tonal" class="font-weight-medium">
             {{ registriesFiltered.length }}
           </v-chip>
@@ -81,9 +81,9 @@
         <template v-slot:no-data>
           <div class="pa-8 text-center text-medium-emphasis">
             <v-icon size="64" class="mb-4 opacity-50">{{ registryIcon }}</v-icon>
-            <div class="text-h6">No registries found</div>
-            <div class="text-body-2" v-if="search">Try clearing your search</div>
-            <div class="text-body-2" v-else>No registries configured</div>
+            <div class="text-title-large">No registries found</div>
+            <div class="text-body-medium" v-if="search">Try clearing your search</div>
+            <div class="text-body-medium" v-else>No registries configured</div>
           </div>
         </template>
       </v-data-table>
@@ -96,7 +96,7 @@
       temporary
       :width="560"
       class="border-s"
-      elevation="16"
+      elevation="5"
     >
       <template v-if="selectedRegistry">
         <!-- Drawer Header -->
@@ -109,10 +109,10 @@
               class="mr-2 flex-shrink-0"
             />
             <div class="text-truncate">
-              <div class="text-subtitle-1 font-weight-bold text-truncate">
+              <div class="text-title-medium font-weight-bold text-truncate">
                 {{ selectedRegistry.name }}
               </div>
-              <div class="text-caption text-medium-emphasis text-truncate">
+              <div class="text-body-small text-medium-emphasis text-truncate">
                 {{ selectedRegistry.type }} registry details
               </div>
             </div>

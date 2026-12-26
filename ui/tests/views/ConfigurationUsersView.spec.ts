@@ -194,4 +194,42 @@ describe('ConfigurationUsersView.vue', () => {
     expect(vm.revokeTokensDialog).toBe(false);
     expect(emit).toHaveBeenCalledWith('notify', 'Revoked 2 API tokens for operator', 'success');
   });
+
+  it('renders role select #item slot subtitles under Vuetify 4 item semantics (raw item)', async () => {
+    const wrapper = mount(ConfigurationUsersView, {
+      global: {
+        provide: {
+          eventBus: { emit: vi.fn() },
+        },
+        stubs: {
+          'v-select': {
+            props: ['items', 'modelValue'],
+            template: `
+              <div class="v-select-stub">
+                <template v-for="(item, index) in items" :key="index">
+                  <slot name="item" :item="item" :props="{ title: item.title }" />
+                </template>
+              </div>
+            `,
+          },
+          'v-list-item': {
+            props: ['title', 'subtitle'],
+            template: '<div class="v-list-item-stub"><span class="title">{{ title }}</span><span class="subtitle">{{ subtitle }}</span></div>',
+          },
+        },
+      },
+    });
+    const vm = wrapper.vm as any;
+
+    vm.openAddDialog();
+    vm.openEditDialog(mockUsers[0]);
+    await wrapper.vm.$nextTick();
+
+    const subtitles = wrapper.findAll('.v-list-item-stub .subtitle').map((el) => el.text());
+    expect(subtitles).toContain('Full access to system, users, and all resources');
+    expect(subtitles).toContain('Can trigger updates and modify containers & triggers');
+    expect(subtitles).toContain('Can view containers, triggers, and logs only');
+    // Both Add and Edit user dialogs render all 3 role options (6 total)
+    expect(subtitles).toHaveLength(6);
+  });
 });
