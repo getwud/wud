@@ -46,6 +46,7 @@
         "semver": "^7.8.6",
         "socks-proxy-agent": "^8.0.5",
         "swagger-ui-express": "^5.0.1",
+        "undici": "^8.14.1",
         "yaml": "^2.9.1"
     },
     "devDependencies": {
