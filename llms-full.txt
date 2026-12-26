@@ -7345,7 +7345,7 @@ In addition to provider-specific settings, all triggers support the following co
 
   - `WUD_TRIGGER_{trigger_type}_{trigger_name}_ROLLBACKTITLE` (type: string, optional, default: `Rollback of ${name}`, supported: JS string template with `name`, `scope`, `status`, `reason`, `oldImageRef`, `newImageRef`, `archiveName`, `error_step`, `error_message`, `services` and `container`): Template used to render the title of a rollback notification
 
-  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_SIMPLEBODY` (type: string, optional, default: `Container ${container.name} running with ${container.updateKind.kind} ${container.updateKind.localValue} can be updated to ${container.updateKind.kind} ${container.updateKind.remoteValue}${container.result && container.result.link ? &quot;\\n&quot; + container.result.link : &quot;&quot;}`, supported: JS string template with `container` object): Template used to render the notification body in simple mode
+  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_SIMPLEBODY` (type: string, optional, default: `Container ${container.name} running with ${container.updateKind.kind} ${container.updateKind.localValue} can be updated to ${container.updateKind.kind} ${container.updateKind.remoteValue}${digestVersions}${container.result && container.result.link ? &quot;\\n&quot; + container.result.link : &quot;&quot;}`, supported: JS string template with `container` and `digestVersions`): Template for an update notification in simple mode and each update in a batch
 
   - `WUD_TRIGGER_{trigger_type}_{trigger_name}_SIMPLETITLE` (type: string, optional, default: `New ${container.updateKind.kind} found for container ${container.name}`, supported: JS string template with `container` object): Template used to render the notification title in simple mode
 
@@ -7374,7 +7374,17 @@ If the only change is adding, removing or changing a fourth numeric component (f
 
 ## 📝 Template Placeholders & Variables
 
-Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `BATCHBODY`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
+Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
+
+### Digest notifications
+
+The default `SIMPLEBODY` adds `${digestVersions}` after the target digest and before the optional link, both for individual notifications and for each item in a batch.
+
+- With both [image versions](../watchers/labels.md#image-version-source), WUD shows `(4.0.13.2932 → 4.0.13.2933)`.
+- With only one valid version, WUD shows `(installed 4.0.13.2932)` or `(available 4.0.13.2933)`.
+- With two valid versions, WUD adds `rebuild` only when `container.updateKind.semverDiff` is `rebuild`, for example `(4.0.13, rebuild)`.
+
+WUD skips values outside the [image version format](../watchers/labels.md#label-and-environment-variable-rules), such as `nightly`. Tag updates and digest updates without valid versions keep their original text. Custom templates stay unchanged unless you include `${digestVersions}`, which supplies its own leading space.
 
 ### Simple Mode Variables
 
