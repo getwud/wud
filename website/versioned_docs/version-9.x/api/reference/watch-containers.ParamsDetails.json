@@ -1,0 +1,1 @@
+{"parameters":[{"in":"query","name":"async","required":false,"description":"When `true`, starts the watch scan asynchronously and immediately returns `202 Accepted` with `{ \"status\": \"started\", \"jobId\": \"...\" }` (reusing the active `jobId` if a background scan is already running).","schema":{"type":"boolean","default":false}}]}

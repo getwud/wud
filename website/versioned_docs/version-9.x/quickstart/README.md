@@ -20,6 +20,7 @@ services:
       - WUD_AUTH_ADMIN_PASSWORD=MySecurePassword123
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /path-on-my-host:/store
     ports:
       - 3000:3000
 ```
@@ -32,6 +33,7 @@ docker run -d --name wud \
   -e WUD_AUTH_ADMIN_USER="admin" \
   -e WUD_AUTH_ADMIN_PASSWORD="MySecurePassword123" \
   -v "/var/run/docker.sock:/var/run/docker.sock" \
+  -v "/path-on-my-host:/store" \
   -p 3000:3000 \
   getwud/wud
 ```
@@ -44,6 +46,10 @@ docker run -d --name wud \
 - Docker Hub: `getwud/wud`
 - GitHub Container Registry: `ghcr.io/getwud/wud`
 
+:::
+
+:::tip[Persisting WUD state]
+Mounting `/store` persists WUD's SQLite database across container restarts and recreations. See the [**storage documentation**](../configuration/storage/README.md) for details.
 :::
 
 ## Open the UI

@@ -92,6 +92,12 @@ const sidebar: SidebarsConfig = {
         },
         {
           type: "doc",
+          id: "api/reference/get-container-history",
+          label: "Get container check and update history",
+          className: "api-method get",
+        },
+        {
+          type: "doc",
           id: "api/reference/watch-container",
           label: "Watch a specific container",
           className: "api-method post",
@@ -300,6 +306,24 @@ const sidebar: SidebarsConfig = {
           label: "Revoke active sessions for the current user",
           className: "api-method post",
         },
+        {
+          type: "doc",
+          id: "api/reference/list-profile-tokens",
+          label: "List personal API tokens for the current user",
+          className: "api-method get",
+        },
+        {
+          type: "doc",
+          id: "api/reference/create-profile-token",
+          label: "Create a personal API token",
+          className: "api-method post",
+        },
+        {
+          type: "doc",
+          id: "api/reference/delete-profile-token",
+          label: "Revoke a personal API token",
+          className: "api-method delete",
+        },
       ],
     },
     {
@@ -312,9 +336,27 @@ const sidebar: SidebarsConfig = {
       items: [
         {
           type: "doc",
+          id: "api/reference/list-users",
+          label: "List all user accounts (Admin only)",
+          className: "api-method get",
+        },
+        {
+          type: "doc",
+          id: "api/reference/create-user",
+          label: "Create a local user account (Admin only)",
+          className: "api-method post",
+        },
+        {
+          type: "doc",
           id: "api/reference/update-user",
           label: "Update a user account (Admin only)",
           className: "api-method put",
+        },
+        {
+          type: "doc",
+          id: "api/reference/delete-user",
+          label: "Delete a user account (Admin only)",
+          className: "api-method delete",
         },
         {
           type: "doc",

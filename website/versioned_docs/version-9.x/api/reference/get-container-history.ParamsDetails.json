@@ -1,0 +1,1 @@
+{"parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"limit","required":false,"description":"Maximum number of history entries to return (1-200, default 50).","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}]}

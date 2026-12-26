@@ -87,6 +87,65 @@ subjects:
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAY"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `30s`, `10m`, `24h`, `3d`, `1w`)">
+    Cool-down period before considering an update available for discovered workloads
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYFROM"
+    type="string"
+    required={false}
+    defaultValue="created"
+    supported="`created`, `detected`">
+    Start of the cool-down period: image creation date (`created`) or first detection by WUD (`detected`)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYMAJOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `24h`, `7d`, `14d`)">
+    Cool-down period specifically for SemVer **major** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYMINOR"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `12h`, `3d`, `1w`)">
+    Cool-down period specifically for SemVer **minor** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYPATCH"
+    type="string"
+    required={false}
+    supported="Duration string (e.g. `0s`, `6h`, `1d`)">
+    Cool-down period specifically for SemVer **patch** updates (falls back to `DELAY` when unset)
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYSTRATEGY"
+    type="string"
+    required={false}
+    defaultValue="latest"
+    supported="`latest`, `matured`">
+    Cool-down candidate selection strategy: newest tag only (`latest`) or newest matured tag (`matured`). Incompatible with `DELAYFROM=detected` (falls back to `latest`) and does not apply to floating digest-only tags.
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_WATCHER_KUBERNETES_{name}_DELAYMAXCANDIDATES"
+    type="number"
+    required={false}
+    defaultValue="20"
+    supported="Integer between `1` and `100`">
+    Maximum number of candidate tags probed per check when `DELAYSTRATEGY=matured` is active
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_WATCHER_KUBERNETES_{name}_JITTER"
     type="integer"
     required={false}

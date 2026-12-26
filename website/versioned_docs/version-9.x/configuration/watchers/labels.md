@@ -161,6 +161,15 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
   </ConfigOption>
 
   <ConfigOption
+    name="version.source"
+    type="string"
+    required={false}
+    defaultValue="Unset"
+    supported="label:<key>, env:<key> or tag:semver">
+    Choose an [image version source](#image-version-source) for the current image and update candidate
+  </ConfigOption>
+
+  <ConfigOption
     name="watch"
     required={false}
     type="boolean"
@@ -173,8 +182,8 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     name="watch.delay"
     required={false}
     type="string"
-    supported="Duration string (e.g. `30s`, `10m`, `24h`, `3d`, `1w`)">
-    Cool-down period before considering an update available for this container (can also be specified as `tag.delay`)
+    supported="Duration string (e.g. `0s`, `30s`, `10m`, `24h`, `3d`, `1w`)">
+    Cool-down period before considering an update available for this container (can also be specified as `tag.delay`). Setting `watch.delay` on a workload overrides watcher-level `DELAYPATCH`, `DELAYMINOR`, and `DELAYMAJOR` defaults unless specific per-kind labels are also set on the workload.
   </ConfigOption>
 
   <ConfigOption
@@ -182,8 +191,41 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     required={false}
     type="string"
     defaultValue="created"
-    supported="`created`, `detected` (Docker and Swarm watchers)">
-    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`)
+    supported="`created`, `detected`">
+    Start of the cool-down period: the creation date of the new image (`created`) or the first time WUD detected the update (`detected`). Applies to `watch.delay`, `watch.delay.patch`, `watch.delay.minor`, and `watch.delay.major`.
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.major"
+    required={false}
+    type="string"
+    supported="Duration string (e.g. `0s`, `24h`, `7d`, `14d`)">
+    Cool-down period specifically for SemVer **major** updates (falls back to `watch.delay` when unset; use `0s` to explicitly disable cool-down)
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.minor"
+    required={false}
+    type="string"
+    supported="Duration string (e.g. `0s`, `12h`, `3d`, `1w`)">
+    Cool-down period specifically for SemVer **minor** updates (falls back to `watch.delay` when unset; use `0s` to explicitly disable cool-down)
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.patch"
+    required={false}
+    type="string"
+    supported="Duration string (e.g. `0s`, `6h`, `1d`)">
+    Cool-down period specifically for SemVer **patch** updates (falls back to `watch.delay` when unset; use `0s` to explicitly disable cool-down)
+  </ConfigOption>
+
+  <ConfigOption
+    name="watch.delay.strategy"
+    required={false}
+    type="string"
+    defaultValue="latest"
+    supported="`latest`, `matured`">
+    Cool-down candidate selection strategy. `latest` (default) only considers the newest candidate tag; `matured` selects the newest candidate tag whose cool-down has already elapsed (falling back to the newest tag in cool-down if none have matured). Only applies to tag-based updates with `watch.delay.from=created`; floating digest-only tags and `watch.delay.from=detected` fall back to `latest`.
   </ConfigOption>
 
   <ConfigOption
@@ -203,6 +245,61 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     Custom stack or project name for grouping (defaults to Compose project, K8s namespace, or Nomad namespace)
   </ConfigOption>
 </ConfigList>
+
+---
+
+## Image Version Source
+
+If a publisher uses a moving tag such as `stable` and builds the image with `ENV APP_VERSION=2.4.1`, set `wud.version.source` on the watched service to read that version.
+
+```yaml title="compose.yaml"
+services:
+  web:
+    image: example/web:stable
+    labels:
+      wud.watch.digest: "true"
+      wud.version.source: "env:APP_VERSION"
+```
+
+For an image built with `LABEL com.example.version="2.4.1"`, use `wud.version.source: "label:com.example.version"` instead. Choose only public version fields. WUD can expose the value through its API and notifications. Runtime environment variables and container label overrides never supply the version.
+
+If the publisher also tags each release with its version, try [SemVer tag aliases](#semver-tag-aliases). WUD applies the selected source independently to the current image (`image.version`) and the update candidate (`result.version`). The selector does not enable [digest watching](#5-enable-digest-watching) or change `updateAvailable`. A digest change still counts as an update even if both versions are equal.
+
+Omit the selector to keep the watcher's usual version discovery. An explicit selector takes precedence over `org.opencontainers.image.version` and other defaults. If the selector is blank, invalid or cannot resolve a version, WUD leaves that version unset without falling back to another source.
+
+| Watcher | Where to set the selector | How WUD identifies the current image |
+| :--- | :--- | :--- |
+| Docker / Compose | Container label `wud.version.source` | Inspects the image by immutable ID for labels and environment variables. Tag aliases require a verified digest. [Image label provenance](#image-label-provenance-docker--podman) applies. |
+| Kubernetes | Workload annotation `getwud.app/version.source.web` for container `web` | Requires a pullable digest from the requested repository in the Pod's `imageID`. |
+| Nomad | Task `meta` key `getwud.app/version.source` | Requires a digest pinned in the task image reference. |
+| Docker Swarm | Service label `getwud.app/version.source` under `deploy.labels` | Requires a digest pinned in the service image reference. |
+
+Kubernetes, Nomad and Swarm require [digest watching](#5-enable-digest-watching) to resolve the current version. For pinned SemVer images, set `getwud.app/watch.digest: "true"` on the Kubernetes workload or `"getwud.app/watch.digest" = "true"` in Nomad job or group metadata. This applies across the workload. These watchers can ignore a container or task suffix on `watch.digest` during the registry check.
+
+### SemVer tag aliases
+
+Set `wud.version.source: "tag:semver"` in the Compose example above. If the current digest matches `v2.4.1` and the new `stable` digest matches `2.4.2`, WUD reports `2.4.1` and `2.4.2` while continuing to watch `stable`. The current version requires digest watching.
+
+The tag must point to the same verified platform manifest or, on Docker, the same verified multi-platform index with a unique platform match. WUD does not fetch other indexes to compare their contents. Kubernetes, Nomad and Swarm require direct single-platform manifests.
+
+- Each uncached scan starts on page one, bypasses the normal tag cache and ignores `tag.include`, `tag.exclude` and `tag.transform`. These rules still control update selection.
+- The full tag list must fit in two requests, or one if `MAXPAGES=1`. WUD checks all spellings of the six highest distinct stable versions in SemVer order. Only `X.Y.Z` and `vX.Y.Z` qualify. Leading zeros, partial versions, prereleases, build metadata and variant suffixes are excluded.
+- WUD makes at most 12 manifest `HEAD` requests with no retries, extra manifest `GET` requests or external release lookups. An incomplete scan or HTTP 429 leaves the lookup unresolved.
+- Each digest must match exactly one version **within those six**. `2.4.1` and `v2.4.1` count as one. Multiple distinct matches or no match in that window leave the affected version unset. Older tags cannot supply a version or make a match ambiguous.
+
+WUD caches matches in memory for 6 hours and misses for 30 minutes. A longer registry `Retry-After` takes precedence.
+
+### Platform and registry checks
+
+For `label:<key>` and `env:<key>`, WUD verifies the SHA-256 digests of the manifest and image configuration. Docker can resolve a multi-platform candidate if exactly one entry matches the image's operating system, architecture and variant. Kubernetes, Nomad and Swarm require a direct single-platform manifest for each version. A cluster's default architecture cannot identify the running platform. For an index, these watchers still check for updates and can read the creation date, but leave the corresponding version unset.
+
+After the usual manifest lookup, an uncached candidate needs one configuration request, plus one child manifest request for an index. A distinct, pinned current image on Kubernetes, Nomad or Swarm can require one more configuration request. WUD reuses a verified version for the same source, registry, repository, platform and digest. A missing key or failed lookup can be retried on later scans even if WUD already has the creation date.
+
+### Label and environment variable rules
+
+- The selector is case-sensitive and at most 128 characters, including the prefix. Use `env:<key>` with a key matching `[A-Za-z_][A-Za-z0-9_]*` or `label:<key>` with a key matching `[A-Za-z0-9_][A-Za-z0-9_.-]*`.
+- The value must be a single version of up to 64 characters with two to four numeric parts, optionally prefixed by `v`. Prerelease and build suffixes can contain letters and digits separated by dots or hyphens, as in `v2.4.1-rc.1+build.7`.
+- A missing key, duplicate environment entry, invalid value or unverified image leaves the affected version unset.
 
 ---
 
@@ -1042,6 +1139,19 @@ services:
 ```
 
 The detection time is kept in the store per container. A failed registry check does not reset it, but a container recreated with a new id (for example after editing its compose file) starts a new cool-down. Results stored before the upgrade that added this option count as detected at their last check. One-shot runs have no store and use the creation date. An unknown value is ignored with a warning.
+
+When an image publishes releases frequently (for example daily releases with a 7-day cool-down), the default `latest` strategy can keep a container perpetually in cool-down because each new tag replaces the previous one before it matures. Set `wud.watch.delay.strategy=matured` (or `WUD_WATCHER_{watcher_name}_DELAYSTRATEGY=matured`, `getwud.app/watch.delay.strategy=matured` on Swarm/Kubernetes/Nomad) to scan candidate tags in descending order and offer the newest tag that has already matured:
+
+```yaml title="compose.yaml"
+services:
+  web_app:
+    image: web_app:1.2.0
+    labels:
+      - wud.watch.delay=7d
+      - wud.watch.delay.strategy=matured
+```
+
+> **Limitations:** `matured` requires tag-based updates and `watch.delay.from=created`. It cannot roll back floating digest-only tags (e.g. `latest`), and combining `watch.delay.strategy=matured` with `watch.delay.from=detected` logs a warning and falls back to `latest`. Use `WUD_WATCHER_{watcher_name}_DELAYMAXCANDIDATES` (default `20`, max `100`) to tune the maximum number of candidate tags probed per check.
 
 ### 10. Track the Upstream Image of a Locally Built Container
 

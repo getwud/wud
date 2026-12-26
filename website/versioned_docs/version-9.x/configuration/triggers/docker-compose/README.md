@@ -238,10 +238,15 @@ so the code performing the swap is always known to support it, and it:
 For socket-based watchers, the helper mounts the same Docker socket; for
 `WUD_WATCHER_{watcher_name}_HOST` watchers, it connects over TCP/TLS without
 mounting `/var/run/docker.sock`. The helper is named `wud-self-update` and is
-deliberately **not** removed when it finishes: if a self-update fails, WUD is
-not running to record why, so the helper's logs are the only account of what
-happened. Check them with `docker logs wud-self-update`. The next self-update
-replaces it, so at most one is ever left behind.
+created with `AutoRemove: false`:
+
+- **On success** (exit code `0`): once the replacement WUD container starts and
+  `wud-self-update` exits cleanly, WUD automatically removes the
+  `wud-self-update` helper container (and prunes the previous WUD image when
+  `WUD_TRIGGER_DOCKERCOMPOSE_{trigger_name}_PRUNE=true`).
+- **On failure** (non-zero exit code): `wud-self-update` is kept so you can
+  inspect its logs with `docker logs wud-self-update`. The next self-update
+  replaces it, so at most one is ever left behind.
 
 :::warning[Socket Proxy, TCP & mTLS Watchers]
 Self-update supports watchers configured with `WUD_WATCHER_{watcher_name}_HOST`
@@ -345,23 +350,27 @@ When at least one service of a compose project opts in (`ROLLBACK` env var or
 `wud.rollback.enable` / `.window` / `.interval` / `.grace` labels, labels win),
 the update of the whole project becomes transactional:
 
-1. WUD writes an implicit `.back` copy of the compose file **before any
+1. WUD pulls the images of every service to update. If a pull fails, nothing is
+   changed.
+2. WUD writes an implicit `.back` copy of the compose file **before any
    mutation** (regardless of the `BACKUP` setting). If that write fails, nothing
    is changed.
-2. Every service is swapped using a rename-first archive, so the previous
+3. Every service is swapped using a rename-first archive, so the previous
    container is never destroyed before the replacement is validated.
-3. Only the opted-in services are health-gated. WUD waits for a terminal
+4. Only the opted-in services are health-gated. WUD waits for a terminal
    `HEALTHCHECK` status (up to `ROLLBACKWINDOW` ms), or — when the image defines
    no `HEALTHCHECK` — requires the replacement to stay up for `ROLLBACKGRACE`
    ms.
-4. **On success**, the archives are removed, the compose file keeps the new
+5. **On success**, the archives are removed, the compose file keeps the new
    versions, and obsolete images are pruned as usual.
-5. **On any failure**, the **whole project** is reverted: every recreated
+6. **On any failure**, the **whole project** is reverted: every recreated
    service is stopped/removed, its archive is restored under the original name
    and started again, and the `.back` file is copied back over the compose file
    only once every service has been restored. The notification report marks the
    failing service with its verdict and the healthy-but-reverted services with
    `project-revert`.
+   A service that was not updated yet but uses `network_mode: service:<other>` is
+   restarted when the service whose network it shares is restored.
 
 ### Example
 

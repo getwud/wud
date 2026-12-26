@@ -16,12 +16,12 @@ import Export from "@theme/ApiExplorer/Export";
 
 <span
   className={"theme-doc-version-badge badge badge--secondary"}
-  children={"Version: 9.11.0"}
+  children={"Version: 9.12.0"}
 >
 </span>
 
 <Export
-  url={"/wud/openapi.yaml"}
+  url={"/openapi.yaml"}
 >
   
 </Export>
@@ -57,8 +57,10 @@ The documentation supports multiple server targets:
 
 ### 🔐 Authentication
 
-By default, WUD does not enforce authentication unless configured:
-- **HTTP Basic**: When `WUD_AUTH_BASIC_*` is enabled, authenticate using HTTP Basic credentials.
+WUD enforces mandatory authentication across all protected API endpoints (except health, app metadata, registry push webhook receivers, and the OpenAPI spec endpoints `/api/openapi.yaml` and `/api/openapi.json`):
+- **Personal API Tokens (`bearerAuth`, recommended for automation & AI agents)**: Generate scoped (`read` and/or `write`) tokens prefixed with `wud_` from **My Profile** or `POST /api/profile/tokens`, and pass `Authorization: Bearer wud_...`.
+- **HTTP Basic (`basicAuth`)**: Authenticate with local user credentials (or legacy `WUD_AUTH_BASIC_*` accounts) via `Authorization: Basic ...`.
+- **Session Cookie (`cookieAuth`)**: Used by the Web UI after authenticating via local login or OpenID Connect (OIDC).
 
 ### 📦 Standard Error Responses
 
@@ -73,8 +75,8 @@ All error responses follow a consistent JSON format:
 ### ⚠️ Breaking Changes & Migration Notes
 
 > ⚠️ **API Contract Redesign**:
-> - **Standardized Error Format**: In previous versions, error responses were inconsistent (sometimes raw strings, flat objects, or empty responses). All error responses now strictly return a structured JSON object with `{ "error": "<ErrorType>", "message": "<Details>" }`.
-> - **Authentication**: External REST API requests now use standard HTTP Basic Authentication (`Authorization: Basic ...`). Cookie-based session authentication is no longer exposed as an external API authentication scheme.
+> - **Standardized Error Format**: Error responses return a structured JSON object with `{ "error": "<ErrorType>", "message": "<Details>" }` (or `{ "error": "<Details>" }` on user/profile endpoints).
+> - **Mandatory Authentication**: External REST API requests should authenticate with scoped Personal API Tokens (`Authorization: Bearer wud_...`) or HTTP Basic Authentication (`Authorization: Basic ...`).
 
 
 <div
@@ -149,7 +151,7 @@ All error responses follow a consistent JSON format:
     >
       
       
-      Bearer API token
+      Personal API Token (`wud_...`) with `read` and/or `write` scopes. Pass via `Authorization: Bearer wud_...`.
       
       <div>
         <table>
