@@ -7,6 +7,8 @@ import {
 } from '../registries/Registry';
 import { resolveCandidateUpdate } from './candidateResolution';
 import * as imageConfig from './imageConfig';
+import { closeDatabase, getSqlite, initDatabase } from '../store/db';
+import { insertContainer, updateContainer } from '../store/container';
 
 function makeContainer(overrides: Record<string, unknown> = {}): Container {
     return validate({
@@ -137,33 +139,6 @@ describe('resolveCandidateUpdate', () => {
         );
         const container = makeContainer({
             delay: '0s',
-            delayStrategy: 'matured',
-        });
-        const result: ContainerResult = { tag: '1.0.0' };
-
-        const resolution = await resolveCandidateUpdate({
-            registryProvider,
-            container,
-            tagsCandidates: ['1.2.0'],
-            result,
-        });
-
-        expect(resolution.tag).toBe('1.2.0');
-        expect(resolution.matured).toBeUndefined();
-    });
-
-    test('uses fast-path when delayStrategy=matured but delayFrom=detected', async () => {
-        const registryProvider = makeRegistry(
-            {
-                '1.2.0': { digest: 'sha256:aaa', version: 2 },
-            },
-            {
-                'sha256:aaa': { created: hoursAgo(1) },
-            },
-        );
-        const container = makeContainer({
-            delay: '7d',
-            delayFrom: 'detected',
             delayStrategy: 'matured',
         });
         const result: ContainerResult = { tag: '1.0.0' };
@@ -535,5 +510,198 @@ describe('resolveCandidateUpdate', () => {
 
         expect(resolution.tag).toBe('1.2.0');
         expect(resolution.matured).toBe(true);
+    });
+});
+
+describe('resolveCandidateUpdate with delayStrategy=matured and delayFrom=detected', () => {
+    const DAY = 24 * 3600 * 1000;
+    const START = Date.parse('2026-01-01T00:00:00.000Z');
+    const digestOf = (char: string) => `sha256:${char.repeat(64)}`;
+    const manifest = (char: string): RegistryManifest => ({
+        digest: digestOf(char),
+        version: 2,
+        // Forged creation date: must never shorten the cool-down
+        created: '2020-01-01T00:00:00.000Z',
+    });
+
+    beforeEach(() => {
+        closeDatabase();
+        initDatabase(':memory:');
+        jest.useFakeTimers({ now: START });
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+        closeDatabase();
+    });
+
+    const detectedContainer = (overrides: Record<string, unknown> = {}) =>
+        makeContainer({
+            delay: '7d',
+            delayFrom: 'detected',
+            delayStrategy: 'matured',
+            ...overrides,
+        });
+
+    async function scan(
+        day: number,
+        tags: Record<string, RegistryManifest | Error>,
+        container = detectedContainer(),
+    ) {
+        jest.setSystemTime(START + day * DAY);
+        const result: ContainerResult = { tag: '1.0.0' };
+        const resolution = await resolveCandidateUpdate({
+            registryProvider: makeRegistry(tags),
+            container,
+            tagsCandidates: Object.keys(tags),
+            result,
+        });
+        return { result, resolution };
+    }
+
+    test('a newer release does not restart the cool-down of the previous one', async () => {
+        const first = await scan(0, { '1.0.1': manifest('a') });
+        expect(first.resolution.matured).toBe(false);
+
+        const second = await scan(5, {
+            '1.0.2': manifest('b'),
+            '1.0.1': manifest('a'),
+        });
+        expect(second.resolution).toMatchObject({
+            tag: '1.0.2',
+            matured: false,
+        });
+
+        const third = await scan(7, {
+            '1.0.2': manifest('b'),
+            '1.0.1': manifest('a'),
+        });
+        expect(third.resolution).toMatchObject({ tag: '1.0.1', matured: true });
+        expect(third.result).toMatchObject({
+            tag: '1.0.1',
+            digest: digestOf('a'),
+            detectedAt: new Date(START).toISOString(),
+        });
+    });
+
+    test('a tag moved to another digest starts a new cool-down', async () => {
+        await scan(0, { '1.0.1': manifest('a') });
+        const moved = await scan(7, { '1.0.1': manifest('b') });
+        expect(moved.resolution.matured).toBe(false);
+        expect(moved.result.detectedAt).toBe(
+            new Date(START + 7 * DAY).toISOString(),
+        );
+        const matured = await scan(14, { '1.0.1': manifest('b') });
+        expect(matured.resolution.matured).toBe(true);
+    });
+
+    test('a withdrawn tag is never offered, even when it had matured', async () => {
+        await scan(0, { '1.0.1': manifest('a') });
+        const withdrawn = await scan(8, { '1.0.2': manifest('b') });
+        expect(withdrawn.resolution).toMatchObject({
+            tag: '1.0.2',
+            matured: false,
+        });
+    });
+
+    test('a recreated container keeps the detection times of its image', async () => {
+        await scan(0, { '1.0.1': manifest('a') });
+        const recreated = await scan(
+            7,
+            { '1.0.1': manifest('a') },
+            detectedContainer({ id: 'c2' }),
+        );
+        expect(recreated.resolution.matured).toBe(true);
+    });
+
+    test('detection times are not shared between images', async () => {
+        await scan(0, { '1.0.1': manifest('a') });
+        const container = detectedContainer();
+        container.image.name = 'org/other';
+        const other = await scan(7, { '1.0.1': manifest('a') }, container);
+        expect(other.resolution.matured).toBe(false);
+    });
+
+    test('keeps the running cool-down when the strategy is switched to matured', async () => {
+        const container = detectedContainer({
+            result: {
+                tag: '1.0.1',
+                digest: digestOf('a'),
+                detectedAt: new Date(START).toISOString(),
+            },
+        });
+        const switched = await scan(7, { '1.0.1': manifest('a') }, container);
+        expect(switched.resolution.matured).toBe(true);
+    });
+
+    test('tracks tags when the registry provider cannot resolve digests', async () => {
+        const run = async (day: number) => {
+            jest.setSystemTime(START + day * DAY);
+            return resolveCandidateUpdate({
+                registryProvider: {} as Registry,
+                container: detectedContainer(),
+                tagsCandidates: ['1.0.1'],
+                result: { tag: '1.0.0' },
+            });
+        };
+        expect((await run(0)).matured).toBe(false);
+        expect((await run(7)).matured).toBe(true);
+    });
+
+    test('honors per-SemVer delays', async () => {
+        const container = detectedContainer({
+            delayPatch: '2d',
+            delayMinor: '14d',
+        });
+        const tags = { '1.1.0': manifest('b'), '1.0.1': manifest('a') };
+        await scan(0, tags, container);
+        const patch = await scan(2, tags, container);
+        expect(patch.resolution).toMatchObject({ tag: '1.0.1', matured: true });
+        const minor = await scan(14, tags, container);
+        expect(minor.resolution).toMatchObject({ tag: '1.1.0', matured: true });
+    });
+
+    test('holds the candidate when the detection store is unavailable', async () => {
+        closeDatabase();
+        const { resolution, result } = await scan(0, {
+            '1.0.1': manifest('a'),
+        });
+        expect(resolution).toMatchObject({ tag: '1.0.1', matured: false });
+        expect(result.detectedAt).toBe(new Date(START).toISOString());
+    });
+
+    test('the stored container is released with the detection time of the selected tag', async () => {
+        const container = detectedContainer();
+        insertContainer(container);
+        for (const [day, tags] of [
+            [0, { '1.0.1': manifest('a') }],
+            [5, { '1.0.2': manifest('b'), '1.0.1': manifest('a') }],
+        ] as [number, Record<string, RegistryManifest>][]) {
+            const { result } = await scan(day, tags, container);
+            const stored = updateContainer({ ...container, result });
+            expect(stored.updateAvailable).toBe(false);
+            expect(stored.isCoolingDown).toBe(true);
+        }
+
+        // Switching back to 1.0.1 inserts a new history row: it must keep day 0
+        const { result } = await scan(
+            7,
+            { '1.0.2': manifest('b'), '1.0.1': manifest('a') },
+            container,
+        );
+        const released = updateContainer({ ...container, result });
+        expect(released.result?.tag).toBe('1.0.1');
+        expect(released.result?.detectedAt).toBe(new Date(START).toISOString());
+        expect(released.updateAvailable).toBe(true);
+    });
+
+    test('drops detections not seen for a year and keeps recent ones', async () => {
+        await scan(0, { '1.0.1': manifest('a') });
+        await scan(300, { '1.0.2': manifest('b') });
+        await scan(366, { '1.0.3': manifest('c') });
+        const tags = getSqlite()
+            .prepare('SELECT tag FROM candidate_detections ORDER BY tag')
+            .all();
+        expect(tags).toEqual([{ tag: '1.0.2' }, { tag: '1.0.3' }]);
     });
 });

@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { migrations, runMigrations } from './migrations';
 
 describe('SQLite DDL migrations', () => {
-    test('applies all migrations cleanly including 0013_image_and_result_revision and is idempotent', () => {
+    test('applies all migrations cleanly including 0014_candidate_detections and is idempotent', () => {
         const sqlite = new Database(':memory:');
         try {
             runMigrations(sqlite);
@@ -12,8 +12,8 @@ describe('SQLite DDL migrations', () => {
                 .all() as { id: number; name: string }[];
             expect(applied.length).toBe(migrations.length);
             expect(applied[applied.length - 1]).toEqual({
-                id: 13,
-                name: '0013_image_and_result_revision',
+                id: 14,
+                name: '0014_candidate_detections',
             });
 
             const imageCols = sqlite

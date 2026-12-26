@@ -225,7 +225,7 @@ In orchestrators that support multi-container workloads (such as Kubernetes Pods
     type="string"
     defaultValue="latest"
     supported="`latest`, `matured`">
-    Cool-down candidate selection strategy. `latest` (default) only considers the newest candidate tag; `matured` selects the newest candidate tag whose cool-down has already elapsed (falling back to the newest tag in cool-down if none have matured). Only applies to tag-based updates with `watch.delay.from=created`; floating digest-only tags and `watch.delay.from=detected` fall back to `latest`.
+    Cool-down candidate selection strategy. `latest` (default) only considers the newest candidate tag; `matured` selects the newest candidate tag whose cool-down has already elapsed (falling back to the newest tag in cool-down if none have matured). Only applies to tag-based updates; floating digest-only tags are not affected.
   </ConfigOption>
 
   <ConfigOption
@@ -1151,7 +1151,9 @@ services:
       - wud.watch.delay.strategy=matured
 ```
 
-> **Limitations:** `matured` requires tag-based updates and `watch.delay.from=created`. It cannot roll back floating digest-only tags (e.g. `latest`), and combining `watch.delay.strategy=matured` with `watch.delay.from=detected` logs a warning and falls back to `latest`. Use `WUD_WATCHER_{watcher_name}_DELAYMAXCANDIDATES` (default `20`, max `100`) to tune the maximum number of candidate tags probed per check.
+Combined with `watch.delay.from=detected`, WUD records when it first saw each probed candidate (tag and digest), so a newer release does not restart the cool-down of the previous one. A tag moved to another digest starts a new cool-down, and a tag removed from the registry is no longer offered. These detection times are kept per image, so they survive a container recreated with a new id. Candidates probed for the first time count as detected at that moment: after enabling this combination, expect the first updates once a full cool-down has elapsed.
+
+> **Limitations:** `matured` requires tag-based updates. It does not roll back floating digest-only tags (e.g. `latest`): a replaced digest may have been withdrawn on purpose. Use `WUD_WATCHER_{watcher_name}_DELAYMAXCANDIDATES` (default `20`, max `100`) to tune the maximum number of candidate tags probed per check.
 
 ### 10. Track the Upstream Image of a Locally Built Container
 

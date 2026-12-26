@@ -599,9 +599,18 @@ export function updateContainer(
                 latestHistory.tag === (containerToReturn.result.tag ?? null) &&
                 latestHistory.digest ===
                     (containerToReturn.result.digest ?? null);
+            // The matured strategy tracks every candidate itself: selecting an older
+            // candidate again must not restart its cool-down.
+            const trackedDetectedAt =
+                containerToReturn.delayStrategy === 'matured' &&
+                containerToReturn.delayFrom === 'detected'
+                    ? containerToReturn.result?.detectedAt
+                    : undefined;
             stampDetection(
                 containerToReturn,
-                sameResultAsLatest ? latestHistory.detectedAt : undefined,
+                sameResultAsLatest
+                    ? latestHistory.detectedAt
+                    : trackedDetectedAt,
             );
             if (
                 containerToReturn.result &&

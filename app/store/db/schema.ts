@@ -3,6 +3,7 @@ import {
     text,
     integer,
     index,
+    primaryKey,
     uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
@@ -88,6 +89,31 @@ export const containerImages = sqliteTable('container_images', {
         tag: string;
     }>(),
 });
+
+// First time each candidate (tag + digest) of an image was seen. Keyed by image and
+// not by container, so that recreating a container keeps the detection times.
+export const candidateDetections = sqliteTable(
+    'candidate_detections',
+    {
+        registryUrl: text('registry_url').notNull(),
+        imageName: text('image_name').notNull(),
+        tag: text('tag').notNull(),
+        // Empty when the registry reports no digest
+        digest: text('digest').notNull(),
+        detectedAt: text('detected_at').notNull(),
+        lastSeenAt: text('last_seen_at').notNull(),
+    },
+    (table) => [
+        primaryKey({
+            columns: [
+                table.registryUrl,
+                table.imageName,
+                table.tag,
+                table.digest,
+            ],
+        }),
+    ],
+);
 
 // Container results history table (One-to-Many with container)
 export const containerResultsHistory = sqliteTable(

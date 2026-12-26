@@ -207,6 +207,21 @@ export const migrations: Migration[] = [
             `ALTER TABLE container_results_history ADD COLUMN revision TEXT;`,
         ],
     },
+    {
+        id: 14,
+        name: '0014_candidate_detections',
+        sql: [
+            `CREATE TABLE IF NOT EXISTS candidate_detections (
+                registry_url TEXT NOT NULL,
+                image_name TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                detected_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                PRIMARY KEY (registry_url, image_name, tag, digest)
+            );`,
+        ],
+    },
 ];
 
 export function runMigrations(sqlite: Database.Database) {
