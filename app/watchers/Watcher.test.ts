@@ -121,7 +121,7 @@ describe('delay strategy and max candidates configuration (#1685)', () => {
         ).toBeDefined();
     });
 
-    test('resolveContainerDelays enforces label > config and falls back to latest when delayFrom=detected', () => {
+    test('resolveContainerDelays enforces label > config and accepts matured with delayFrom=detected', () => {
         const watcher = new TestWatcher();
         watcher.log = { warn: jest.fn() } as any;
 
@@ -147,16 +147,13 @@ describe('delay strategy and max candidates configuration (#1685)', () => {
             expect.stringContaining('unknown delay.strategy'),
         );
 
-        // matured + delayFrom=detected warns and falls back to latest
         (watcher.log.warn as jest.Mock).mockClear();
-        const incompatible = watcher.resolveContainerDelays(
+        const detected = watcher.resolveContainerDelays(
             { delayStrategy: 'matured', delayFrom: 'detected' },
             {},
         );
-        expect(incompatible.delayFrom).toBe('detected');
-        expect(incompatible.delayStrategy).toBe('latest');
-        expect(watcher.log.warn).toHaveBeenCalledWith(
-            expect.stringContaining('incompatible with delay.from="detected"'),
-        );
+        expect(detected.delayFrom).toBe('detected');
+        expect(detected.delayStrategy).toBe('matured');
+        expect(watcher.log.warn).not.toHaveBeenCalled();
     });
 });

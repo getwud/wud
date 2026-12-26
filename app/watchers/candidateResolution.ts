@@ -13,6 +13,7 @@ import {
     resolveCandidateTag,
     resolveUpdateCandidatesByKind,
 } from '../registries/Registry';
+import { recordCandidateDetection } from '../store/candidateDetection';
 import { resolveCandidateConfig } from './imageConfig';
 import { DEFAULT_DELAY_MAX_CANDIDATES } from './Watcher';
 
@@ -42,35 +43,38 @@ interface ProbedCandidate {
     tag: string;
     remoteDigest?: RegistryManifest;
     created?: string;
+    detectedAt?: string;
     version?: string;
     configFetched: boolean;
     matured: boolean;
 }
 
-function isCreatedMatured(
-    created: string | undefined,
+function isDateMatured(
+    date: string | undefined,
     effectiveDelayMs: number,
 ): boolean {
-    if (!created) {
+    if (!date) {
         return true;
     }
-    const createdMs = Date.parse(created);
-    if (Number.isNaN(createdMs)) {
+    const startMs = Date.parse(date);
+    if (Number.isNaN(startMs)) {
         return true;
     }
-    return Date.now() >= createdMs + effectiveDelayMs;
+    return Date.now() >= startMs + effectiveDelayMs;
 }
 
 /**
  * Resolve the update candidate tag, per-kind semver candidates, and candidate image config
  * for a container across all watchers.
  *
- * - Fast-path (`latest`, no positive delay, or `delayFrom === 'detected'`): runs the exact
+ * - Fast-path (`latest`, or no positive delay): runs the exact
  *   legacy sequence (`resolveCandidateTag` -> `resolveUpdateCandidatesByKind` -> `resolveCandidateConfig`).
  * - `matured` strategy: probes candidate tags in descending order up to `maxCandidates`,
  *   selecting the newest valid candidate whose cool-down has elapsed. Falls back to the
  *   first valid candidate when no tag has matured or when a registry error occurs after
- *   resolving the first valid candidate.
+ *   resolving the first valid candidate. With `delayFrom === 'detected'`, the cool-down of
+ *   each candidate starts when that tag and digest were first seen, so a newer release does
+ *   not restart it, while a tag moved to another digest does.
  */
 export async function resolveCandidateUpdate(
     options: ResolveCandidateUpdateOptions,
@@ -90,9 +94,7 @@ export async function resolveCandidateUpdate(
     }
 
     const useMatured =
-        container.delayStrategy === 'matured' &&
-        container.delayFrom !== 'detected' &&
-        hasAnyPositiveDelay(container);
+        container.delayStrategy === 'matured' && hasAnyPositiveDelay(container);
 
     if (!useMatured) {
         const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
@@ -147,6 +149,31 @@ export async function resolveCandidateUpdate(
         maxCandidates ?? DEFAULT_DELAY_MAX_CANDIDATES,
     );
     let remainingBudget = budgetLimit;
+    const fromDetection = container.delayFrom === 'detected';
+    const previousResult = container.result;
+
+    const detectCandidate = (
+        tag: string,
+        remoteDigest?: RegistryManifest,
+    ): string | undefined => {
+        if (!fromDetection) {
+            return undefined;
+        }
+        const digest = remoteDigest?.digest;
+        // Keep the running cool-down when the strategy is switched to matured
+        const isPreviousResult =
+            digest !== undefined &&
+            previousResult?.tag === tag &&
+            previousResult.digest === digest;
+        return recordCandidateDetection({
+            image: container.image,
+            tag,
+            digest,
+            knownDetectedAt: isPreviousResult
+                ? previousResult.detectedAt
+                : undefined,
+        });
+    };
     const probedCache = new Map<string, ProbedCandidate | 'artifact'>();
 
     const probeTag = async (
@@ -163,10 +190,15 @@ export async function resolveCandidateUpdate(
         remainingBudget -= 1;
 
         if (typeof registryProvider.getImageManifestDigest !== 'function') {
+            const detectedAt = detectCandidate(candidateTag);
             const entry: ProbedCandidate = {
                 tag: candidateTag,
+                detectedAt,
                 configFetched: false,
-                matured: true,
+                matured: isDateMatured(
+                    detectedAt,
+                    resolveDelayMsForTag(container, candidateTag) ?? 0,
+                ),
             };
             probedCache.set(candidateTag, entry);
             return entry;
@@ -199,9 +231,11 @@ export async function resolveCandidateUpdate(
             throw e;
         }
 
+        const detectedAt = detectCandidate(candidateTag, remoteDigest);
         onManifestResolved?.({
             tag: candidateTag,
             remoteDigest,
+            detectedAt,
             created: remoteDigest?.created,
             configFetched: false,
             matured: false,
@@ -213,6 +247,7 @@ export async function resolveCandidateUpdate(
                 tag: candidateTag,
                 remoteDigest,
                 created: remoteDigest?.created,
+                detectedAt,
                 configFetched: false,
                 matured: true,
             };
@@ -225,6 +260,7 @@ export async function resolveCandidateUpdate(
         let configFetched = false;
 
         if (
+            !fromDetection &&
             created === undefined &&
             remoteDigest?.version !== 1 &&
             remoteDigest?.digest &&
@@ -246,9 +282,13 @@ export async function resolveCandidateUpdate(
             tag: candidateTag,
             remoteDigest,
             created,
+            detectedAt,
             version,
             configFetched,
-            matured: isCreatedMatured(created, effectiveDelayMs),
+            matured: isDateMatured(
+                fromDetection ? detectedAt : created,
+                effectiveDelayMs,
+            ),
         };
         probedCache.set(candidateTag, entry);
         return entry;
@@ -344,6 +384,9 @@ export async function resolveCandidateUpdate(
     }
 
     result.tag = chosen.tag;
+    if (chosen.detectedAt) {
+        result.detectedAt = chosen.detectedAt;
+    }
     if (chosen.remoteDigest?.digest) {
         result.digest = chosen.remoteDigest.digest;
         result.created = chosen.created ?? chosen.remoteDigest.created;

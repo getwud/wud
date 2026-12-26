@@ -192,7 +192,7 @@ If WUD connects to a worker node instead of a manager node, Docker will reject t
     required={false}
     defaultValue="latest"
     supported="`latest`, `matured`">
-    Cool-down candidate selection strategy: newest tag only (`latest`) or newest matured tag (`matured`). Incompatible with `DELAYFROM=detected` (falls back to `latest`) and does not apply to floating digest-only tags.
+    Cool-down candidate selection strategy: newest tag only (`latest`) or newest matured tag (`matured`). Does not apply to floating digest-only tags.
   </ConfigOption>
 
   <ConfigOption

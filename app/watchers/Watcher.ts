@@ -231,13 +231,7 @@ abstract class Watcher extends Component {
         const configDelayStrategy = this.resolveDelayStrategy(
             config.delaystrategy,
         );
-        let delayStrategy = labelDelayStrategy ?? configDelayStrategy;
-        if (delayStrategy === 'matured' && delayFrom === 'detected') {
-            this.log?.warn(
-                `Cool-down strategy "matured" is incompatible with delay.from="detected"; falling back to "latest"`,
-            );
-            delayStrategy = 'latest';
-        }
+        const delayStrategy = labelDelayStrategy ?? configDelayStrategy;
 
         return {
             delay: labelDelay ?? config.delay,
