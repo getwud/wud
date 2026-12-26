@@ -1575,9 +1575,11 @@ describe('Docker Watcher', () => {
 
             expect(warn).not.toHaveBeenCalled();
             expect(docker.onDockerEvent).toHaveBeenCalledTimes(3);
-            expect(docker.onDockerEvent.mock.calls[0][0]).toEqual(event);
-            expect(docker.onDockerEvent.mock.calls[1][0]).toEqual(event);
-            expect(docker.onDockerEvent.mock.calls[2][0]).toEqual(event);
+            for (let i = 0; i < 3; i += 1) {
+                const received = docker.onDockerEvent.mock.calls[i][0];
+                expect(Buffer.isBuffer(received)).toBe(true);
+                expect(received.equals(event)).toBe(true);
+            }
         });
 
         test('should update container status on other events', async () => {

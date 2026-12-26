@@ -116,4 +116,12 @@ async function logout() {
   return response.json();
 }
 
-export { getStrategies, getUser, loginBasic, getOidcRedirection, logout };
+/**
+ * Navigate browser to an external redirect URL (e.g. OIDC provider).
+ * @param targetUrl
+ */
+function redirectTo(targetUrl: string) {
+  window.location.href = targetUrl;
+}
+
+export { getStrategies, getUser, loginBasic, getOidcRedirection, logout, redirectTo };

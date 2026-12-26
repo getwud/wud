@@ -9,9 +9,11 @@ module.exports = {
             'ts-jest',
             {
                 useESM: true,
+                diagnostics: false,
                 tsconfig: {
                     module: 'ESNext',
                     moduleResolution: 'node',
+                    isolatedModules: true,
                 },
             },
         ],
@@ -19,8 +21,10 @@ module.exports = {
             'ts-jest',
             {
                 useESM: true,
+                diagnostics: false,
                 tsconfig: {
                     allowJs: true,
+                    isolatedModules: true,
                 },
             },
         ],

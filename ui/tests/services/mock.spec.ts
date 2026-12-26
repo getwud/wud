@@ -28,6 +28,19 @@ describe('Mock Service and Demo Mode', () => {
   });
 
   describe('mockService operations', () => {
+    beforeEach(() => {
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn: TimerHandler) => {
+        if (typeof fn === 'function') {
+          fn();
+        }
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     it('returns app infos', async () => {
       const appInfos = await mockService.getAppInfos();
       expect(appInfos).toHaveProperty('name', 'wud');

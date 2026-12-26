@@ -2,12 +2,13 @@ import { mount } from '@vue/test-utils';
 import LoginView from '@/views/LoginView.vue';
 import LoginBasic from '@/components/LoginBasic.vue';
 import LoginOidc from '@/components/LoginOidc.vue';
-import { getStrategies, getOidcRedirection } from '@/services/auth';
+import { getStrategies, getOidcRedirection, redirectTo } from '@/services/auth';
 
 // Mock services
 vi.mock('@/services/auth', () => ({
   getStrategies: vi.fn(),
-  getOidcRedirection: vi.fn()
+  getOidcRedirection: vi.fn(),
+  redirectTo: vi.fn(),
 }));
 
 // Mock router
@@ -25,6 +26,7 @@ describe('LoginView', () => {
   beforeEach(() => {
     (getStrategies as ReturnType<typeof vi.fn>).mockReset();
     (getOidcRedirection as ReturnType<typeof vi.fn>).mockReset();
+    (redirectTo as ReturnType<typeof vi.fn>).mockReset();
     mockRouter.push.mockReset();
     mockRouter.replace.mockReset();
     mockRoute.query = {};
@@ -99,20 +101,21 @@ describe('LoginView', () => {
 
       it('uses window.history.replaceState() (not $router.replace()) to strip ?error from URL', () => {
           // Simulate a webHistory URL where ?error is a real query param (production mode)
-          Object.defineProperty(window, 'location', {
-              configurable: true,
-              value: { href: 'http://localhost/login?error=Access+denied' },
-          });
-          mockRoute.query = { error: 'Access denied' };
-          mountComponent([{ type: 'oidc', name: 'authentik' }]);
+          originalHistoryReplaceState.call(window.history, {}, '', '/login?error=Access+denied');
+          try {
+              mockRoute.query = { error: 'Access denied' };
+              mountComponent([{ type: 'oidc', name: 'authentik' }]);
 
-          // window.history.replaceState must be called to strip ?error
-          expect(mockHistoryReplaceState).toHaveBeenCalled();
-          const calledUrl: string = mockHistoryReplaceState.mock.calls[0][2];
-          expect(calledUrl).not.toContain('error');
+              // window.history.replaceState must be called to strip ?error
+              expect(mockHistoryReplaceState).toHaveBeenCalled();
+              const calledUrl: string = mockHistoryReplaceState.mock.calls[0][2];
+              expect(calledUrl).not.toContain('error');
 
-          // $router.replace() must NOT be called (would re-trigger beforeRouteEnter → infinite loop)
-          expect(mockRouter.replace).not.toHaveBeenCalled();
+              // $router.replace() must NOT be called (would re-trigger beforeRouteEnter → infinite loop)
+              expect(mockRouter.replace).not.toHaveBeenCalled();
+          } finally {
+              originalHistoryReplaceState.call(window.history, {}, '', '/');
+          }
       });
 
       it('emits error notification after stripping ?error from URL', (done) => {
@@ -161,18 +164,11 @@ describe('LoginView', () => {
           (getStrategies as ReturnType<typeof vi.fn>).mockResolvedValue([{ type: 'oidc', redirect: true, name: 'google' }]);
           (getOidcRedirection as ReturnType<typeof vi.fn>).mockResolvedValue({ url: 'http://google.com' });
           
-          // Mock window.location
-          const originalLocation = window.location;
-          delete window.location;
-          window.location = { href: '' };
-          
           const next = vi.fn();
           await LoginView.beforeRouteEnter.call(LoginView, {}, {}, next);
-          
-          expect(window.location.href).toBe('http://google.com');
+
+          expect(redirectTo).toHaveBeenCalledWith('http://google.com');
           expect(next).not.toHaveBeenCalled();
-          
-          window.location = originalLocation;
       });
 
       it('filters supported strategies and populates vm when multiple strategies exist', async () => {
@@ -201,19 +197,13 @@ describe('LoginView', () => {
           ]);
           (getOidcRedirection as ReturnType<typeof vi.fn>).mockResolvedValue({ url: 'http://authentik.com/auth' });
 
-          const originalLocation = window.location;
-          delete (window as any).location;
-          (window as any).location = { href: '' };
-
           const next = vi.fn();
           const to = { query: { next: '/containers' } };
           await LoginView.beforeRouteEnter.call(LoginView, to, {}, next);
 
           expect(getOidcRedirection).toHaveBeenCalledWith('authentik', '/containers');
-          expect(window.location.href).toBe('http://authentik.com/auth');
+          expect(redirectTo).toHaveBeenCalledWith('http://authentik.com/auth');
           expect(next).not.toHaveBeenCalled();
-
-          window.location = originalLocation;
       });
   });
 
