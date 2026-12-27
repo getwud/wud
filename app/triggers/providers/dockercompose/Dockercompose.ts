@@ -19,6 +19,7 @@ import {
 import { isSelfContainer } from '../docker/self';
 import { waitForHealthy } from '../docker/health';
 import { projectMutex } from './mutex';
+import { InFlightOperation, startOperation } from '../docker/inFlight';
 import { verifyContainerLabelsLive } from '../../../watchers/providers/docker/labelSanitizer';
 
 interface ComposeImageUpdate {
@@ -664,6 +665,24 @@ export interface DockercomposeConfiguration extends DockerConfiguration {
  * Update a Docker compose stack with an updated one.
  */
 class Dockercompose extends Docker {
+    private readonly composeBatches = new WeakMap<
+        Container[],
+        {
+            operation: InFlightOperation;
+            selfUpdates: Array<() => Promise<void>>;
+        }
+    >();
+    private readonly enclosingOperations = new WeakMap<
+        Container,
+        InFlightOperation
+    >();
+
+    protected getEnclosingOperation(
+        container: Container,
+    ): InFlightOperation | undefined {
+        return this.enclosingOperations.get(container);
+    }
+
     declare public configuration: DockercomposeConfiguration;
     private readonly verifiedContainerProvenance = new WeakMap<
         Container,
@@ -1085,6 +1104,18 @@ class Dockercompose extends Docker {
      * @returns {Promise<void>}
      */
     async triggerBatch(containers) {
+        const operation = startOperation();
+        try {
+            await this.updateComposeStacks(containers, operation);
+        } finally {
+            operation.done();
+        }
+    }
+
+    private async updateComposeStacks(
+        containers: Container[],
+        operation: InFlightOperation,
+    ) {
         const containersToUpdate = containers
             .filter((c) => c.updateAvailable)
             .filter((c) => {
@@ -1171,8 +1202,25 @@ class Dockercompose extends Docker {
         }
 
         // Process each compose file group
-        for (const [composeFile, containersInFile] of containersByComposeFile) {
-            await this.processComposeFile(composeFile, containersInFile);
+        const selfUpdates: Array<() => Promise<void>> = [];
+        try {
+            for (const [
+                composeFile,
+                containersInFile,
+            ] of containersByComposeFile) {
+                for (const container of containersInFile) {
+                    this.enclosingOperations.set(container, operation);
+                }
+                this.composeBatches.set(containersInFile, {
+                    operation,
+                    selfUpdates,
+                });
+                await this.processComposeFile(composeFile, containersInFile);
+            }
+        } finally {
+            for (const selfUpdate of selfUpdates) {
+                await selfUpdate();
+            }
         }
     }
 
@@ -1183,7 +1231,9 @@ class Dockercompose extends Docker {
      * @returns {Promise<void>}
      */
     async processComposeFile(composeFile, containers) {
-        return projectMutex.withLock(composeFile, async () => {
+        const batch = this.composeBatches.get(containers);
+        let selfUpdate: (() => Promise<void>) | undefined;
+        await projectMutex.withLock(composeFile, async () => {
             this.log.info(`Processing compose file: ${composeFile}`);
 
             // Ensure every container's labels are live-verified even when
@@ -1233,6 +1283,33 @@ class Dockercompose extends Docker {
                     this.verifiedContainerProvenance.get(container) === true,
                     selfContainerId,
                 );
+            };
+
+            const reportFailure = async (e: any) => {
+                this.log.error(`Compose update failed: ${e.message}`);
+                if (this.configuration.recreate === false) {
+                    // File-only mode: no hooks, no update events
+                    return;
+                }
+                const failedContainers =
+                    containersToUpdate && containersToUpdate.length > 0
+                        ? containersToUpdate
+                        : containersFiltered;
+                for (const container of failedContainers) {
+                    container.error = e.message;
+                    try {
+                        await HookManager.runFailureHooks(
+                            container,
+                            this.configuration.hooks,
+                            hookContextFor(container),
+                        );
+                    } catch (hookErr: any) {
+                        this.log.error(
+                            `Failure hooks failed for ${container.name}: ${hookErr.message}`,
+                        );
+                    }
+                    event.emitContainerUpdateFailure(container);
+                }
             };
 
             try {
@@ -1341,6 +1418,15 @@ class Dockercompose extends Docker {
                     ...recreateOnlyContainers,
                 ];
 
+                if (batch) {
+                    for (const container of allContainersToRecreate) {
+                        this.enclosingOperations.set(
+                            container,
+                            batch.operation,
+                        );
+                    }
+                }
+
                 const extraUpdateOptions = (
                     container: Container,
                 ): Partial<PerformUpdateOptions> => {
@@ -1429,6 +1515,17 @@ class Dockercompose extends Docker {
                     orderedContainersToUpdate.filter(
                         (container) => !recreateOnlyContainers.has(container),
                     );
+                const recreateSelf = async () => {
+                    try {
+                        await this.recreateSelfContainers(
+                            plan.selfContainers,
+                            extraUpdateOptions,
+                        );
+                    } catch (e: unknown) {
+                        await reportFailure(e);
+                        throw e;
+                    }
+                };
                 const gateDependency = (container: Container) =>
                     this.waitForHealthyDependencies(
                         compose,
@@ -1503,10 +1600,7 @@ class Dockercompose extends Docker {
                             );
                             event.emitContainerUpdateSuccess(container);
                         }
-                        await this.recreateSelfContainers(
-                            plan.selfContainers,
-                            extraUpdateOptions,
-                        );
+                        selfUpdate = recreateSelf;
                     } else {
                         // Rolled back
                         if (plan.selfContainers.length > 0) {
@@ -1598,38 +1692,20 @@ class Dockercompose extends Docker {
                 }
 
                 // WUD itself, last: nothing is left to cut short when it stops
-                await this.recreateSelfContainers(
-                    plan.selfContainers,
-                    extraUpdateOptions,
-                );
+                selfUpdate = recreateSelf;
             } catch (e: any) {
-                this.log.error(`Compose update failed: ${e.message}`);
-                if (this.configuration.recreate === false) {
-                    // File-only mode: no hooks, no update events
-                    throw e;
-                }
-                const failedContainers =
-                    containersToUpdate && containersToUpdate.length > 0
-                        ? containersToUpdate
-                        : containersFiltered;
-                for (const container of failedContainers) {
-                    container.error = e.message;
-                    try {
-                        await HookManager.runFailureHooks(
-                            container,
-                            this.configuration.hooks,
-                            hookContextFor(container),
-                        );
-                    } catch (hookErr: any) {
-                        this.log.error(
-                            `Failure hooks failed for ${container.name}: ${hookErr.message}`,
-                        );
-                    }
-                    event.emitContainerUpdateFailure(container);
-                }
+                await reportFailure(e);
                 throw e;
             }
         });
+
+        if (selfUpdate) {
+            if (batch) {
+                batch.selfUpdates.push(selfUpdate);
+            } else {
+                await selfUpdate();
+            }
+        }
     }
 
     /**

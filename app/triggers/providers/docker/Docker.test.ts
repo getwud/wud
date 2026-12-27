@@ -18,6 +18,7 @@ import { HookManager } from '../../hooks/HookManager';
 import log from '../../../log';
 import Trigger from '../Trigger';
 import * as event from '../../../event';
+import { Docker as DockerWatcher } from '../../../watchers/providers/docker/Docker';
 
 const configurationValid = {
     prune: false,
@@ -2613,6 +2614,104 @@ const selfContainer = {
     },
     updateKind: { remoteValue: '9.0.3' },
 };
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test('triggerBatch should replace WUD only after the sibling updates have finished', async () => {
+    const { dockerApi, createContainer } = buildSelfUpdateDockerApi();
+    let finishSibling;
+    const siblingDockerApi = {
+        getContainer: () =>
+            new Promise((resolve) => {
+                finishSibling = () => resolve(undefined);
+            }),
+    };
+    const watcherSpy = jest
+        .spyOn(docker, 'getWatcher')
+        .mockImplementation((container) => ({
+            dockerApi:
+                container.name === 'sibling' ? siblingDockerApi : dockerApi,
+            configuration: { socket: '/var/run/docker.sock' },
+        }));
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = { ...configurationValid, selfupdate: true };
+
+    const batch = docker.triggerBatch([
+        selfContainer,
+        { ...selfContainer, id: 'sibling-id', name: 'sibling' },
+    ]);
+    await settle();
+    expect(createContainer).not.toHaveBeenCalled();
+
+    finishSibling();
+    await batch;
+    expect(createContainer).toHaveBeenCalledTimes(1);
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
+
+test('trigger should not replace WUD before the scan and a later sibling finish', async () => {
+    const { dockerApi, createContainer } = buildSelfUpdateDockerApi();
+    const watcherSpy = jest.spyOn(docker, 'getWatcher').mockReturnValue({
+        dockerApi,
+        configuration: { socket: '/var/run/docker.sock' },
+    });
+    const selfSpy = jest
+        .spyOn(docker, 'resolveSelfContainerId')
+        .mockResolvedValue('123456798');
+    docker.configuration = { ...configurationValid, selfupdate: true };
+
+    const watcher = new DockerWatcher();
+    watcher.log = log;
+    let selfUpdate;
+    let siblingUpdate;
+    let finishSibling;
+    let helpersDuringScan;
+    watcherSpy.mockImplementation((container) => ({
+        dockerApi:
+            container.name === 'sibling'
+                ? {
+                      getContainer: () =>
+                          new Promise((resolve) => {
+                              finishSibling = () => resolve(undefined);
+                          }),
+                  }
+                : dockerApi,
+        configuration: { socket: '/var/run/docker.sock' },
+    }));
+    jest.spyOn(watcher, 'getContainers').mockResolvedValue([]);
+    jest.spyOn(watcher, 'processWatchContainers').mockImplementation(
+        async () => {
+            selfUpdate = docker.trigger(selfContainer);
+            await settle();
+            siblingUpdate = docker.trigger({
+                ...selfContainer,
+                id: 'sibling-id',
+                name: 'sibling',
+            });
+            helpersDuringScan = createContainer.mock.calls.length;
+            return [];
+        },
+    );
+
+    await expect(watcher.watch()).resolves.toEqual([]);
+    await settle();
+    expect(helpersDuringScan).toEqual(0);
+    expect(createContainer).not.toHaveBeenCalled();
+
+    finishSibling();
+    await siblingUpdate;
+    await selfUpdate;
+    expect(createContainer).toHaveBeenCalledTimes(1);
+
+    docker.configuration = configurationValid;
+    watcherSpy.mockRestore();
+    selfSpy.mockRestore();
+});
 
 test('trigger should refuse to replace the container WUD runs in by default', async () => {
     const { dockerApi, stop, remove } = buildSelfUpdateDockerApi();

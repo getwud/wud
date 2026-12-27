@@ -177,6 +177,9 @@ so the code performing the swap is always known to support it, and it:
 5. on success, removes the old container and renames the replacement;
 6. on failure, removes the replacement and restarts the old container.
 
+The helper is only started once the other in-flight container updates and watcher
+scans have finished, so replacing WUD does not cut them short.
+
 For socket-based watchers, the helper mounts the same Docker socket; for
 `WUD_WATCHER_{watcher_name}_HOST` watchers, it connects over TCP/TLS without
 mounting `/var/run/docker.sock`. The helper is named `wud-self-update` and is
