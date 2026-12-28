@@ -1638,8 +1638,6 @@ export default defineComponent({
 }
 
 .compact-containers :deep(.v-data-table__tr) {
-  border-radius: 8px;
-  margin-block: 6px;
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1649,8 +1647,7 @@ export default defineComponent({
   display: block;
   height: auto !important;
   padding-inline: 12px;
-  border: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
-  border-radius: 8px;
+  border-bottom: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
 .compact-containers :deep(.v-data-table__tr > :is(.v-data-table__td--select-row, .compact-actions-cell)) {
