@@ -4,6 +4,7 @@ import joi from 'joi';
 import { Request } from 'express';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const NUMERIC_KEY_PATTERN = /^\d+$/;
 
 function setNestedValue(
     target: Record<string, unknown>,
@@ -23,12 +24,11 @@ function setNestedValue(
         if (i === keys.length - 1) {
             current[key] = value;
         } else {
+            const nextKey = keys[i + 1];
             const next = current[key];
-            if (
-                next === null ||
-                typeof next !== 'object' ||
-                Array.isArray(next)
-            ) {
+            if (NUMERIC_KEY_PATTERN.test(nextKey) && !Array.isArray(next)) {
+                current[key] = [];
+            } else if (next === null || typeof next !== 'object') {
                 current[key] = {};
             }
             current = current[key] as Record<string, unknown>;
