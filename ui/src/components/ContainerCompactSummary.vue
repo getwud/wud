@@ -1,5 +1,5 @@
 <template>
-  <button type="button" class="compact-summary text-start py-2" @click.stop="$emit('open')">
+  <button type="button" class="compact-summary text-start pt-1 pb-0" @click.stop="$emit('open')">
     <span class="d-flex align-center font-weight-bold summary-name">
       <IconRenderer :icon="icon || 'mdi:docker'" :size="20" :margin-right="8" aria-hidden="true" />
       <span>{{ name }}</span>
@@ -26,7 +26,7 @@
       <span v-else-if="status" class="text-medium-emphasis">{{ status.label }}</span>
     </span>
   </button>
-  <details v-if="hasDetails" class="compact-details text-body-small pb-2" @click.stop>
+  <details v-if="hasDetails" class="compact-details text-body-small" @click.stop>
     <summary :aria-label="`Details for ${name}`">Details</summary>
     <dl v-if="hasMetadata" class="mt-1">
       <template v-if="watcher">
@@ -87,6 +87,13 @@ defineEmits<{ open: [] }>();
 <style scoped>
 .compact-summary {
   display: block;
+  appearance: none;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding-inline: 0;
   width: 100%;
   min-height: 44px;
   overflow-wrap: anywhere;
@@ -96,9 +103,14 @@ defineEmits<{ open: [] }>();
   overflow-wrap: anywhere;
 }
 
+.compact-details[open] {
+  padding-bottom: 8px;
+}
+
 .compact-details summary {
   cursor: pointer;
   width: fit-content;
+  box-sizing: border-box;
   min-height: 40px;
   padding-block: 10px;
 }

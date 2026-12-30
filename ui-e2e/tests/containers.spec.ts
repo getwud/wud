@@ -10,6 +10,18 @@ test.describe('Containers View', () => {
     await expect(page).toHaveURL(/\/containers/);
   });
 
+  test('keeps mobile summaries unboxed and details accessible', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const summary = page.locator('.compact-summary').first();
+    await expect(summary).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(summary).toHaveCSS('border-top-width', '0px');
+    expect(await summary.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+    const details = page.locator('.compact-details').first();
+    await details.locator('summary').click();
+    await expect(details.locator('dl')).toBeVisible();
+  });
+
   test('should list containers', async ({ page }) => {
     // Wait for containers to load in v-data-table
     const rows = page.locator('.v-data-table tbody tr');
