@@ -48,6 +48,13 @@ import {
     replaceContainerWithHealthGate,
     resolveRollbackConfig,
 } from './rollback';
+import {
+    DependentNetworkMeta,
+    buildDependentContainer,
+    findNetworkModeDependents,
+    planNetworkDependencyWaves,
+    resolveUpdatedNetworkMode,
+} from './networkCascade';
 
 const MAX_PULL_RATE_LIMIT_RETRIES = 3;
 const PULL_RATE_LIMIT_BACKOFF_BASE_MS = 2000;
@@ -499,10 +506,18 @@ export interface PerformUpdateOptions {
     emitEvents?: boolean;
     /** Recreate the container with its current image without update/pull/prune steps. */
     recreateOnly?: boolean;
+    /** Recreate even if the newly pulled image ID matches the running container (e.g. to re-attach a replaced network_mode provider). */
+    forceRecreate?: boolean;
     /** Resolve an updated HostConfig.NetworkMode before recreating the container. */
     resolveNetworkMode?: () => Promise<string | undefined>;
     /** Emit container rollback event and warnings (defaults to true). */
     emitRollback?: boolean;
+    /** Cascade-recreate containers sharing this container's network namespace (defaults to true for `docker` trigger). */
+    cascadeNetworkDependents?: boolean;
+    /** Container IDs already scheduled in the current batch (updated in their own wave instead of via cascade). */
+    batchContainerIds?: Set<string>;
+    /** Callback invoked after a container is successfully replaced with a new ID. */
+    onContainerReplaced?: (oldId: string, newId: string) => void;
 }
 
 /**
@@ -1824,6 +1839,7 @@ class Docker extends Trigger {
 
         if (
             !recreateOnly &&
+            !opts.forceRecreate &&
             newImageSpec &&
             currentContainerSpec.Image &&
             newImageSpec.Id === currentContainerSpec.Image
@@ -2003,6 +2019,10 @@ class Docker extends Trigger {
                     const newContainerId = outcome.containerId;
                     const oldContainerId = currentContainerSpec.Id;
                     if (newContainerId) {
+                        opts.onContainerReplaced?.(
+                            oldContainerId,
+                            newContainerId,
+                        );
                         try {
                             await watcher.reconcileContainer(newContainerId, {
                                 oldContainerId,
@@ -2058,15 +2078,18 @@ class Docker extends Trigger {
             // Post-update reconciliation
             const newContainerId = newContainer.id;
             const oldContainerId = currentContainerSpec.Id;
-            try {
-                await watcher.reconcileContainer(newContainerId, {
-                    oldContainerId,
-                    forceRefresh: true,
-                });
-            } catch (reconcileErr: any) {
-                logContainer.warn(
-                    `Post-update reconcile failed for container ${newContainerId}: ${reconcileErr.message}`,
-                );
+            if (newContainerId) {
+                opts.onContainerReplaced?.(oldContainerId, newContainerId);
+                try {
+                    await watcher.reconcileContainer(newContainerId, {
+                        oldContainerId,
+                        forceRefresh: true,
+                    });
+                } catch (reconcileErr: any) {
+                    logContainer.warn(
+                        `Post-update reconcile failed for container ${newContainerId}: ${reconcileErr.message}`,
+                    );
+                }
             }
 
             // Post-update hooks
@@ -2089,6 +2112,15 @@ class Docker extends Trigger {
                     verifiedContainer,
                     logContainer,
                 );
+            }
+
+            if (newContainerId) {
+                return {
+                    rolledBack: false,
+                    durationMs: 0,
+                    status: 'succeeded',
+                    containerId: newContainerId,
+                };
             }
         } catch (e: any) {
             logContainer.error(`Container update failed: ${e.message}`);
@@ -2421,6 +2453,183 @@ class Docker extends Trigger {
     }
 
     /**
+     * Recreate containers attached to a replaced provider via
+     * `network_mode: container:<oldId|name>` so they re-attach to the new
+     * provider container's network namespace.
+     *
+     * Failures are isolated per dependent (logged at error level rather than
+     * thrown) so one broken sidecar never strands remaining siblings or
+     * triggers contradictory failure hooks/events for an already-committed
+     * provider update. WUD self-dependents always run last when `selfupdate`
+     * is enabled so helper shutdown never interrupts sibling recreations.
+     */
+    private async cascadeNetworkDependents(
+        dockerApi: Dockerode,
+        watcherName: string,
+        oldProviderId: string,
+        providerName: string,
+        newProviderId: string,
+        opts: PerformUpdateOptions,
+        logContainer: Logger,
+    ): Promise<void> {
+        if (typeof dockerApi?.listContainers !== 'function') {
+            return;
+        }
+
+        const visited = new Set<string>([oldProviderId, newProviderId]);
+        const pendingProviders: Array<{
+            oldProviderId: string;
+            providerName: string;
+            newProviderId: string;
+        }> = [{ oldProviderId, providerName, newProviderId }];
+        const deferredSelfDependents: Array<{
+            depContainer: Container;
+            targetNetworkMode: string;
+        }> = [];
+        const disabledRollbackGate: RollbackConfig = {
+            enabled: false,
+            window: 1,
+            interval: 1,
+            grace: 1,
+        };
+        let selfContainerIdResolved = false;
+        let selfContainerId: string | undefined;
+
+        while (pendingProviders.length > 0) {
+            const current = pendingProviders.shift()!;
+            let listed: Dockerode.ContainerInfo[];
+            try {
+                listed = (await dockerApi.listContainers({ all: true })) || [];
+            } catch (e: unknown) {
+                const message = e instanceof Error ? e.message : String(e);
+                logContainer.warn(
+                    `Unable to list containers while checking network_mode dependents (${message})`,
+                );
+                continue;
+            }
+
+            const excludeIds = new Set<string>(visited);
+            if (opts.batchContainerIds) {
+                for (const batchId of opts.batchContainerIds) {
+                    excludeIds.add(batchId);
+                }
+            }
+
+            const dependents = findNetworkModeDependents(
+                listed,
+                current.oldProviderId,
+                current.providerName,
+                excludeIds,
+            );
+            if (dependents.length === 0) {
+                continue;
+            }
+
+            if (!selfContainerIdResolved) {
+                selfContainerId = await this.resolveSelfContainerId(dockerApi);
+                selfContainerIdResolved = true;
+            }
+
+            for (const depInfo of dependents) {
+                let depName =
+                    depInfo.Names?.[0]?.replace(/^\//, '') || depInfo.Id;
+                try {
+                    const depContainer = buildDependentContainer(
+                        depInfo,
+                        watcherName,
+                    );
+                    depName = depContainer.name || depName;
+                    visited.add(depContainer.id);
+
+                    const targetNetworkMode = resolveUpdatedNetworkMode(
+                        depInfo.HostConfig?.NetworkMode,
+                        current.oldProviderId,
+                        current.providerName,
+                        current.newProviderId,
+                    );
+
+                    // Defer WUD itself until every non-self transitive dependent
+                    // has finished recreating so self-update never interrupts
+                    // remaining siblings or deeper hops.
+                    if (isSelfContainer(depContainer.id, selfContainerId)) {
+                        if (!this.configuration.selfupdate) {
+                            logContainer.warn(
+                                `Skipping network-dependent recreation of WUD container ${depContainer.name} because selfupdate is disabled`,
+                            );
+                            continue;
+                        }
+                        deferredSelfDependents.push({
+                            depContainer,
+                            targetNetworkMode,
+                        });
+                        continue;
+                    }
+
+                    logContainer.info(
+                        `Recreating network_mode dependent container ${depContainer.name} onto ${targetNetworkMode}`,
+                    );
+                    const depOutcome = await this.performUpdate(depContainer, {
+                        recreateOnly: true,
+                        runHooks: false,
+                        emitEvents: false,
+                        // The previous provider container has already been removed,
+                        // so health-gated rollback on a cascaded dependent cannot
+                        // restart the old sidecar against the deleted netns.
+                        gate: disabledRollbackGate,
+                        gateHealth: false,
+                        emitRollback: false,
+                        resolveNetworkMode: async () => targetNetworkMode,
+                        onContainerReplaced: opts.onContainerReplaced,
+                    });
+                    if (
+                        depOutcome &&
+                        !depOutcome.rolledBack &&
+                        depOutcome.containerId
+                    ) {
+                        visited.add(depOutcome.containerId);
+                        pendingProviders.push({
+                            oldProviderId: depContainer.id,
+                            providerName: depContainer.name,
+                            newProviderId: depOutcome.containerId,
+                        });
+                    }
+                } catch (e: unknown) {
+                    const message = e instanceof Error ? e.message : String(e);
+                    logContainer.error(
+                        `Failed to recreate network_mode dependent container ${depName}: ${message}`,
+                    );
+                }
+            }
+        }
+
+        for (const {
+            depContainer,
+            targetNetworkMode,
+        } of deferredSelfDependents) {
+            try {
+                logContainer.info(
+                    `Recreating network_mode dependent container ${depContainer.name} onto ${targetNetworkMode}`,
+                );
+                await this.performUpdate(depContainer, {
+                    recreateOnly: true,
+                    runHooks: false,
+                    emitEvents: false,
+                    gate: disabledRollbackGate,
+                    gateHealth: false,
+                    emitRollback: false,
+                    resolveNetworkMode: async () => targetNetworkMode,
+                    onContainerReplaced: opts.onContainerReplaced,
+                });
+            } catch (e: unknown) {
+                const message = e instanceof Error ? e.message : String(e);
+                logContainer.error(
+                    `Failed to recreate network_mode dependent container ${depContainer.name}: ${message}`,
+                );
+            }
+        }
+    }
+
+    /**
      * Update the container.
      */
     async trigger(
@@ -2430,7 +2639,30 @@ class Docker extends Trigger {
         if (!options?.recreateOnly) {
             this.assertNotUpstreamTracked(container);
         }
-        await this.performUpdate(container, options);
+        const outcome = await this.performUpdate(container, options);
+        if (
+            this.type === 'docker' &&
+            options?.cascadeNetworkDependents !== false &&
+            outcome &&
+            !outcome.rolledBack &&
+            outcome.containerId
+        ) {
+            const dockerApi = this.getWatcher(container)?.dockerApi;
+            if (dockerApi) {
+                const logContainer = this.log.child({
+                    container: fullName(container),
+                });
+                await this.cascadeNetworkDependents(
+                    dockerApi,
+                    container.watcher,
+                    container.id,
+                    container.name,
+                    outcome.containerId,
+                    options || {},
+                    logContainer,
+                );
+            }
+        }
     }
 
     /**
@@ -2447,24 +2679,148 @@ class Docker extends Trigger {
             }
             return true;
         });
-        // Let every sibling finish (success or failure) before reporting, so
-        // a partial failure never leaves other updates of the batch orphaned.
-        const results = await Promise.allSettled(
-            containersToUpdate.map((container) => this.trigger(container)),
-        );
-        const failures = results
-            .map((result, index) => ({
-                result,
-                container: containersToUpdate[index],
-            }))
-            .filter(
-                (
-                    entry,
-                ): entry is {
-                    result: PromiseRejectedResult;
-                    container: Container;
-                } => entry.result.status === 'rejected',
+
+        // Order network_mode providers before their dependents when multiple
+        // containers update in the same batch so dependents recreate once on
+        // their new image attached directly to the new provider container ID.
+        let waves: Container[][] =
+            containersToUpdate.length > 0 ? [containersToUpdate] : [];
+        let dependentToProvider = new Map<string, string>();
+        let dependentMeta = new Map<string, DependentNetworkMeta>();
+        if (this.type === 'docker' && containersToUpdate.length > 1) {
+            const listedByWatcher = new Map<
+                string,
+                Dockerode.ContainerInfo[]
+            >();
+            for (const container of containersToUpdate) {
+                if (listedByWatcher.has(container.watcher)) {
+                    continue;
+                }
+                const dockerApi = this.getWatcher(container)?.dockerApi;
+                if (typeof dockerApi?.listContainers === 'function') {
+                    try {
+                        listedByWatcher.set(
+                            container.watcher,
+                            (await dockerApi.listContainers({ all: true })) ||
+                                [],
+                        );
+                    } catch (e: unknown) {
+                        const message =
+                            e instanceof Error ? e.message : String(e);
+                        this.log.warn(
+                            `Unable to list containers while planning batch dependency waves (${message})`,
+                        );
+                        listedByWatcher.set(container.watcher, []);
+                    }
+                }
+            }
+            const plan = planNetworkDependencyWaves(
+                containersToUpdate,
+                listedByWatcher,
             );
+            waves = plan.waves;
+            dependentToProvider = plan.dependentToProvider;
+            dependentMeta = plan.dependentMeta;
+        }
+
+        // If multi-wave execution is needed, defer WUD's own container into a
+        // trailing wave (unless another batch container depends on it) so
+        // self-update never stops the process before later dependent waves finish.
+        if (this.type === 'docker' && waves.length > 1) {
+            const selfIdsByWatcher = new Map<string, string | undefined>();
+            const batchProviderIds = new Set(dependentToProvider.values());
+            const deferredSelf: Container[] = [];
+            const nonSelfWaves: Container[][] = [];
+            for (const wave of waves) {
+                const kept: Container[] = [];
+                for (const container of wave) {
+                    if (!selfIdsByWatcher.has(container.watcher)) {
+                        const dockerApi = this.getWatcher(container)?.dockerApi;
+                        const resolved = dockerApi
+                            ? await this.resolveSelfContainerId(dockerApi)
+                            : undefined;
+                        selfIdsByWatcher.set(container.watcher, resolved);
+                    }
+                    if (
+                        isSelfContainer(
+                            container.id,
+                            selfIdsByWatcher.get(container.watcher),
+                        ) &&
+                        !batchProviderIds.has(container.id)
+                    ) {
+                        deferredSelf.push(container);
+                    } else {
+                        kept.push(container);
+                    }
+                }
+                if (kept.length > 0) {
+                    nonSelfWaves.push(kept);
+                }
+            }
+            if (deferredSelf.length > 0) {
+                nonSelfWaves.push(deferredSelf);
+            }
+            waves = nonSelfWaves;
+        }
+
+        const hasBatchNetworkDeps = dependentToProvider.size > 0;
+        const batchContainerIds = new Set(
+            containersToUpdate
+                .filter(
+                    (container) =>
+                        container.updateAvailable &&
+                        this.hasResolvableUpdate(container),
+                )
+                .map((container) => container.id),
+        );
+        const replacedIds = new Map<string, string>();
+        const failures: Array<{
+            result: PromiseRejectedResult;
+            container: Container;
+        }> = [];
+
+        // Let every sibling in a wave finish (success or failure) before
+        // reporting, so a partial failure never leaves other updates orphaned.
+        for (const wave of waves) {
+            const results = await Promise.allSettled(
+                wave.map(async (container) => {
+                    if (!hasBatchNetworkDeps) {
+                        await this.trigger(container);
+                        return;
+                    }
+                    const providerOldId = dependentToProvider.get(container.id);
+                    const providerNewId = providerOldId
+                        ? replacedIds.get(providerOldId)
+                        : undefined;
+                    const meta = dependentMeta.get(container.id);
+                    await this.trigger(container, {
+                        batchContainerIds,
+                        onContainerReplaced: (oldId, newId) => {
+                            replacedIds.set(oldId, newId);
+                        },
+                        ...(providerOldId && providerNewId
+                            ? {
+                                  forceRecreate: true,
+                                  resolveNetworkMode: async () =>
+                                      resolveUpdatedNetworkMode(
+                                          meta?.currentNetworkMode,
+                                          providerOldId,
+                                          meta?.providerName || '',
+                                          providerNewId,
+                                      ),
+                              }
+                            : {}),
+                    });
+                }),
+            );
+            for (let index = 0; index < results.length; index++) {
+                const result = results[index];
+                if (result.status === 'rejected') {
+                    failures.push({ result, container: wave[index] });
+                }
+            }
+        }
+
         if (failures.length === 1) {
             throw failures[0].result.reason;
         }
