@@ -59,9 +59,25 @@ test.each([
     expect(getImageVersion(source, config)).toBeUndefined();
 });
 
+test.each(['5.1.4_v2.0.11', 'v5.1_2.0.11.1', '1.2_3.' + '4'.repeat(58)])(
+    'preserve compound image version %s',
+    (value) => {
+        expect(getImageVersion('label:app', { Labels: { app: value } })).toBe(
+            value,
+        );
+    },
+);
+
 test.each([
     '',
     'latest',
+    '5.1.4_',
+    '5.1.4_secret',
+    '5.1.4_v2',
+    '5.1.4_2.0_3.0',
+    '5.1.4_2.0.11-beta',
+    '5.1.4_2.0.11.1.2',
+    '1.2_3.' + '4'.repeat(59),
     '1',
     '1.0\n',
     ' 1.0',

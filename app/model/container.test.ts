@@ -578,6 +578,8 @@ test('addUpdateKindProperty should compute semverDiff for digest update when ver
         { v1: '4.0.13.2932', v2: '4.0.14.2933', expected: 'patch' },
         { v1: '4.0.13.2932', v2: '4.1.13.2933', expected: 'minor' },
         { v1: '4.0.13.2932', v2: '5.0.13.2933', expected: 'major' },
+        { v1: '5.1.4_v2.0.11', v2: '5.1.4_v2.0.11', expected: 'rebuild' },
+        { v1: '5.1.4_v2.0.11', v2: '5.1.5_v2.0.12', expected: 'patch' },
         { v1: 'nightly', v2: 'nightly', expected: 'unknown' },
         { v1: 'invalid-alpha', v2: 'invalid-beta', expected: 'unknown' },
     ];
@@ -3284,6 +3286,9 @@ describe('HTTP(S) URI scheme restriction across container links', () => {
             ['v4.0.13.2932-ls274', 'v4.0.13.2933-ls275'],
             ['4.0.13', '4.0.13.0'],
             ['4.0.13.2932', '4.0.13'],
+            ['5.1.4_v2.0.11', '5.1.4_v2.0.12'],
+            ['5.1.4', '5.1.4_2.0'],
+            ['5.1.4_2.0', '5.1.4'],
         ])(
             'digest version %s to %s stays unknown without applying a patch delay',
             (local, remote) => {
