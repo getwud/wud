@@ -10,6 +10,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 ---
 
 - 🚀 [REGISTRY] Enable zero-config support for the public Gitea Container Registry (`docker.gitea.com`)
+- 🚀 [WATCHER] Recognize compound image versions such as `5.1.4_v2.0.11` and show both parts in default digest notifications
 - 🐛 [CONFIG] Parse triggers configured through indexed environment variables (for example `WUD_TRIGGER_..._HOOKS_0_PHASE`) as arrays instead of objects, so hooks are no longer rejected with `"hooks" must be an array` (fixes #1719)
 - 🐛 [TRIGGER] Recreate Docker containers using `network_mode: container:<target>` when their network provider container is updated by the Docker trigger, with topological wave ordering in batch mode (#1721)
 - 🐛 [UI] Fix text wrapping and excess spacing on mobile dashboards and remove the extra button border from container cards

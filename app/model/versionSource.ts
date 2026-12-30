@@ -19,9 +19,10 @@ export function isImageVersion(value: unknown): value is string {
     return (
         typeof value === 'string' &&
         value.length <= 64 &&
-        /^v?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?(?:\+[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$/.test(
-            value,
-        )
+        (/^v?\d+(?:\.\d+){1,3}_v?\d+(?:\.\d+){1,3}$/.test(value) ||
+            /^v?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?(?:\+[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$/.test(
+                value,
+            ))
     );
 }
 

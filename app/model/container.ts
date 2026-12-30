@@ -2,6 +2,7 @@ import joi from 'joi';
 import semver from 'semver';
 import logger from '../log';
 import * as tag from '../tag';
+import { isImageVersion } from './versionSource';
 
 const log = logger.child({ component: 'model-container' });
 
@@ -1293,13 +1294,13 @@ function getCooldownStart(container: Container): number | undefined {
     return isNaN(created) ? undefined : created;
 }
 
-// SemVer coercion drops numeric components after the patch number.
+// SemVer coercion drops both the fourth component and a second dotted version.
 function extraVersionComponents(version: string): string {
-    return tag
-        .extractTagComponents(version)
-        .version.split('.')
-        .slice(3)
-        .join('.');
+    const { version: numeric, suffix } = tag.extractTagComponents(version);
+    const extra = numeric.split('.').slice(3).join('.');
+    return suffix.startsWith('_') && isImageVersion(version)
+        ? extra + suffix
+        : extra;
 }
 
 /**

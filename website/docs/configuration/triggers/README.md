@@ -189,7 +189,9 @@ In addition to provider-specific settings, all triggers support the following co
 :::tip[SemVer Evaluation for Digest Updates]
 WUD compares versions from OCI metadata (`org.opencontainers.image.version`) or a configured [image version source](../watchers/labels.md#image-version-source). A digest change counts as a `rebuild` when both versions are equal under SemVer. It passes the `all`, `major`, `minor` and `patch` thresholds and fails the `*-only` thresholds.
 
-If the only change is adding, removing or changing a fourth numeric component (for example, `4.0.13.2932` to `4.0.13.2933`), WUD reports `unknown`. The same applies when both images report `nightly`. An `unknown` difference passes all inclusion thresholds, including `*-only`, and uses the general cool-down (`watch.delay`) if configured.
+WUD reports `unknown` if only the fourth numeric component changes (`4.0.13.2932` to `4.0.13.2933`) or only the second version changes (`5.1.4_v2.0.11` to `5.1.4_v2.0.12`). This includes adding or removing either part. Identical compound versions count as a `rebuild`.
+
+WUD also reports `unknown` when both images report `nightly`. An `unknown` difference passes all inclusion thresholds, including `*-only`, and uses the general cool-down (`watch.delay`) if configured.
 :::
 
 ---
