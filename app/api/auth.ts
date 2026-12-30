@@ -172,7 +172,7 @@ export function requireAuthentication(req, res, next): any {
         return next();
     }
     const authHeader = req.headers?.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
+    if (typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader)) {
         return passport.authenticate('bearer', { session: false })(
             req,
             res,

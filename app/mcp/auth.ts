@@ -107,7 +107,7 @@ function sendJsonError(res: Response, status: number, message: string): void {
  * Stateless MCP authentication middleware.
  * Strictly rejects cookie-only browser sessions (`connect.sid`) by unconditionally
  * clearing `req.user` before delegating to Passport with `{ session: false }`.
- * Supports WUD API Bearer tokens (`Bearer wud_*`), OIDC Bearer tokens, and HTTP Basic auth.
+ * Supports WUD API Bearer tokens (`Bearer wud_*`) and HTTP Basic auth.
  */
 export function requireMcpAuthentication(
     req: Request,
@@ -133,18 +133,11 @@ export function requireMcpAuthentication(
             sendJsonError(res, 401, 'Empty Bearer token');
             return;
         }
-        if (token.startsWith('wud_')) {
-            strategies = 'bearer';
-        } else {
-            const oidcStrategies = apiAuth
-                .getAllIds()
-                .filter((id) => id.startsWith('oidc.'));
-            if (oidcStrategies.length === 0) {
-                sendJsonError(res, 401, 'Unauthorized');
-                return;
-            }
-            strategies = oidcStrategies;
+        if (!token.startsWith('wud_')) {
+            sendJsonError(res, 401, 'Unauthorized');
+            return;
         }
+        strategies = 'bearer';
     } else if (authHeader.startsWith('Basic ')) {
         const basicStrategies = apiAuth
             .getAllIds()
