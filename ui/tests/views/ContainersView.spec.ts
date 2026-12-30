@@ -1376,6 +1376,19 @@ describe('ContainersView', () => {
       expect(rows[1].text()).toContain('17-alpine');
       expect(rows[1].text()).toContain('Version: 17.2.0');
 
+      // Tag update with unchanged inherited OCI version falls back to default copy tooltip (#1717)
+      expect(
+        testWrapper.vm.getNewVersionTooltip({
+          image: { tag: { value: '3.3.3.1' }, version: '26.04' },
+          result: { tag: '3.4.0.0', version: '26.04' },
+          updateKind: {
+            kind: 'tag',
+            localValue: '3.3.3.1',
+            remoteValue: '3.4.0.0',
+          },
+        }),
+      ).toBe('Copy to clipboard');
+
       testWrapper.unmount();
     });
 
