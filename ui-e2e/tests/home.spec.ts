@@ -8,6 +8,16 @@ test.describe('Home Dashboard', () => {
     await page.getByRole('button', { name: 'Login' }).click();
   });
 
+  test('keeps dashboard status visible on a narrow phone', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    const cards = page.locator('.home-card');
+    await expect(cards.nth(1).locator('.status-slot')).toBeInViewport({ ratio: 1 });
+    for (const section of [page.locator('.hero-banner h1'), cards.first()]) {
+      await expect(section).toBeInViewport({ ratio: 1 });
+      expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+  });
+
   test('should display dashboard tiles with counts', async ({ page }) => {
     const homeCard = page.locator('.home-card');
     await expect(homeCard.filter({ hasText: 'containers' })).toBeVisible();

@@ -56,6 +56,12 @@ describe('HomeView', () => {
   it('renders all status cards', () => {
     const cards = wrapper.findAll('.home-card');
     expect(cards).toHaveLength(4);
+    expect(cards.map(card => card.get('.metric').text())).toEqual([
+      expect.stringMatching(/2\s*Containers/),
+      expect.stringMatching(/1\s*Triggers/),
+      expect.stringMatching(/2\s*Watchers/),
+      expect.stringMatching(/3\s*Registries/),
+    ]);
   });
 
   it('displays correct counts', () => {

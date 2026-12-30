@@ -1,17 +1,17 @@
 <template>
-  <v-container class="py-6 px-4 px-md-8" max-width="1400">
+  <v-container class="pa-2 py-sm-6 px-sm-4 px-md-8" max-width="1400">
     <!-- Hero Banner (Command Center) -->
     <v-sheet
-      class="hero-banner pa-6 pa-md-7 mb-8 rounded-lg bg-surface position-relative overflow-hidden border elevation-1"
+      class="hero-banner pa-3 pa-sm-6 pa-md-7 mb-2 mb-sm-8 rounded-lg bg-surface position-relative overflow-hidden border elevation-1"
     >
       <div class="d-flex flex-column flex-md-row align-start align-md-center justify-space-between position-relative z-index-1">
-        <div class="d-flex align-center mb-4 mb-md-0">
-          <v-avatar color="primary" variant="tonal" size="52" class="mr-4 rounded-lg">
+        <div class="d-flex align-center mb-2 mb-sm-4 mb-md-0">
+          <v-avatar color="primary" variant="tonal" size="52" class="d-none d-sm-inline-flex mr-4 rounded-lg">
             <v-icon size="28" color="primary">mdi-view-dashboard-outline</v-icon>
           </v-avatar>
           <div>
-            <h1 class="text-headline-small font-weight-bold mb-1 text-high-emphasis">What's Up Docker?</h1>
-            <p class="text-body-medium text-medium-emphasis mb-0">
+            <h1 class="text-title-large text-sm-headline-small font-weight-bold mb-1 text-high-emphasis">What's Up Docker?</h1>
+            <p class="text-body-small text-sm-body-medium text-medium-emphasis mb-0">
               <span v-if="containersToUpdateCount > 0" class="d-inline-flex align-center text-warning font-weight-medium">
                 <v-icon size="16" class="mr-1">mdi-alert-circle</v-icon>
                 {{ containersToUpdateCount }} update{{ containersToUpdateCount > 1 ? 's' : '' }} available for your containers
@@ -51,23 +51,23 @@
     </v-sheet>
 
     <!-- 4 Command Center Cards -->
-    <v-row class="g-4">
+    <v-row class="dashboard-grid">
       <!-- 1. Containers Card -->
       <v-col cols="12" sm="6" md="3">
         <v-card
-          class="home-card pa-5 rounded-lg d-flex flex-column justify-space-between"
+          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
           hover
           to="/containers"
         >
-          <div>
-            <div class="d-flex align-center justify-space-between mb-3">
+          <div class="metric">
+            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="primary" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="primary">{{ containerIcon }}</v-icon>
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ containersCount }}
             </div>
             <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
@@ -75,9 +75,10 @@
             </div>
           </div>
 
-          <div class="mt-4 pt-3 border-t">
-            <div class="status-slot mb-2">
+          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
+            <div class="status-slot mb-sm-2">
               <v-btn
+                slim
                 class="update-status text-none px-0 font-weight-medium"
                 size="small"
                 variant="text"
@@ -109,19 +110,19 @@
       <!-- 2. Triggers Card -->
       <v-col cols="12" sm="6" md="3">
         <v-card
-          class="home-card pa-5 rounded-lg d-flex flex-column justify-space-between"
+          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
           hover
           to="/configuration/triggers"
         >
-          <div>
-            <div class="d-flex align-center justify-space-between mb-3">
+          <div class="metric">
+            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="warning" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="warning">{{ triggerIcon }}</v-icon>
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ triggersCount }}
             </div>
             <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
@@ -129,8 +130,8 @@
             </div>
           </div>
 
-          <div class="mt-4 pt-3 border-t">
-            <div class="status-slot mb-2">
+          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
+            <div class="status-slot mb-sm-2">
               <span class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
                 Automations active
@@ -153,19 +154,19 @@
       <!-- 3. Watchers Card -->
       <v-col cols="12" sm="6" md="3">
         <v-card
-          class="home-card pa-5 rounded-lg d-flex flex-column justify-space-between"
+          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
           hover
           to="/configuration/watchers"
         >
-          <div>
-            <div class="d-flex align-center justify-space-between mb-3">
+          <div class="metric">
+            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="accent" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="accent">{{ watcherIcon }}</v-icon>
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ watchersCount }}
             </div>
             <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
@@ -173,8 +174,8 @@
             </div>
           </div>
 
-          <div class="mt-4 pt-3 border-t">
-            <div class="status-slot mb-2">
+          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
+            <div class="status-slot mb-sm-2">
               <span class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
                 Polling active
@@ -197,19 +198,19 @@
       <!-- 4. Registries Card -->
       <v-col cols="12" sm="6" md="3">
         <v-card
-          class="home-card pa-5 rounded-lg d-flex flex-column justify-space-between"
+          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
           hover
           to="/configuration/registries"
         >
-          <div>
-            <div class="d-flex align-center justify-space-between mb-3">
+          <div class="metric">
+            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="indigo" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="indigo">{{ registryIcon }}</v-icon>
               </v-avatar>
               <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
-            <div class="text-display-small font-weight-bold mb-1 text-high-emphasis">
+            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ registriesCount }}
             </div>
             <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
@@ -217,8 +218,8 @@
             </div>
           </div>
 
-          <div class="mt-4 pt-3 border-t">
-            <div class="status-slot mb-2">
+          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
+            <div class="status-slot mb-sm-2">
               <span class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
                 Registries synced
@@ -357,5 +358,45 @@ export default defineComponent({
 
 .update-status :deep(.v-btn__content) {
   white-space: normal;
+}
+
+@media (width < 600px) {
+  .dashboard-grid {
+    --v-col-gap-y: 8px;
+  }
+
+  .home-card {
+    min-height: 0;
+  }
+
+  .metric {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .metric-icons {
+    display: contents;
+  }
+
+  .metric-icons > .v-icon {
+    order: 1;
+    margin-inline-start: auto;
+  }
+
+  .metric .v-avatar {
+    max-width: 28px;
+    max-height: 28px;
+  }
+
+  .metric :deep(.v-avatar__underlay) {
+    display: none;
+  }
+
+  .update-status {
+    max-width: 100%;
+    text-align: start;
+  }
 }
 </style>

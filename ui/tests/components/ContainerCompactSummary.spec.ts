@@ -27,6 +27,20 @@ describe('ContainerCompactSummary', () => {
     wrapper.unmount();
   });
 
+  it('expands metadata independently of the container button', async () => {
+    const name = 'web-' + 'a'.repeat(60);
+    const wrapper = mount(ContainerCompactSummary, {
+      props: { name, installed: formatCurrentVersion(container), watcher: 'local' },
+    });
+    expect(wrapper.get('button').text()).toContain(name);
+    const summary = wrapper.get('summary');
+    expect(summary.attributes('aria-label')).toBe(`Details for ${name}`);
+    await summary.trigger('click');
+    expect(wrapper.get('details').element.open).toBe(true);
+    expect(wrapper.emitted('open')).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it('keeps the full installed and available labels in separate wrapping text runs', () => {
     const installedTag = '5.1.4-r0-ls431-' + 'a'.repeat(80);
     const updateVersion = '5.1.5-r0-ls432-' + 'b'.repeat(80);
