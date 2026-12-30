@@ -134,6 +134,7 @@ export const DEFAULT_REGISTRY_PROVIDERS = [
     'forgejo',
     'gcr',
     'ghcr',
+    'gitea',
     'gitlab',
     'harbor',
     'hub',

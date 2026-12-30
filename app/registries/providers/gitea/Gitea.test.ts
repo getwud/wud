@@ -160,3 +160,64 @@ test('should authenticate without credentials', async () => {
     });
     expect(result.headers.Authorization).toBe('Bearer public-token');
 });
+
+test('validateConfiguration should default url to https://docker.gitea.com when omitted', () => {
+    const defaultGitea = new Gitea();
+    expect(defaultGitea.validateConfiguration({})).toStrictEqual({
+        url: 'https://docker.gitea.com',
+        concurrency: 2,
+    });
+});
+
+test('validateConfiguration should default url to https://docker.gitea.com when only credentials are provided', () => {
+    const defaultGitea = new Gitea();
+    expect(
+        defaultGitea.validateConfiguration({
+            login: 'user',
+            password: 'token',
+        }),
+    ).toStrictEqual({
+        url: 'https://docker.gitea.com',
+        login: 'user',
+        password: 'token',
+        concurrency: 2,
+    });
+});
+
+test('should support zero-config anonymous initialization for docker.gitea.com', async () => {
+    const publicGitea = new Gitea();
+    publicGitea.configuration = publicGitea.validateConfiguration('');
+    await publicGitea.init();
+
+    expect(publicGitea.configuration.url).toBe('https://docker.gitea.com');
+    expect(publicGitea.match('docker.gitea.com')).toBeTruthy();
+    expect(publicGitea.match('gitea.notme.io')).toBeFalsy();
+    expect(
+        publicGitea.normalizeImage({
+            name: 'gitea/gitea',
+            registry: {
+                url: 'docker.gitea.com/gitea/gitea',
+            },
+        }),
+    ).toStrictEqual({
+        name: 'gitea/gitea',
+        registry: {
+            url: 'https://docker.gitea.com/v2',
+        },
+    });
+
+    httpRequest.mockResolvedValue({ data: { token: 'gitea-public-token' } });
+    const result = await publicGitea.authenticate(
+        { name: 'gitea/gitea' },
+        { headers: {} },
+    );
+    expect(httpRequest).toHaveBeenCalledWith({
+        method: 'GET',
+        url: 'https://docker.gitea.com/v2/token?service=container_registry&scope=repository:gitea/gitea:pull',
+        headers: {
+            Accept: 'application/json',
+            'User-Agent': expect.stringMatching(/^wud\/.+/),
+        },
+    });
+    expect(result.headers.Authorization).toBe('Bearer gitea-public-token');
+});
