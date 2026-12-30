@@ -409,6 +409,41 @@ test('watcher tag filters preserve JSON escaping through __FILE and environment 
     }
 });
 
+test('indexed environment variables are parsed as arrays', () => {
+    const variables = {
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_FILE: '/wud/docker-compose.yml',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_0_PHASE: 'pre',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_0_TYPE: 'exec',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_0_TARGET: 'helper',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_0_COMMAND: 'echo pre',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_1_PHASE: 'post',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_1_TYPE: 'exec',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_1_TARGET: 'helper',
+        WUD_TRIGGER_DOCKERCOMPOSE_LOCAL_HOOKS_1_COMMAND: 'echo post',
+    };
+    expect(configuration.get('wud.trigger', variables)).toEqual({
+        dockercompose: {
+            local: {
+                file: '/wud/docker-compose.yml',
+                hooks: [
+                    {
+                        phase: 'pre',
+                        type: 'exec',
+                        target: 'helper',
+                        command: 'echo pre',
+                    },
+                    {
+                        phase: 'post',
+                        type: 'exec',
+                        target: 'helper',
+                        command: 'echo post',
+                    },
+                ],
+            },
+        },
+    });
+});
+
 describe('getMcpConfiguration', () => {
     const savedMcpVars: Record<string, string | undefined> = {};
     const mcpKeys = [
