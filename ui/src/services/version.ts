@@ -239,8 +239,14 @@ export function formatNewVersion(
   }
 
   const resultVersion = container.result?.version?.trim() || undefined;
+  const localVersion = container.image?.version?.trim() || undefined;
+  const isUnchangedVersion =
+    Boolean(resultVersion && localVersion) &&
+    normalizeVersion(resultVersion) === normalizeVersion(localVersion);
   const versionTooltip =
-    resultVersion && isDistinctVersion(resultVersion, resolved)
+    resultVersion &&
+    isDistinctVersion(resultVersion, resolved) &&
+    !isUnchangedVersion
       ? `Version: ${resultVersion}`
       : undefined;
 

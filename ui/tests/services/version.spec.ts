@@ -318,6 +318,53 @@ describe("services/version", () => {
       expect(formatted.tooltip).toBeUndefined();
     });
 
+    it("omits versionTooltip on tag updates when result.version matches image.version (exact or normalized)", () => {
+      const exact = formatNewVersion({
+        image: { tag: { value: "3.3.3.1" }, version: "26.04" },
+        result: { tag: "3.4.0.0", version: "26.04" },
+        updateKind: {
+          kind: "tag",
+          localValue: "3.3.3.1",
+          remoteValue: "3.4.0.0",
+        },
+      });
+
+      expect(exact.primary).toBe("3.4.0.0");
+      expect(exact.versionTooltip).toBeUndefined();
+      expect(exact.tooltip).toBeUndefined();
+
+      const normalized = formatNewVersion({
+        image: { tag: { value: "3.3.3.1" }, version: "v26.04" },
+        result: { tag: "3.4.0.0", version: "26.04" },
+        updateKind: {
+          kind: "tag",
+          localValue: "3.3.3.1",
+          remoteValue: "3.4.0.0",
+        },
+      });
+
+      expect(normalized.primary).toBe("3.4.0.0");
+      expect(normalized.versionTooltip).toBeUndefined();
+      expect(normalized.tooltip).toBeUndefined();
+    });
+
+    it("keeps versionTooltip on tag updates when image.version is absent and result.version differs from target tag", () => {
+      const formatted = formatNewVersion({
+        image: { tag: { value: "16-alpine" } },
+        result: { tag: "17-alpine", version: "17.2.0" },
+        updateKind: {
+          kind: "tag",
+          localValue: "16-alpine",
+          remoteValue: "17-alpine",
+          semverDiff: "major",
+        },
+      });
+
+      expect(formatted.primary).toBe("17-alpine");
+      expect(formatted.versionTooltip).toBe("Version: 17.2.0");
+      expect(formatted.tooltip).toBe("Version: 17.2.0");
+    });
+
     it("preserves result.created dateTime fallback when no tag or digest is present", () => {
       const customDateTime = vi.fn(() => "2026-11-20 10:00:00");
       const formatted = formatNewVersion(
