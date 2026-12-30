@@ -12,13 +12,13 @@ import TabItem from '@theme/TabItem';
 
 <DocHero
   icon="gitea"
-  badge="🔐 Setup Required"
-  badgeType="setup"
-  description="The gitea registry module connects to self-hosted or public Gitea container registries."
+  badge="⚡ Active by Default"
+  badgeType="default"
+  description="The gitea registry module connects to self-hosted or public Gitea container registries (docker.gitea.com)."
 />
 
 :::info[Zero-Config for Public Images]
-Public packages work out of the box with zero configuration. Configure this module to monitor private repositories or avoid anonymous rate limits.
+Public packages on `docker.gitea.com` work out of the box with zero configuration. Configure this module to monitor private repositories, avoid anonymous rate limits, or connect to a self-hosted Gitea instance.
 :::
 
 ---
@@ -28,10 +28,11 @@ Public packages work out of the box with zero configuration. Configure this modu
 <ConfigList>
   <ConfigOption
     name="WUD_REGISTRY_GITEA_{registry_name}_URL"
-    required={true}
+    required={false}
     type="url"
+    defaultValue="https://docker.gitea.com"
     supported="Valid HTTP/HTTPS URL">
-    Gitea instance base URL (e.g. `https://gitea.example.com`)
+    Gitea instance base URL (e.g. `https://gitea.example.com`). Defaults to `https://docker.gitea.com`.
   </ConfigOption>
 
   <ConfigOption name="WUD_REGISTRY_GITEA_{registry_name}_LOGIN"

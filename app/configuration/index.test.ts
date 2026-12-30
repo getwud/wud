@@ -167,7 +167,6 @@ test.each([
     ['acr', /Unknown default registry provider\(s\).*acr/],
     ['custom', /Unknown default registry provider\(s\).*custom/],
     ['dhi', /Unknown default registry provider\(s\).*dhi/],
-    ['gitea', /Unknown default registry provider\(s\).*gitea/],
     ['true,hub', /Unknown default registry provider\(s\).*true/],
     ['', /not allowed to be empty/],
     ['   ', /not allowed to be empty/],

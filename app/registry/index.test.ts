@@ -128,6 +128,7 @@ test('registerRegistries should register all registries', async () => {
         'forgejo.public',
         'gcr.public',
         'ghcr.public',
+        'gitea.public',
         'gitlab.public',
         'harbor.public',
         'hub.private',
@@ -164,6 +165,28 @@ test('registerRegistries with custom forgejo instance should keep forgejo.public
     );
     expect(registered['forgejo.private'].configuration.url).toBe(
         'http://registry.example.com',
+    );
+});
+
+test('registerRegistries with custom gitea instance should keep gitea.public intact', async () => {
+    registries = {
+        gitea: {
+            private: {
+                url: 'https://gitea.example.com',
+                login: 'myuser',
+                password: 'mypassword',
+            },
+        },
+    };
+    await registry.testable_registerRegistries();
+    const registered = registry.getState().registry;
+    expect(registered['gitea.public']).toBeDefined();
+    expect(registered['gitea.private']).toBeDefined();
+    expect(registered['gitea.public'].configuration.url).toBe(
+        'https://docker.gitea.com',
+    );
+    expect(registered['gitea.private'].configuration.url).toBe(
+        'https://gitea.example.com',
     );
 });
 
@@ -206,6 +229,7 @@ test('registerRegistries should register all anonymous registries by default', a
         'forgejo.public',
         'gcr.public',
         'ghcr.public',
+        'gitea.public',
         'gitlab.public',
         'harbor.public',
         'hub.public',
@@ -558,6 +582,7 @@ test('init should register all components', async () => {
         'forgejo.public',
         'gcr.public',
         'ghcr.public',
+        'gitea.public',
         'gitlab.public',
         'harbor.public',
         'hub.private',
