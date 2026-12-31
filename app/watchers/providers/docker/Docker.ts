@@ -1,10 +1,8 @@
 import fs from 'fs';
 import Dockerode from 'dockerode';
-import cron from 'node-cron';
 import { isHttpError } from '../../../http/client';
 import parse from '../../../model/imageRef';
 import debounce from '../../debounce';
-import { cronExpressionSchema } from '../../cron';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -56,11 +54,9 @@ import {
 } from '../../../model/versionSource';
 import { isOneshot } from '../../../runtime/mode';
 import {
-    validate as validateContainer,
     fullName,
     Container,
     resolveContainerMetadata,
-    hasTransitionedOutOfCooldown,
     OCI_REVISION_LABEL,
     sanitizeOciRevision,
 } from '../../../model/container';
@@ -72,9 +68,13 @@ import Registry, {
 } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher, {
+    CommonWatcherConfiguration,
     ReconcileOptions,
     ContainerReport,
-    createDelayConfigurationSchema,
+    START_WATCHER_DELAY_MS,
+    WatchDigestResolutionOptions,
+    createCommonWatcherSchema,
+    pruneOldContainers,
 } from '../../Watcher';
 import { resolveCandidateUpdate } from '../../candidateResolution';
 import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
@@ -122,36 +122,21 @@ function imageRevision(image: Dockerode.ImageInspectInfo): string | undefined {
     return sanitizeOciRevision(raw);
 }
 
-export interface DockerWatcherConfiguration extends ComponentConfiguration {
+export interface DockerWatcherConfiguration extends CommonWatcherConfiguration {
     socket: string;
     host?: string;
     port: number;
     cafile?: string;
     certfile?: string;
     keyfile?: string;
-    cron: string;
-    jitter: number;
-    watchbydefault: boolean;
     watchall: boolean;
     watchdigest?: any;
-    watchdigestdefault?: boolean;
     containerdigests?: Record<string, { watchdigest?: boolean }>;
     containertags?: ContainerTagRules;
     watchevents: boolean;
-    watchatstart: boolean;
-    delay?: string;
-    delaypatch?: string;
-    delayminor?: string;
-    delaymajor?: string;
-    delayfrom?: string;
-    delaystrategy?: string;
-    delaymaxcandidates?: number;
     exclude?: string;
     include?: string;
 }
-
-// The delay before starting the watcher when the app is started
-const START_WATCHER_DELAY_MS = 1000;
 
 // Debounce delay used when performing a watch after a docker event has been received
 const DEBOUNCED_WATCH_CRON_MS = 10000;
@@ -230,41 +215,6 @@ export function formatErrorMessage(e: any): string {
         }
     }
     return 'Unknown error';
-}
-
-/**
- * Get old containers to prune.
- */
-function getOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-) {
-    if (!containersFromTheStore || !newContainers) {
-        return [];
-    }
-    return containersFromTheStore.filter((containerFromStore) => {
-        const isContainerStillToWatch = newContainers.find(
-            (newContainer) => newContainer.id === containerFromStore.id,
-        );
-        return isContainerStillToWatch === undefined;
-    });
-}
-
-/**
- * Prune old containers from the store.
- */
-function pruneOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-) {
-    const containersToRemove = getOldContainers(
-        newContainers,
-        containersFromTheStore,
-    );
-    containersToRemove.forEach((containerToRemove) => {
-        storeContainer.deleteContainer(containerToRemove.id);
-    });
-    return containersToRemove;
 }
 
 export function getContainerName(container: any) {
@@ -497,8 +447,6 @@ export class Docker extends Watcher {
     public configuration: DockerWatcherConfiguration =
         {} as DockerWatcherConfiguration;
     public dockerApi: Dockerode;
-    public watchCron: any;
-    public watchCronTimeout: any;
     public watchCronDebounced: any;
     public listenDockerEventsTimeout: any;
     public dockerEventsStream: any;
@@ -507,7 +455,6 @@ export class Docker extends Watcher {
     public hasConnectedEvents = false;
     public isConnectingEvents = false;
     public isDeregistered = false;
-    private isWatching = false;
     private storeReconcilePromise?: Promise<void>;
     private pendingStoreReconcileReason?: StoreReconcileReason;
     private readonly pendingTagRenames = new Map<string, symbol>();
@@ -840,12 +787,8 @@ export class Docker extends Watcher {
             cafile: this.joi.string(),
             certfile: this.joi.string(),
             keyfile: this.joi.string(),
-            cron: cronExpressionSchema().default('0 * * * *'),
-            jitter: this.joi.number().integer().min(0).default(60000),
-            watchbydefault: this.joi.boolean().default(true),
             watchall: this.joi.boolean().default(false),
             watchdigest: this.joi.any(),
-            watchdigestdefault: this.joi.boolean().optional(),
             containerdigests: this.joi.alternatives().try(
                 containerDigestsSchema,
                 this.joi.string().custom((value, helpers) => {
@@ -893,8 +836,7 @@ export class Docker extends Watcher {
                 }
             }),
             watchevents: this.joi.boolean().default(true),
-            watchatstart: this.joi.boolean().default(true),
-            ...createDelayConfigurationSchema(this.joi),
+            ...createCommonWatcherSchema(this.joi),
             exclude: this.joi.string().optional(),
             include: this.joi.string().optional(),
         });
@@ -931,24 +873,7 @@ export class Docker extends Watcher {
             }
         }
 
-        this.log.info(`Cron scheduled (${this.configuration.cron})`);
-        this.watchCron = cron.schedule(
-            this.configuration.cron,
-            () => this.watchFromCron(),
-            { maxRandomDelay: this.configuration.jitter },
-        );
-
-        // Only watch at start if the feature is enabled AND the state store is empty
-        this.configuration.watchatstart =
-            this.configuration.watchatstart && storedContainers.length === 0;
-
-        // watch at startup if enabled (after all components have been registered)
-        if (this.configuration.watchatstart) {
-            this.watchCronTimeout = setTimeout(
-                this.watchFromCron.bind(this),
-                START_WATCHER_DELAY_MS,
-            );
-        }
+        this.scheduleWatchCron({ storeEmpty: storedContainers.length === 0 });
 
         // Startup reconciliation: prune dead containers from store that no longer exist in Docker listContainers()
         this.reconcileStoreContainers().catch((e) => {
@@ -1024,13 +949,7 @@ export class Docker extends Watcher {
      */
     async deregisterComponent() {
         this.isDeregistered = true;
-        if (this.watchCron) {
-            this.watchCron.stop();
-            delete this.watchCron;
-        }
-        if (this.watchCronTimeout) {
-            clearTimeout(this.watchCronTimeout);
-        }
+        await super.deregisterComponent();
         if (this.listenDockerEventsTimeout) {
             clearTimeout(this.listenDockerEventsTimeout);
             delete this.watchCronDebounced;
@@ -2130,99 +2049,25 @@ export class Docker extends Watcher {
         }
     }
 
-    /**
-     * Watch containers (called by cron scheduled tasks).
-     */
-    async watchFromCron() {
-        if (!this.log || typeof this.log.info !== 'function') {
-            return [];
-        }
-        if (this.isWatching) {
-            this.log.info('Watcher is already watching => skip watchFromCron');
-            return [];
-        }
-        this.isWatching = true;
-        try {
-            this.log.info(`Cron started (${this.configuration.cron})`);
-
-            // Get container reports
-            const containerReports = await this.watch();
-
-            // Count container reports
-            const containerReportsCount = containerReports.length;
-
-            // Count container available updates
-            const containerUpdatesCount = containerReports.filter(
-                (containerReport) => containerReport.container.updateAvailable,
-            ).length;
-
-            // Count container errors
-            const containerErrorsCount = containerReports.filter(
-                (containerReport) =>
-                    containerReport.container.error !== undefined,
-            ).length;
-
-            const stats = `${containerReportsCount} containers watched, ${containerErrorsCount} errors, ${containerUpdatesCount} available updates`;
-            if (this.log && typeof this.log.info === 'function') {
-                this.log.info(`Cron finished (${stats})`);
-            }
-            return containerReports;
-        } finally {
-            this.isWatching = false;
-        }
+    protected formatWatchError(error: unknown): string {
+        return formatErrorMessage(error);
     }
 
-    /**
-     * Watch main method.
-     */
-    async watch() {
-        let containers: Container[] = [];
-
-        // Dispatch event to notify start watching
-        event.emitWatcherStart(this);
-
-        // List images to watch
-        try {
-            containers = await this.getContainers();
-        } catch (e: any) {
-            const errorMessage = formatErrorMessage(e);
-            this.log.warn(
-                `Error when trying to get the list of the containers to watch (${errorMessage})`,
-            );
-            if (this.log && typeof this.log.debug === 'function') {
-                this.log.debug(e);
-            }
-        }
-        try {
-            const containerReports =
-                await this.processWatchContainers(containers);
-            const currentReports = containerReports.filter(
-                ({ container }) =>
-                    !(
-                        this.isContainerDestroyed(container.id) &&
-                        this.usesCentralTagFilters(container)
-                    ) &&
-                    !this.pendingTagRenames.has(container.id) &&
-                    !this.hasDifferentTagPolicy(
-                        container,
-                        this.getLatestTagPolicyContainer(container),
-                    ),
-            );
-            event.emitContainerReports(currentReports);
-            return currentReports;
-        } catch (e: any) {
-            const errorMessage = formatErrorMessage(e);
-            this.log.warn(
-                `Error when processing some containers (${errorMessage})`,
-            );
-            if (this.log && typeof this.log.debug === 'function') {
-                this.log.debug(e);
-            }
-            return [];
-        } finally {
-            // Dispatch event to notify stop watching
-            event.emitWatcherStop(this);
-        }
+    protected filterWatchReports(
+        reports: ContainerReport[],
+    ): ContainerReport[] {
+        return reports.filter(
+            ({ container }) =>
+                !(
+                    this.isContainerDestroyed(container.id) &&
+                    this.usesCentralTagFilters(container)
+                ) &&
+                !this.pendingTagRenames.has(container.id) &&
+                !this.hasDifferentTagPolicy(
+                    container,
+                    this.getLatestTagPolicyContainer(container),
+                ),
+        );
     }
 
     /**
@@ -2477,54 +2322,48 @@ export class Docker extends Watcher {
         return containersToReturn;
     }
 
-    private updatePrometheusGauge(containersToReturn: any[]) {
-        const containerGauge = getWatchContainerGauge();
-        if (containerGauge) {
-            getWatchContainerGauge().set(
-                {
-                    type: this.type,
-                    name: this.name,
-                },
-                containersToReturn.length,
-            );
-        }
-    }
-
-    private resolveWatchDigest(
+    protected resolveWatchDigest(
+        options: WatchDigestResolutionOptions,
+    ): boolean;
+    protected resolveWatchDigest(
         containerName: string,
         labels: Record<string, string>,
         isSemver: boolean,
         registryProvider?: Registry,
         imageName?: string,
+        upstreamTracked?: boolean,
+    ): boolean;
+    protected resolveWatchDigest(
+        containerNameOrOptions:
+            string | undefined | WatchDigestResolutionOptions,
+        labels?: Record<string, string>,
+        isSemver?: boolean,
+        registryProvider?: Registry,
+        imageName?: string,
         upstreamTracked = false,
     ): boolean {
+        if (
+            typeof containerNameOrOptions === 'object' &&
+            containerNameOrOptions !== null
+        ) {
+            return super.resolveWatchDigest(containerNameOrOptions);
+        }
         // A locally built image tracking an upstream image can never match the
         // upstream digest (its content differs by construction), so digest
         // watching is meaningless and forced off.
-        if (upstreamTracked) {
-            return false;
-        }
-        const label = labels[wudWatchDigest];
-        if (label !== undefined && label !== '') {
-            return label.toLowerCase() === 'true';
-        }
-        const central =
-            this.configuration.containerdigests?.[containerName]?.watchdigest;
-        if (central !== undefined) {
-            return central;
-        }
-        if (isSemver) {
-            return false;
-        }
-        return (
-            (registryProvider
-                ? registryProvider.shouldWatchDigest(
-                      undefined,
-                      imageName,
-                      this.configuration.watchdigestdefault,
-                  )
-                : this.configuration.watchdigestdefault) ?? false
-        );
+        return super.resolveWatchDigest({
+            watchDigestLabel: labels?.[wudWatchDigest],
+            isSemver,
+            registryProvider,
+            imageName,
+            centralOverride:
+                typeof containerNameOrOptions === 'string'
+                    ? this.configuration.containerdigests?.[
+                          containerNameOrOptions
+                      ]?.watchdigest
+                    : undefined,
+            upstreamTracked,
+        });
     }
 
     /**
@@ -3544,83 +3383,9 @@ export class Docker extends Watcher {
         return normalized;
     }
 
-    /**
-     * Process a Container with result and map to a containerReport.
-     */
-    mapContainerToContainerReport(containerWithResult: Container) {
-        // One-shot mode: stateless, no store read/write.
-        // changed === updateAvailable ("update available right now").
-        if (isOneshot()) {
-            return {
-                container: containerWithResult,
-                changed: containerWithResult.updateAvailable,
-            };
-        }
-
-        const logContainer = this.log.child({
-            container: fullName(containerWithResult),
-        });
-        const containerReport = {
-            container: containerWithResult,
-            changed: false,
-        };
-
-        // Find container in db & compare
-        const containerInDb = storeContainer.getContainer(
-            containerWithResult.id,
-        );
-
-        // Not found in DB? => Save it
-        if (!containerInDb) {
-            logContainer.debug('Container watched for the first time');
-            containerReport.container =
-                storeContainer.insertContainer(containerWithResult);
-            containerReport.changed = true;
-
-            // Found in DB? => update it
-        } else {
-            containerReport.container =
-                storeContainer.updateContainer(containerWithResult);
-            // Evaluate the stored container: the store carries state the
-            // watcher does not compute, such as the first detection time.
-            const isUpdateAvailable = Boolean(
-                containerReport.container.updateAvailable,
-            );
-            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
-                containerInDb,
-                containerReport.container,
-            );
-            const resultChanged = Boolean(
-                containerInDb.resultChanged &&
-                containerInDb.resultChanged(containerReport.container),
-            );
-            containerReport.changed =
-                (resultChanged || transitionedOutOfCooldown) &&
-                isUpdateAvailable;
-        }
-        return containerReport;
-    }
-
-    private normalizeContainer(container: Container) {
-        const containerWithNormalizedImage = container;
-        const registryProvider = findRegistryProvider(
-            container.image.registry.url,
-            getRegistries(),
-        );
-        if (!registryProvider) {
-            this.log.warn(
-                `${fullName(container)} - No Registry Provider found`,
-            );
-            containerWithNormalizedImage.image.registry.name = 'unknown';
-        } else {
-            containerWithNormalizedImage.image =
-                registryProvider.normalizeImage(container.image);
-            containerWithNormalizedImage.image.registry.name =
-                registryProvider.getId();
-        }
-        this.normalizeUpstreamImage(containerWithNormalizedImage);
-        resolveContainerMetadata(containerWithNormalizedImage);
-        return validateContainer(containerWithNormalizedImage);
+    protected postNormalizeContainer(container: Container): void {
+        this.normalizeUpstreamImage(container);
+        resolveContainerMetadata(container);
     }
 
     /**
