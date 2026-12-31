@@ -96,7 +96,8 @@ function isExcludedByNoProxy(hostname: string, port: string): boolean {
 
     const hostLower = hostname.toLowerCase();
     for (const rawEntry of noProxy.split(/[,\s]+/)) {
-        const entry = rawEntry.trim().toLowerCase();
+        // `*.example.com` is read as `.example.com`.
+        const entry = rawEntry.trim().toLowerCase().replace(/^\*\./, '.');
         if (!entry) {
             continue;
         }
