@@ -41,6 +41,7 @@ jest.mock('./authentication', () => ({
 }));
 jest.mock('./auth', () => ({
     requireAuthentication: jest.fn(),
+    requireCsrfProtection: jest.fn(),
 }));
 jest.mock('./log', () => ({
     init: jest.fn(() => ({ use: jest.fn(), get: jest.fn() })),
@@ -110,21 +111,26 @@ describe('API Router', () => {
         expect(eventRouter.init).toHaveBeenCalled();
     });
 
-    test('should use requireAuthentication middleware', async () => {
+    test('should use requireAuthentication and requireCsrfProtection middlewares', async () => {
         router = api.init();
         expect(router.use).toHaveBeenCalledWith(auth.requireAuthentication);
+        expect(router.use).toHaveBeenCalledWith(auth.requireCsrfProtection);
     });
 
-    test('should mount /events router after requireAuthentication', async () => {
+    test('should mount /events router after requireAuthentication and requireCsrfProtection', async () => {
         router = api.init();
         const calls = router.use.mock.calls;
         const authIndex = calls.findIndex(
             (call) => call[0] === auth.requireAuthentication,
         );
+        const csrfIndex = calls.findIndex(
+            (call) => call[0] === auth.requireCsrfProtection,
+        );
         const eventIndex = calls.findIndex((call) => call[0] === '/events');
 
         expect(authIndex).toBeGreaterThanOrEqual(0);
-        expect(eventIndex).toBeGreaterThan(authIndex);
+        expect(csrfIndex).toBeGreaterThan(authIndex);
+        expect(eventIndex).toBeGreaterThan(csrfIndex);
     });
 
     test('should serve OpenAPI spec (YAML and JSON) and Swagger UI', async () => {

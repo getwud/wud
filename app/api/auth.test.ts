@@ -759,4 +759,289 @@ describe('API Auth', () => {
             expect(malformedAuthRes.status).toBe(401);
         });
     });
+
+    describe('session cookie attributes', () => {
+        test('should set HttpOnly and SameSite=Lax on session cookie', async () => {
+            const sessionApp = express();
+            auth.init(sessionApp);
+            sessionApp.get('/set-session', (req: any, res) => {
+                req.session.initialized = true;
+                res.sendStatus(200);
+            });
+
+            const res = await request(sessionApp).get('/set-session');
+            expect(res.status).toBe(200);
+            const setCookie = res.headers['set-cookie'];
+            expect(setCookie).toBeDefined();
+            const cookieHeader = Array.isArray(setCookie)
+                ? setCookie.join('; ')
+                : String(setCookie);
+            expect(cookieHeader).toMatch(/HttpOnly/i);
+            expect(cookieHeader).toMatch(/SameSite=Lax/i);
+        });
+    });
+
+    describe('CSRF protection middleware', () => {
+        function createCsrfApp(trustProxy = true) {
+            const csrfApp = express();
+            csrfApp.set('trust proxy', trustProxy);
+            csrfApp.use(express.json());
+            csrfApp.use(auth.requireCsrfProtection);
+            csrfApp.get('/resource', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.head('/resource', (_req, res) => res.sendStatus(200));
+            csrfApp.options('/resource', (_req, res) => res.sendStatus(204));
+            csrfApp.post('/resource', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.put('/resource', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.delete('/resource', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.patch('/resource', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.post('/api/containers/watch', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.post('/api/containers/:id/snooze', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            csrfApp.post('/api/triggers/:type/:name', (_req, res) =>
+                res.status(200).json({ ok: true }),
+            );
+            return csrfApp;
+        }
+
+        test.each(['get', 'head', 'options'] as const)(
+            'should allow safe %s requests even with cross-site headers',
+            async (method) => {
+                const csrfApp = createCsrfApp();
+                const res = await request(csrfApp)
+                    [method]('/resource')
+                    .set('Host', 'wud.example.com')
+                    .set('Sec-Fetch-Site', 'cross-site')
+                    .set('Origin', 'https://evil.example');
+                expect(res.status).toBeLessThan(400);
+            },
+        );
+
+        test.each(['post', 'put', 'delete', 'patch'] as const)(
+            'should reject state-changing %s requests with Sec-Fetch-Site: cross-site',
+            async (method) => {
+                const csrfApp = createCsrfApp();
+                const res = await request(csrfApp)
+                    [method]('/resource')
+                    .set('Host', 'wud.example.com')
+                    .set('Sec-Fetch-Site', 'cross-site');
+                expect(res.status).toBe(403);
+                expect(res.body).toEqual({
+                    error: 'Cross-site request forbidden',
+                });
+            },
+        );
+
+        test('should reject POST requests with Sec-Fetch-Site: same-site', async () => {
+            const csrfApp = createCsrfApp();
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Sec-Fetch-Site', 'same-site')
+                .set('Origin', 'https://other.example.com');
+            expect(res.status).toBe(403);
+        });
+
+        test('should allow POST requests with Sec-Fetch-Site: same-origin and matching Origin', async () => {
+            const csrfApp = createCsrfApp();
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Sec-Fetch-Site', 'same-origin')
+                .set('Origin', 'https://wud.example.com');
+            expect(res.status).toBe(200);
+        });
+
+        test('should allow POST requests with Sec-Fetch-Site: none', async () => {
+            const csrfApp = createCsrfApp();
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Sec-Fetch-Site', 'none');
+            expect(res.status).toBe(200);
+        });
+
+        test('should reject POST requests with mismatched Origin header', async () => {
+            const csrfApp = createCsrfApp();
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Origin', 'https://attacker.example');
+            expect(res.status).toBe(403);
+        });
+
+        test('should reject POST requests with null or malformed Origin header', async () => {
+            const csrfApp = createCsrfApp();
+
+            const nullOriginRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Origin', 'null');
+            expect(nullOriginRes.status).toBe(403);
+
+            const emptyOriginRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Origin', '');
+            expect(emptyOriginRes.status).toBe(403);
+
+            const nonHttpOriginRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Origin', 'ftp://wud.example.com');
+            expect(nonHttpOriginRes.status).toBe(403);
+        });
+
+        test('should reject POST requests with mismatched Referer when Origin is absent', async () => {
+            const csrfApp = createCsrfApp();
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Referer', 'https://attacker.example/exploit.html');
+            expect(res.status).toBe(403);
+        });
+
+        test('should allow POST requests with matching Referer when Origin is absent', async () => {
+            const csrfApp = createCsrfApp();
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Referer', 'https://wud.example.com/containers');
+            expect(res.status).toBe(200);
+        });
+
+        test('should respect X-Forwarded-Host when trust proxy is enabled', async () => {
+            const csrfApp = createCsrfApp(true);
+
+            const matchingRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', '127.0.0.1:3000')
+                .set('X-Forwarded-Host', 'wud.example.com:443, internal.proxy')
+                .set('Origin', 'https://wud.example.com');
+            expect(matchingRes.status).toBe(200);
+
+            const mismatchRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', '127.0.0.1:3000')
+                .set('X-Forwarded-Host', 'wud.example.com')
+                .set('Origin', 'https://evil.example');
+            expect(mismatchRes.status).toBe(403);
+        });
+
+        test('should ignore X-Forwarded-Host when trust proxy is disabled', async () => {
+            const csrfApp = createCsrfApp(false);
+
+            const res = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.internal:3000')
+                .set('X-Forwarded-Host', 'evil.example')
+                .set('Origin', 'https://evil.example');
+            expect(res.status).toBe(403);
+        });
+
+        test('should allow non-cookie Authorization Bearer and Basic requests', async () => {
+            const csrfApp = createCsrfApp();
+
+            const bearerRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Authorization', 'Bearer wud_api_token_123')
+                .set('Sec-Fetch-Site', 'cross-site')
+                .set('Origin', 'https://cli-or-tool.example');
+            expect(bearerRes.status).toBe(200);
+
+            const basicRes = await request(csrfApp)
+                .post('/resource')
+                .set('Host', 'wud.example.com')
+                .set('Authorization', 'Basic dXNlcjpwYXNz')
+                .set('Sec-Fetch-Site', 'cross-site')
+                .set('Origin', 'https://cli-or-tool.example');
+            expect(basicRes.status).toBe(200);
+        });
+
+        test('should block cross-site body-less POST routes including logout, watch, snooze, and trigger', async () => {
+            const csrfApp = createCsrfApp();
+
+            for (const path of [
+                '/api/containers/watch',
+                '/api/containers/abc/snooze',
+                '/api/triggers/docker/local',
+            ]) {
+                const blocked = await request(csrfApp)
+                    .post(path)
+                    .set('Host', 'wud.example.com')
+                    .set('Sec-Fetch-Site', 'cross-site')
+                    .set('Origin', 'https://attacker.example');
+                expect(blocked.status).toBe(403);
+
+                const allowed = await request(csrfApp)
+                    .post(path)
+                    .set('Host', 'wud.example.com')
+                    .set('Sec-Fetch-Site', 'same-origin')
+                    .set('Origin', 'https://wud.example.com');
+                expect(allowed.status).toBe(200);
+            }
+
+            const blockedLogout = await request(app)
+                .post('/auth/logout')
+                .set('Host', 'wud.example.com')
+                .set('Sec-Fetch-Site', 'cross-site')
+                .set('Origin', 'https://attacker.example');
+            expect(blockedLogout.status).toBe(403);
+
+            const allowedLogout = await request(app)
+                .post('/auth/logout')
+                .set('Host', 'wud.example.com')
+                .set('Sec-Fetch-Site', 'same-origin')
+                .set('Origin', 'https://wud.example.com');
+            expect(allowedLogout.status).toBe(200);
+        });
+
+        test('should reject when target host is missing or unparseable', () => {
+            const res = {
+                status: jest.fn().mockReturnThis(),
+                json: jest.fn(),
+            } as unknown as express.Response;
+            const next = jest.fn();
+
+            auth.requireCsrfProtection(
+                {
+                    method: 'POST',
+                    headers: {
+                        origin: 'https://wud.example.com',
+                    },
+                } as unknown as express.Request,
+                res,
+                next,
+            );
+            expect(res.status).toHaveBeenCalledWith(403);
+            expect(next).not.toHaveBeenCalled();
+
+            auth.requireCsrfProtection(
+                {
+                    method: 'POST',
+                    headers: {
+                        host: 'invalid host :::',
+                        origin: 'https://wud.example.com',
+                    },
+                } as unknown as express.Request,
+                res,
+                next,
+            );
+            expect(res.status).toHaveBeenCalledTimes(2);
+            expect(next).not.toHaveBeenCalled();
+        });
+    });
 });

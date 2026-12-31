@@ -16,7 +16,7 @@ import * as serverRouter from './server';
 import * as userRouter from './user';
 import * as profileRouter from './profile';
 import * as eventRouter from './event';
-import { requireAuthentication } from './auth';
+import { requireAuthentication, requireCsrfProtection } from './auth';
 
 /**
  * Init the API router.
@@ -53,6 +53,7 @@ export function init() {
 
     // Routes to protect after this line
     router.use(requireAuthentication);
+    router.use(requireCsrfProtection);
 
     // Mount events router
     router.use('/events', eventRouter.init());
