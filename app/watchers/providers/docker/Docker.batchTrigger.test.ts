@@ -6,7 +6,21 @@ import Registry from '../../../registries/Registry';
 import { Container, ContainerImage } from '../../../model/container';
 import { closeDatabase, initDatabase } from '../../../store/db';
 
-jest.mock('../../../registry');
+jest.mock('../../../registry', () => {
+    const { resolveRegistry, isRegistryRegistered } = jest.requireActual(
+        '../../../registries/registryProvider',
+    );
+    const getState = jest.fn();
+    const getRegistries = jest.fn(() => getState()?.registry ?? {});
+    return {
+        getState,
+        getRegistries,
+        getRegistry: (registryName: string) =>
+            resolveRegistry(registryName, getRegistries()),
+        hasRegistry: (registryName?: string) =>
+            isRegistryRegistered(registryName, getRegistries()),
+    };
+});
 jest.mock('node-cron', () => {
     const actual = jest.requireActual('node-cron');
     return {

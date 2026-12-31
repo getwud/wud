@@ -49,9 +49,20 @@ const mockHub = {
         version: 2,
     }),
 };
-jest.mock('../../../registry', () => ({
-    getState: () => ({ registry: { 'hub.public': mockHub }, trigger: {} }),
-}));
+jest.mock('../../../registry', () => {
+    const { resolveRegistry, isRegistryRegistered } = jest.requireActual(
+        '../../../registries/registryProvider',
+    );
+    const getRegistries = () => ({ 'hub.public': mockHub });
+    return {
+        getState: () => ({ registry: getRegistries(), trigger: {} }),
+        getRegistries,
+        getRegistry: (registryName: string) =>
+            resolveRegistry(registryName, getRegistries()),
+        hasRegistry: (registryName?: string) =>
+            isRegistryRegistered(registryName, getRegistries()),
+    };
+});
 
 import { Kubernetes } from './Kubernetes';
 import { KubeConfig, AppsV1Api, CoreV1Api } from '@kubernetes/client-node';

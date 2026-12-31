@@ -70,12 +70,8 @@ import {
     OCI_REVISION_LABEL,
     sanitizeOciRevision,
 } from '../../../model/container';
-import * as registry from '../../../registry';
-import {
-    findRegistryProvider,
-    resolveRegistry,
-    isRegistryRegistered,
-} from '../../../registries/registryProvider';
+import { getRegistries, getRegistry, hasRegistry } from '../../../registry';
+import { findRegistryProvider } from '../../../registries/registryProvider';
 import Registry, {
     RegistryManifest,
     isNonContainerArtifactError,
@@ -167,13 +163,6 @@ const START_WATCHER_DELAY_MS = 1000;
 const DEBOUNCED_WATCH_CRON_MS = 10000;
 
 /**
- * Return all supported registries
- */
-function getRegistries() {
-    return registry.getState().registry;
-}
-
-/**
  * Format error message with details for logging and error reporting.
  */
 export function formatErrorMessage(e: any): string {
@@ -247,20 +236,6 @@ export function formatErrorMessage(e: any): string {
         }
     }
     return 'Unknown error';
-}
-
-/**
- * Get the Docker Registry by name.
- */
-export function getRegistry(registryName: string) {
-    return resolveRegistry(registryName, getRegistries());
-}
-
-/**
- * Check if a registry is supported / registered.
- */
-export function hasRegistry(registryName?: string) {
-    return isRegistryRegistered(registryName, getRegistries());
 }
 
 /**
