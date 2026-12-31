@@ -22,3 +22,11 @@ test('normalizeImage should return the proper registry v2 endpoint', () => {
         },
     });
 });
+
+test('validateConfiguration should default url to https://codeberg.org', () => {
+    const defaultCodeberg = new Codeberg();
+    expect(defaultCodeberg.validateConfiguration({})).toStrictEqual({
+        url: 'https://codeberg.org',
+        concurrency: 2,
+    });
+});

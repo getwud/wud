@@ -23,3 +23,18 @@ test('normalizeImage should return the proper registry v2 endpoint', async () =>
         },
     });
 });
+
+test('validateConfiguration should default url to https://code.forgejo.org', () => {
+    const defaultForgejo = new Forgejo();
+    expect(defaultForgejo.validateConfiguration({})).toStrictEqual({
+        url: 'https://code.forgejo.org',
+        concurrency: 2,
+    });
+});
+
+test('init should default url to https://code.forgejo.org when missing', async () => {
+    const defaultForgejo = new Forgejo();
+    defaultForgejo.configuration = {};
+    await defaultForgejo.init();
+    expect(defaultForgejo.configuration.url).toBe('https://code.forgejo.org');
+});

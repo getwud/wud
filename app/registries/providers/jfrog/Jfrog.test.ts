@@ -21,6 +21,15 @@ test('validateConfiguration should accept username and password config', () => {
     }).not.toThrow();
 });
 
+test('validateConfiguration should reject unsupported login field', () => {
+    expect(() => {
+        jfrog.validateConfiguration({
+            login: 'jfrog-user',
+            password: 'jfrog-password',
+        });
+    }).toThrow();
+});
+
 test('normalizeImage with configuration.url should use configured url', () => {
     const customJfrog = new Jfrog();
     customJfrog.configuration = {
