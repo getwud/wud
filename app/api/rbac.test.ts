@@ -1,4 +1,4 @@
-import { isAdminRequest, requireRole } from './rbac';
+import { isAdminRequest, requireRole, requireTokenScope } from './rbac';
 
 describe('RBAC Middleware', () => {
     let req: any;
@@ -197,5 +197,103 @@ describe('RBAC Middleware', () => {
             expect(isAdminRequest({ user: { role: 'ro' } } as any)).toBe(false);
             expect(isAdminRequest({} as any)).toBe(false);
         });
+    });
+});
+
+describe('requireTokenScope Middleware', () => {
+    let req: any;
+    let res: any;
+    let next: jest.Mock;
+
+    beforeEach(() => {
+        req = { method: 'GET' };
+        res = {
+            status: jest.fn().mockReturnThis(),
+            json: jest.fn().mockReturnThis(),
+        };
+        next = jest.fn();
+    });
+
+    test('should pass through when req.user is absent or not authenticated via API token', () => {
+        const middleware = requireTokenScope();
+        middleware(req, res, next);
+        expect(next).toHaveBeenCalledTimes(1);
+
+        req.user = { id: '1', role: 'ro' };
+        middleware(req, res, next);
+        expect(next).toHaveBeenCalledTimes(2);
+        expect(res.status).not.toHaveBeenCalled();
+    });
+
+    test('should reject API token with empty or invalid scopes on GET requests', () => {
+        const middleware = requireTokenScope();
+        for (const scopes of [[], ['invalid'], null, 'read']) {
+            const localNext = jest.fn();
+            const localRes = {
+                status: jest.fn().mockReturnThis(),
+                json: jest.fn().mockReturnThis(),
+            };
+            middleware(
+                {
+                    method: 'GET',
+                    user: { id: '1', role: 'ro', token: { scopes } },
+                } as any,
+                localRes as any,
+                localNext,
+            );
+            expect(localRes.status).toHaveBeenCalledWith(403);
+            expect(localRes.json).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    error: expect.stringContaining('missing read scope'),
+                }),
+            );
+            expect(localNext).not.toHaveBeenCalled();
+        }
+    });
+
+    test('should allow read and write API tokens on GET requests', () => {
+        const middleware = requireTokenScope();
+        for (const scopes of [['read'], ['write'], ['read', 'write']]) {
+            const localNext = jest.fn();
+            const localRes = {
+                status: jest.fn().mockReturnThis(),
+                json: jest.fn().mockReturnThis(),
+            };
+            middleware(
+                {
+                    method: 'GET',
+                    user: { id: '1', role: 'ro', token: { scopes } },
+                } as any,
+                localRes as any,
+                localNext,
+            );
+            expect(localNext).toHaveBeenCalled();
+            expect(localRes.status).not.toHaveBeenCalled();
+        }
+    });
+
+    test('should reject read-only API token on mutating requests', () => {
+        req.method = 'POST';
+        req.user = { id: '1', role: 'rw', token: { scopes: ['read'] } };
+        const middleware = requireTokenScope();
+        middleware(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(res.json).toHaveBeenCalledWith(
+            expect.objectContaining({
+                error: expect.stringContaining('missing write scope'),
+            }),
+        );
+        expect(next).not.toHaveBeenCalled();
+    });
+
+    test('should enforce explicit requiredScope when provided', () => {
+        req.method = 'GET';
+        req.user = { id: '1', role: 'rw', token: { scopes: ['read'] } };
+        const middleware = requireTokenScope('write');
+        middleware(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(next).not.toHaveBeenCalled();
     });
 });

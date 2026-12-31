@@ -60,4 +60,61 @@ describe('API Prometheus', () => {
         expect(output).toHaveBeenCalled();
         expect(requireAuthentication).not.toHaveBeenCalled();
     });
+
+    test('should reject API token with empty or invalid scopes when auth is true', async () => {
+        (getPrometheusConfiguration as jest.Mock).mockReturnValue({
+            enabled: true,
+            auth: true,
+        });
+
+        for (const scopes of [[], ['invalid']]) {
+            (requireAuthentication as jest.Mock).mockImplementationOnce(
+                (req, _res, next) => {
+                    req.user = {
+                        id: 'u1',
+                        role: 'ro',
+                        token: { scopes },
+                    };
+                    next();
+                },
+            );
+
+            app = express();
+            app.use(express.json());
+            app.use(prometheusApi.init());
+
+            const res = await request(app).get('/');
+            expect(res.status).toBe(403);
+            expect(res.body.error).toMatch(/missing read scope/);
+            expect(output).not.toHaveBeenCalled();
+        }
+    });
+
+    test('should allow API token with read or write scope when auth is true', async () => {
+        (getPrometheusConfiguration as jest.Mock).mockReturnValue({
+            enabled: true,
+            auth: true,
+        });
+
+        for (const scopes of [['read'], ['write']]) {
+            (requireAuthentication as jest.Mock).mockImplementationOnce(
+                (req, _res, next) => {
+                    req.user = {
+                        id: 'u1',
+                        role: 'ro',
+                        token: { scopes },
+                    };
+                    next();
+                },
+            );
+
+            app = express();
+            app.use(express.json());
+            app.use(prometheusApi.init());
+
+            const res = await request(app).get('/');
+            expect(res.status).toBe(200);
+            expect(res.text).toEqual('mock-metrics');
+        }
+    });
 });

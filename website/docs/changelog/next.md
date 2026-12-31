@@ -13,6 +13,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🚀 [REGISTRY] Enable zero-config support for the public Gitea Container Registry (`docker.gitea.com`)
 - 🚀 [WATCHER] Recognize compound image versions such as `5.1.4_v2.0.11` and show both parts in default digest notifications
 - 🐛 [AUTH] Add `SameSite=Lax` session cookie attribute and CSRF `Sec-Fetch-Site` / `Origin` validation for state-changing requests
+- 🐛 [AUTH] Enforce API token scopes across all `/api`, `/auth`, and `/metrics` endpoints and validate `scopes` and `expiresAt` when creating tokens (fixes #1726)
 - 🐛 [CONFIG] Parse triggers configured through indexed environment variables (for example `WUD_TRIGGER_..._HOOKS_0_PHASE`) as arrays instead of objects, so hooks are no longer rejected with `"hooks" must be an array` (fixes #1719)
 - 🐛 [CORE] Bypass the proxy again for `*.domain` entries in `NO_PROXY`, which 9.12.0 ignored
 - 🐛 [REGISTRY] Pause version tag lookups again after an HTTP 429 without `Retry-After`, which 9.12.0 no longer did
