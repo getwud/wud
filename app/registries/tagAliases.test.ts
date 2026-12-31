@@ -1,5 +1,5 @@
 import { aliasWindow, TagAliasCache } from './tagAliases';
-import { httpRequest } from '../http/client';
+import { HttpError, httpRequest } from '../http/client';
 import type { ContainerImage } from '../model/container';
 import Registry, { RegistryManifest } from './Registry';
 
@@ -236,7 +236,15 @@ test.each([{}, { 'retry-after': '2' }])(
         expect(
             await registry.getTagVersions(image, [manifest(candidate)]),
         ).toEqual(['1.2.0']);
-        request.mockRejectedValueOnce({ response: { status: 429, headers } });
+        request.mockRejectedValueOnce(
+            new HttpError({
+                status: 429,
+                statusText: 'Too Many Requests',
+                headers: new Headers(headers),
+                data: undefined,
+                url: repository + '/tags/list',
+            }),
+        );
         expect(await resolve()).toEqual([undefined, '1.2.0']);
         clock.mockReturnValue(29 * 60 * 1000);
         expect(await registry.getTagVersions(image, [manifest(index)])).toEqual(

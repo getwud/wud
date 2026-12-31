@@ -1,4 +1,5 @@
 import semver from 'semver';
+import { isHttpError } from '../http/client';
 import type { ContainerImage } from '../model/container';
 import { isDigest } from './imageManifest';
 import type { RegistryManifest } from './Registry';
@@ -97,7 +98,10 @@ export class TagAliasCache {
                     scan()
                         .catch((error) => {
                             const delay = retryAfter(error);
-                            if (error?.response?.status === 429 || delay) {
+                            if (
+                                (isHttpError(error) && error.status === 429) ||
+                                delay
+                            ) {
                                 this.deferred.set(
                                     repo,
                                     Date.now() + Math.max(MISS_MS, delay ?? 0),
