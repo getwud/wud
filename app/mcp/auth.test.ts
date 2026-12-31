@@ -243,21 +243,12 @@ describe('MCP auth', () => {
             expect(next).toHaveBeenCalledTimes(1);
         });
 
-        test('authenticates OIDC Bearer tokens when OIDC strategies are registered', () => {
+        test('rejects OIDC Bearer tokens even when OIDC strategies are registered', () => {
             jest.spyOn(apiAuth, 'getAllIds').mockReturnValue([
                 'basic.local',
                 'oidc.authelia',
             ]);
-            const user: McpAuthenticatedUser = {
-                id: 'u2',
-                username: 'oidc-user',
-                role: 'rw',
-            };
-            const authSpy = jest
-                .spyOn(passport, 'authenticate')
-                .mockImplementation((_strategy, _options, callback: any) => {
-                    return () => callback(null, user);
-                });
+            const authSpy = jest.spyOn(passport, 'authenticate');
 
             const req = {
                 headers: { authorization: 'Bearer eyJhbGciOiJSUzI1NiJ9.jwt' },
@@ -267,26 +258,31 @@ describe('MCP auth', () => {
 
             requireMcpAuthentication(req, res, next);
 
-            expect(authSpy).toHaveBeenCalledWith(
-                ['oidc.authelia'],
-                { session: false },
-                expect.any(Function),
-            );
-            expect(next).toHaveBeenCalledTimes(1);
+            expect(authSpy).not.toHaveBeenCalled();
+            expect(res.statusCode).toBe(401);
+            expect(next).not.toHaveBeenCalled();
         });
 
-        test('rejects OIDC Bearer when no OIDC strategy is registered', () => {
-            jest.spyOn(apiAuth, 'getAllIds').mockReturnValue(['basic.local']);
+        test('rejects malformed Authorization headers such as X Bearer <token>', () => {
+            jest.spyOn(apiAuth, 'getAllIds').mockReturnValue([
+                'basic.local',
+                'oidc.authelia',
+            ]);
+            const authSpy = jest.spyOn(passport, 'authenticate');
+
             const res = createMockRes();
             const next = jest.fn();
 
             requireMcpAuthentication(
                 {
-                    headers: { authorization: 'Bearer some-jwt' },
+                    headers: {
+                        authorization: 'X Bearer eyJhbGciOiJSUzI1NiJ9.jwt',
+                    },
                 } as unknown as Request,
                 res,
                 next,
             );
+            expect(authSpy).not.toHaveBeenCalled();
             expect(res.statusCode).toBe(401);
             expect(next).not.toHaveBeenCalled();
         });

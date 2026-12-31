@@ -645,5 +645,118 @@ describe('API Auth', () => {
             } as any);
             expect(strategy.error).toHaveBeenCalledWith(err);
         });
+
+        test('should fail with 400 on malformed header with extra prefix like X Bearer <token>', () => {
+            const verify = jest.fn();
+            const strategy = makeStrategy(verify);
+            strategy.authenticate({
+                headers: {
+                    authorization: 'X Bearer eyJhbGciOiJSUzI1NiJ9.jwt',
+                },
+            } as any);
+            expect(strategy.fail).toHaveBeenCalledWith(400);
+            expect(verify).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('requireAuthentication with OIDC and Bearer tokens', () => {
+        test('should route Bearer Authorization headers strictly to bearer strategy', () => {
+            const passport = require('passport');
+            const authSpy = jest
+                .spyOn(passport, 'authenticate')
+                .mockReturnValue(jest.fn());
+
+            const req = {
+                isAuthenticated: () => false,
+                headers: { authorization: 'Bearer wud_testtoken' },
+            };
+            const res = {};
+            const next = jest.fn();
+
+            auth.requireAuthentication(req, res, next);
+
+            expect(authSpy).toHaveBeenCalledWith('bearer', { session: false });
+        });
+
+        test('should reject OIDC Bearer tokens and malformed X Bearer headers on protected routes', async () => {
+            const passport = require('passport');
+            const OidcStrategy =
+                require('../authentications/providers/oidc/OidcStrategy').default;
+            const log = require('../log').default;
+
+            jest.restoreAllMocks();
+
+            const testPassport = new passport.Passport();
+            testPassport.use(
+                'bearer',
+                new auth.BearerStrategy(async (token, done) => {
+                    if (token === 'wud_valid_token') {
+                        return done(null, {
+                            id: 'u1',
+                            username: 'api-user',
+                            role: 'ro',
+                        });
+                    }
+                    return done(null, false);
+                }),
+            );
+            testPassport.use('oidc.idp', new OidcStrategy(log));
+
+            const testApp = express();
+            testApp.use(testPassport.initialize());
+
+            const protect: express.RequestHandler = (req, res, next) => {
+                if (req.isAuthenticated()) {
+                    return next();
+                }
+                const authHeader = req.headers?.authorization;
+                if (
+                    typeof authHeader === 'string' &&
+                    /^Bearer\s+/i.test(authHeader)
+                ) {
+                    return testPassport.authenticate('bearer', {
+                        session: false,
+                    })(req, res, next);
+                }
+                return testPassport.authenticate(['oidc.idp'], {
+                    session: false,
+                })(req, res, next);
+            };
+
+            testApp.get('/api/protected', protect, (req, res) => {
+                res.status(200).json({ user: req.user });
+            });
+            testApp.get('/auth/user', protect, (req, res) => {
+                res.status(200).json({ user: req.user });
+            });
+
+            // Valid WUD API token succeeds
+            const okRes = await request(testApp)
+                .get('/api/protected')
+                .set('Authorization', 'Bearer wud_valid_token');
+            expect(okRes.status).toBe(200);
+
+            // OIDC Bearer token is rejected on /api/* and /auth/*
+            const oidcApiRes = await request(testApp)
+                .get('/api/protected')
+                .set('Authorization', 'Bearer eyJhbGciOiJSUzI1NiJ9.oidc');
+            expect(oidcApiRes.status).toBe(401);
+
+            const oidcAuthRes = await request(testApp)
+                .get('/auth/user')
+                .set('Authorization', 'Bearer eyJhbGciOiJSUzI1NiJ9.oidc');
+            expect(oidcAuthRes.status).toBe(401);
+
+            // Malformed X Bearer header is rejected on /api/* and /auth/*
+            const malformedApiRes = await request(testApp)
+                .get('/api/protected')
+                .set('Authorization', 'X Bearer eyJhbGciOiJSUzI1NiJ9.oidc');
+            expect(malformedApiRes.status).toBe(401);
+
+            const malformedAuthRes = await request(testApp)
+                .get('/auth/user')
+                .set('Authorization', 'X Bearer eyJhbGciOiJSUzI1NiJ9.oidc');
+            expect(malformedAuthRes.status).toBe(401);
+        });
     });
 });

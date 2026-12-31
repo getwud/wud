@@ -219,32 +219,6 @@ test('getUserFromAccessToken should keep discovery cache when ttl is unlimited',
     );
 });
 
-test('verify should return user on valid token', async () => {
-    oidc.configuration = { ...configurationValid, ttl: -1 };
-    (oidc as any).cachedConfig = mockConfig;
-    const mockUserInfo = { sub: 'sub-test', email: 'test@example.com' };
-    (client.fetchUserInfo as jest.Mock).mockResolvedValue(mockUserInfo);
-
-    const done = jest.fn();
-    await oidc.verify('valid-token', done);
-
-    expect(done).toHaveBeenCalledWith(
-        null,
-        expect.objectContaining({ username: 'test@example.com' }),
-    );
-});
-
-test('verify should return false on invalid token', async () => {
-    (client.fetchUserInfo as jest.Mock).mockRejectedValue(
-        new Error('Invalid token'),
-    );
-    oidc.log = { warn: jest.fn(), info: jest.fn(), debug: jest.fn() };
-
-    const done = jest.fn();
-    await oidc.verify('invalid-token', done);
-    expect(done).toHaveBeenCalledWith(null, false);
-});
-
 test('getUserFromAccessToken should return user with email', async () => {
     oidc.configuration = { ...configurationValid, ttl: -1 };
     (oidc as any).cachedConfig = mockConfig;

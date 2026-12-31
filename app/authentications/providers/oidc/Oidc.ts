@@ -415,16 +415,7 @@ class Oidc extends Authentication {
                 );
             }
         });
-        const strategy = new OidcStrategy(
-            {
-                config: this.cachedConfig,
-                params: {
-                    scope: this.getEffectiveScope(this.cachedConfig),
-                },
-            },
-            async (accessToken, done) => this.verify(accessToken, done),
-            this.log,
-        );
+        const strategy = new OidcStrategy(this.log);
         strategy.name = 'oidc';
         return strategy;
     }
@@ -623,21 +614,6 @@ class Oidc extends Authentication {
             res.redirect(
                 `${publicUrl}/#/login?error=${encodeURIComponent(err.message)}`,
             );
-        }
-    }
-
-    async verify(
-        accessToken: string,
-        done: (err: Error | null, user?: { username: string } | false) => void,
-    ) {
-        try {
-            const user = await this.getUserFromAccessToken(accessToken);
-            done(null, user);
-        } catch (e) {
-            this.log.warn(
-                `Error when validating the user access token (${(e as Error).message})`,
-            );
-            done(null, false);
         }
     }
 
