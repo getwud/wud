@@ -7,6 +7,8 @@ import { ContainerImage } from '../../../model/container';
  * Gitea Container Registry integration.
  */
 class Gitea extends Custom {
+    protected defaultUrl = 'https://docker.gitea.com';
+
     getConfigurationSchema() {
         return this.joi.alternatives([
             this.joi.string().allow(''),
@@ -15,7 +17,7 @@ class Gitea extends Custom {
                     .string()
                     .uri()
                     .optional()
-                    .default('https://docker.gitea.com'),
+                    .default(this.defaultUrl),
                 login: this.joi.alternatives().conditional('password', {
                     not: undefined,
                     then: this.joi.string().required(),
@@ -46,7 +48,7 @@ class Gitea extends Custom {
     async init() {
         // Set default URL if not provided
         if (!this.configuration.url) {
-            this.configuration.url = 'https://docker.gitea.com';
+            this.configuration.url = this.defaultUrl;
         }
         // Prepend the URL with https protocol if protocol is missing
         if (!this.configuration.url.toLowerCase().startsWith('http')) {

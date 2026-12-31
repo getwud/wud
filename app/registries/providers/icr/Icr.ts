@@ -7,16 +7,13 @@ class Icr extends DockerRegistryV2 {
     protected registryPattern = /^(?:.+\.)?icr\.io$/;
 
     getConfigurationSchema() {
-        return this.joi.alternatives([
-            this.joi.string().allow(''),
-            this.joi.object().keys({
+        return this.buildUrlAuthConfigurationSchema({
+            includeUrl: false,
+            includeLogin: false,
+            extraKeys: {
                 apikey: this.joi.string(),
-                username: this.joi.string(),
-                password: this.joi.string(),
-                token: this.joi.string(),
-                auth: this.joi.string(),
-            }),
-        ]);
+            },
+        });
     }
 }
 
