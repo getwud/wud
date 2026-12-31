@@ -42,9 +42,9 @@ describe('HTTP Trigger', () => {
         expect(() => http.validateConfiguration(config)).toThrow();
     });
 
-    test('should mask auth password and bearer token', async () => {
+    test('should mask url path, query, credentials, auth password and bearer token', async () => {
         http.configuration = {
-            url: 'https://example.com/webhook',
+            url: 'https://user:secret@example.com/webhook/secret-id?token=abc',
             method: 'POST',
             auth: {
                 type: 'BASIC',
@@ -56,6 +56,7 @@ describe('HTTP Trigger', () => {
 
         expect(http.maskConfiguration()).toEqual({
             ...http.configuration,
+            url: 'https://user:******@example.com/***?***',
             auth: {
                 ...http.configuration.auth,
                 password: 'p**s',

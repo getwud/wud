@@ -33,6 +33,7 @@ class Whatsapp extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Whatsapp.maskUrl(this.configuration.url),
             phonenumberid: Whatsapp.mask(this.configuration.phonenumberid),
             token: Whatsapp.mask(this.configuration.token),
             recipient: Whatsapp.mask(this.configuration.recipient),

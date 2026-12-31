@@ -283,15 +283,15 @@ test('maskConfiguration should mask password in url when username and password a
     expect(masked.urls).toBe('m*************************m');
 });
 
-test('maskConfiguration should leave url untouched when credentials are not present', async () => {
+test('maskConfiguration should mask url path and query when present', async () => {
     apprise.configuration = {
-        url: 'https://example.com/notify',
+        url: 'https://example.com/notify/secret?token=abc',
         urls: 'mailto://secret@example.com',
     };
 
     const masked = apprise.maskConfiguration();
 
-    expect(masked.url).toBe('https://example.com/notify');
+    expect(masked.url).toBe('https://example.com/***?***');
 });
 
 test('maskConfiguration should leave url untouched when only username is present', async () => {

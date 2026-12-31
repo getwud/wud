@@ -81,7 +81,7 @@ class Gotify extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
-            url: this.configuration.url,
+            url: Gotify.maskUrl(this.configuration.url as string),
             token: Gotify.mask(this.configuration.token as string),
         };
     }

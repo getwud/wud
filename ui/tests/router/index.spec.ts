@@ -52,6 +52,22 @@ describe("Router", () => {
       expect(loginRoute?.path).toBe("/login");
     });
 
+    it("restricts configuration and logs routes to admin role", () => {
+      const routes = router.getRoutes();
+      for (const name of [
+        "authentications",
+        "registries",
+        "server",
+        "logs",
+        "users",
+        "triggers",
+        "watchers",
+      ]) {
+        const route = routes.find((r) => r.name === name);
+        expect(route?.meta?.roles).toEqual(["admin"]);
+      }
+    });
+
     it("allows access to login route without authentication check on route config", async () => {
       const routes = router.getRoutes();
       const loginRoute = routes.find((r) => r.name === "login");

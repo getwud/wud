@@ -21,6 +21,9 @@ vi.mock('@/services/watcher', () => ({
   getWatcherIcon: vi.fn(() => 'mdi-eye'),
   getAllWatchers: vi.fn(() => Promise.resolve([{}, {}]))
 }));
+vi.mock('@/services/auth', () => ({
+  getUser: vi.fn(() => Promise.resolve({ username: 'admin', role: 'admin' }))
+}));
 
 describe('HomeView', () => {
   let wrapper;
@@ -39,6 +42,7 @@ describe('HomeView', () => {
     
     // Simulate data loaded from beforeRouteEnter
     await wrapper.setData({
+      currentUser: { username: 'admin', role: 'admin' },
       containersCount: 2,
       containersToUpdateCount: 1,
       triggersCount: 1,
@@ -86,7 +90,7 @@ describe('HomeView', () => {
     expect(updateBtn.attributes('style')).toContain('pointer-events: none');
   });
   
-  it('navigates to correct routes', () => {
+  it('navigates to correct routes for admin', () => {
       // Find all v-btn stubs
       const links = wrapper.findAll('.v-btn-stub');
       
@@ -97,6 +101,22 @@ describe('HomeView', () => {
       expect(paths).toContain('/configuration/triggers');
       expect(paths).toContain('/configuration/watchers');
       expect(paths).toContain('/configuration/registries');
+  });
+
+  it('hides configuration route links for non-admin users while keeping counts', async () => {
+      await wrapper.setData({
+        currentUser: { username: 'viewer', role: 'ro' },
+      });
+      const links = wrapper.findAll('.v-btn-stub');
+      const paths = links.map(w => w.attributes('data-to')).filter(Boolean);
+
+      expect(paths).toContain('/containers');
+      expect(paths).not.toContain('/configuration/triggers');
+      expect(paths).not.toContain('/configuration/watchers');
+      expect(paths).not.toContain('/configuration/registries');
+      expect(wrapper.text()).toContain('1 triggers');
+      expect(wrapper.text()).toContain('2 watchers');
+      expect(wrapper.text()).toContain('3 registries');
   });
 });
 

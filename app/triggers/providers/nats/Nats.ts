@@ -52,6 +52,9 @@ class Nats extends Trigger {
     maskConfiguration(): NatsConfiguration {
         return {
             ...this.configuration,
+            servers: Nats.maskUrlList(this.configuration.servers, {
+                maskUsername: true,
+            }),
             password: this.configuration.password
                 ? Nats.mask(this.configuration.password)
                 : undefined,

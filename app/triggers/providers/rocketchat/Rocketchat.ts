@@ -41,6 +41,7 @@ class Rocketchat extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Rocketchat.maskUrl(this.configuration.url),
             auth: {
                 token: Rocketchat.mask(this.configuration.auth.token),
             },

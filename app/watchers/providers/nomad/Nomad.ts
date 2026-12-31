@@ -338,6 +338,9 @@ export class Nomad extends Watcher {
         configuration?: ComponentConfiguration,
     ): ComponentConfiguration {
         const conf = { ...(configuration || this.configuration) };
+        if (conf.address) {
+            conf.address = Component.maskUrl(conf.address);
+        }
         if (conf.token) {
             conf.token = Component.mask(conf.token);
         }

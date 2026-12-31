@@ -33,6 +33,7 @@ class Zulip extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Zulip.maskUrl(this.configuration.url),
             apikey: Zulip.mask(this.configuration.apikey),
         };
     }

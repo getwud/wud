@@ -2,6 +2,7 @@ import util from 'node:util';
 import child_process, { ExecException } from 'node:child_process';
 import { ObjectSchema } from 'joi';
 import Trigger, { TriggerConfiguration } from '../Trigger';
+import { ComponentConfiguration } from '../../../registry/Component';
 import { Container, flatten } from '../../../model/container';
 
 const exec = util.promisify(child_process.exec);
@@ -28,6 +29,19 @@ class Command extends Trigger {
             shell: this.joi.string().default('/bin/sh'),
             timeout: this.joi.number().min(0).default(60000),
         });
+    }
+
+    /**
+     * Sanitize sensitive data.
+     */
+    maskConfiguration(
+        configuration?: ComponentConfiguration,
+    ): ComponentConfiguration {
+        const config = configuration || this.configuration;
+        return {
+            ...config,
+            cmd: Command.mask(config.cmd),
+        };
     }
 
     /**

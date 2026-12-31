@@ -30,6 +30,7 @@ class Matrix extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Matrix.maskUrl(this.configuration.url),
             accesstoken: Matrix.mask(this.configuration.accesstoken),
         };
     }

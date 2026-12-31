@@ -34,6 +34,7 @@ class Bark extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Bark.maskUrl(this.configuration.url),
             devicekey: Bark.mask(this.configuration.devicekey),
         };
     }

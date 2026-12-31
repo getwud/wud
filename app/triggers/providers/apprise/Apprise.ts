@@ -32,7 +32,7 @@ class Apprise extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
-            url: Apprise.maskUrlPassword(this.configuration.url),
+            url: Apprise.maskUrl(this.configuration.url, { maskPath: true }),
             urls: Apprise.mask(this.configuration.urls),
         };
     }

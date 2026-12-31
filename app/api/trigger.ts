@@ -2,7 +2,7 @@ import express, { Request, Response } from 'express';
 import nocache from './nocache';
 import joi from 'joi';
 import * as registry from '../registry';
-import { requireRole } from './rbac';
+import { isAdminRequest, requireRole } from './rbac';
 import logger from '../log';
 import Trigger from '../triggers/providers/Trigger';
 import { Container } from '../model/container';
@@ -113,12 +113,29 @@ interface TriggerApiItem {
     supportsBatch: boolean;
 }
 
-function mapTriggerToItem(id: string, trigger: Trigger): TriggerApiItem {
+function getSanitizedTriggerConfiguration(
+    trigger: Trigger,
+): Record<string, unknown> {
+    const rawConfig = trigger.configuration as
+        Record<string, unknown> | undefined;
+    if (rawConfig && typeof rawConfig.icon === 'string' && rawConfig.icon) {
+        return { icon: rawConfig.icon };
+    }
+    return {};
+}
+
+function mapTriggerToItem(
+    id: string,
+    trigger: Trigger,
+    includeConfiguration = true,
+): TriggerApiItem {
     return {
         id,
         type: trigger.type,
         name: trigger.name,
-        configuration: trigger.maskConfiguration(),
+        configuration: includeConfiguration
+            ? trigger.maskConfiguration()
+            : getSanitizedTriggerConfiguration(trigger),
         supportsSimulation:
             typeof trigger.supportsSimulation === 'function'
                 ? trigger.supportsSimulation()
@@ -130,13 +147,16 @@ function mapTriggerToItem(id: string, trigger: Trigger): TriggerApiItem {
     };
 }
 
-export function getTriggers(_req: Request, res: Response) {
+export function getTriggers(req: Request, res: Response) {
     const triggers = (registry.getState().trigger || {}) as Record<
         string,
         Trigger
     >;
+    const includeConfiguration = isAdminRequest(req);
     const list = Object.keys(triggers)
-        .map((key) => mapTriggerToItem(key, triggers[key]))
+        .map((key) =>
+            mapTriggerToItem(key, triggers[key], includeConfiguration),
+        )
         .sort(
             (a, b) =>
                 a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
@@ -153,7 +173,7 @@ export function getTrigger(req: Request, res: Response) {
     >;
     const trigger = triggers[id];
     if (trigger) {
-        res.status(200).json(mapTriggerToItem(id, trigger));
+        res.status(200).json(mapTriggerToItem(id, trigger, true));
     } else {
         res.sendStatus(404);
     }
@@ -274,8 +294,8 @@ export async function runTrigger(req: Request, res: Response) {
 export function init() {
     const router = express.Router();
     router.use(nocache());
-    router.get('/', getTriggers);
-    router.get('/:type/:name', getTrigger);
+    router.get('/', requireRole(['admin', 'rw', 'ro'], 'read'), getTriggers);
+    router.get('/:type/:name', requireRole(['admin'], 'read'), getTrigger);
     router.post(
         '/:type/:name',
         requireRole(['admin', 'rw'], 'write'),

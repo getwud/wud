@@ -132,7 +132,7 @@ class Mqtt extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
-            url: this.configuration.url,
+            url: Mqtt.maskUrl(this.configuration.url),
             topic: this.configuration.topic,
             user: this.configuration.user,
             password: Mqtt.mask(this.configuration.password),

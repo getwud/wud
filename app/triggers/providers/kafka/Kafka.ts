@@ -56,7 +56,7 @@ class Kafka extends Trigger {
     maskConfiguration(): KafkaConfiguration {
         return {
             ...this.configuration,
-            brokers: this.configuration.brokers,
+            brokers: Kafka.maskUrlList(this.configuration.brokers),
             topic: this.configuration.topic,
             clientId: this.configuration.clientId,
             ssl: this.configuration.ssl,

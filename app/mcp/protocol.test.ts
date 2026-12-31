@@ -485,11 +485,15 @@ describe('MCP protocol dispatcher', () => {
                 },
                 defaultContext,
             );
-            expect(
-                JSON.parse(
-                    (watchersRes.response as any).result.content[0].text,
-                ),
-            ).toHaveLength(1);
+            const roWatchers = JSON.parse(
+                (watchersRes.response as any).result.content[0].text,
+            );
+            expect(roWatchers).toHaveLength(1);
+            expect(roWatchers[0]).toEqual({
+                id: 'docker.local',
+                type: 'docker',
+                name: 'local',
+            });
 
             const triggersRes = await dispatchMcpRequest(
                 {
@@ -503,12 +507,15 @@ describe('MCP protocol dispatcher', () => {
             const triggers = JSON.parse(
                 (triggersRes.response as any).result.content[0].text,
             );
-            expect(triggers[0]).toMatchObject({
+            expect(triggers[0]).toEqual({
                 id: 'docker.auto',
+                type: 'docker',
+                name: 'auto',
                 supportsBatch: false,
                 supportsSimulation: false,
                 isMutating: true,
             });
+            expect(triggers[0]).not.toHaveProperty('configuration');
 
             const registriesRes = await dispatchMcpRequest(
                 {
@@ -519,11 +526,70 @@ describe('MCP protocol dispatcher', () => {
                 },
                 defaultContext,
             );
+            const roRegistries = JSON.parse(
+                (registriesRes.response as any).result.content[0].text,
+            );
+            expect(roRegistries[0]).toEqual({
+                id: 'ghcr.private',
+                type: 'ghcr',
+                name: 'private',
+            });
+            expect(roRegistries[0]).not.toHaveProperty('configuration');
+
+            // Admin context sees masked configurations on list tools and resources
+            const adminContext: McpContext = {
+                user: {
+                    id: 'admin-1',
+                    username: 'admin',
+                    role: 'admin',
+                    token: { id: 't-admin', scopes: ['read'] },
+                },
+                mode: 'readonly',
+            };
+            const adminRegistriesRes = await dispatchMcpRequest(
+                {
+                    jsonrpc: '2.0',
+                    id: 5,
+                    method: 'tools/call',
+                    params: { name: 'list_registries' },
+                },
+                adminContext,
+            );
             expect(
                 JSON.parse(
-                    (registriesRes.response as any).result.content[0].text,
+                    (adminRegistriesRes.response as any).result.content[0].text,
                 )[0].configuration.token,
             ).toBe('g****z');
+
+            const roResourceRes = await dispatchMcpRequest(
+                {
+                    jsonrpc: '2.0',
+                    id: 6,
+                    method: 'resources/read',
+                    params: { uri: 'wud://triggers' },
+                },
+                defaultContext,
+            );
+            const roResourceTriggers = JSON.parse(
+                (roResourceRes.response as any).result.contents[0].text,
+            );
+            expect(roResourceTriggers[0]).not.toHaveProperty('configuration');
+
+            const adminResourceRes = await dispatchMcpRequest(
+                {
+                    jsonrpc: '2.0',
+                    id: 7,
+                    method: 'resources/read',
+                    params: { uri: 'wud://triggers' },
+                },
+                adminContext,
+            );
+            const adminResourceTriggers = JSON.parse(
+                (adminResourceRes.response as any).result.contents[0].text,
+            );
+            expect(adminResourceTriggers[0].configuration).toEqual({
+                prune: true,
+            });
         });
 
         test('tools/call rejects unknown tool and invalid params with -32602', async () => {

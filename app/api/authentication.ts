@@ -14,5 +14,5 @@ export function getAuthentication(req, res) {
  * @returns {*}
  */
 export function init() {
-    return component.init('authentication');
+    return component.init('authentication', { adminOnlyList: true });
 }
