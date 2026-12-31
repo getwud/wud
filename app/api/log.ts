@@ -1,9 +1,9 @@
 import express, { Request, Response } from 'express';
 import nocache from './nocache';
+import { requireRole } from './rbac';
 import { getLogLevel } from '../configuration';
 import { logEmitter, logHistory } from '../log';
 
-const router = express.Router();
 const activeClosers = new Set<() => void>();
 
 /**
@@ -77,8 +77,9 @@ export function streamLogs(req: Request, res: Response) {
  * @returns {*}
  */
 export function init() {
+    const router = express.Router();
     router.use(nocache());
-    router.get('/', getLog);
-    router.get('/stream', streamLogs);
+    router.get('/', requireRole(['admin'], 'read'), getLog);
+    router.get('/stream', requireRole(['admin'], 'read'), streamLogs);
     return router;
 }

@@ -68,6 +68,21 @@ test('validateConfiguration should throw error when invalid', async () => {
     }).toThrow(ValidationError);
 });
 
+test('maskConfiguration should mask cmd', () => {
+    const cmd = new Command();
+    cmd.configuration = {
+        cmd: 'curl -H "Authorization: Bearer secret" https://example.com',
+        shell: '/bin/sh',
+        timeout: 60000,
+    };
+
+    const masked = cmd.maskConfiguration();
+    expect(masked.cmd).toBe(Command.mask(cmd.configuration.cmd));
+    expect(masked.cmd).not.toContain('secret');
+    expect(masked.shell).toBe('/bin/sh');
+    expect(masked.timeout).toBe(60000);
+});
+
 test('should trigger with container', async () => {
     const cmd = new Command();
     await cmd.register('trigger', 'command', 'test', { cmd: 'echo test' });

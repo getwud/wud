@@ -69,6 +69,7 @@ class Nomad extends Trigger {
         const config = configuration || this.configuration;
         return {
             ...config,
+            address: Nomad.maskUrl(config.address),
             token: Nomad.mask(config.token),
         };
     }

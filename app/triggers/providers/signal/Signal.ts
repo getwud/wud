@@ -31,6 +31,7 @@ class Signal extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Signal.maskUrl(this.configuration.url),
             number: Signal.mask(this.configuration.number),
             recipients: Signal.mask(this.configuration.recipients),
             apikey: this.configuration.apikey

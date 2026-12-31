@@ -48,6 +48,10 @@ describe('API Container', () => {
         jest.clearAllMocks();
         app = express();
         app.use(express.json());
+        app.use((req, _res, next) => {
+            (req as any).user = { id: 'admin-1', role: 'admin' };
+            next();
+        });
 
         // Default configuration
         (configuration.getServerConfiguration as jest.Mock).mockReturnValue({
@@ -1009,6 +1013,75 @@ describe('API Container', () => {
                 ['dockercompose.main', true],
                 ['mqtt.home', false],
             ]);
+        });
+
+        test('should sanitize trigger configuration for non-admin users while keeping icon and threshold', async () => {
+            (storeContainer.getContainer as jest.Mock).mockReturnValue({
+                id: 'container1',
+                labels: {
+                    'wud.trigger.include': 'http.webhook:minor',
+                },
+            });
+            (registry.getState as jest.Mock).mockReturnValue({
+                trigger: {
+                    'http.webhook': {
+                        type: 'http',
+                        name: 'webhook',
+                        configuration: {
+                            includebydefault: true,
+                            icon: 'mdi-webhook',
+                            url: 'https://secret.example.com/hook',
+                        },
+                        maskConfiguration: () => ({
+                            icon: 'mdi-webhook',
+                            url: 'https://secret.example.com/***',
+                        }),
+                        supportsBatch: () => false,
+                    },
+                },
+            });
+
+            const roApp = express();
+            roApp.use((req, _res, next) => {
+                (req as any).user = { id: 'u1', role: 'ro' };
+                next();
+            });
+            roApp.get(
+                '/:id/triggers',
+                containerRouterLocal.getContainerTriggers,
+            );
+
+            const roRes = await request(roApp).get('/container1/triggers');
+            expect(roRes.status).toBe(200);
+            expect(roRes.body).toEqual([
+                {
+                    id: 'http.webhook',
+                    type: 'http',
+                    name: 'webhook',
+                    configuration: { icon: 'mdi-webhook', threshold: 'minor' },
+                    supportsBatch: false,
+                },
+            ]);
+
+            const adminApp = express();
+            adminApp.use((req, _res, next) => {
+                (req as any).user = { id: 'a1', role: 'admin' };
+                next();
+            });
+            adminApp.get(
+                '/:id/triggers',
+                containerRouterLocal.getContainerTriggers,
+            );
+
+            const adminRes = await request(adminApp).get(
+                '/container1/triggers',
+            );
+            expect(adminRes.status).toBe(200);
+            expect(adminRes.body[0].configuration).toEqual({
+                icon: 'mdi-webhook',
+                url: 'https://secret.example.com/***',
+                threshold: 'minor',
+            });
         });
     });
 

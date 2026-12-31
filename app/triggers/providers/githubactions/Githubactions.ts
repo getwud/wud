@@ -34,6 +34,7 @@ class Githubactions extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Githubactions.maskUrl(this.configuration.url),
             token: Githubactions.mask(this.configuration.token),
         };
     }

@@ -34,6 +34,7 @@ class Prowl extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Prowl.maskUrl(this.configuration.url),
             apikey: Prowl.mask(this.configuration.apikey),
             providerkey: this.configuration.providerkey
                 ? Prowl.mask(this.configuration.providerkey)

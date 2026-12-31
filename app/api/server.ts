@@ -1,9 +1,8 @@
 // @ts-nocheck
 import express from 'express';
 import nocache from './nocache';
+import { isAdminRequest, requireRole } from './rbac';
 import { getServerConfiguration } from '../configuration';
-
-const router = express.Router();
 
 /**
  * Get server infos.
@@ -11,9 +10,17 @@ const router = express.Router();
  * @param res
  */
 export function getServer(req, res) {
-    res.status(200).json({
-        configuration: getServerConfiguration(),
-    });
+    const configuration = getServerConfiguration();
+    if (isAdminRequest(req)) {
+        res.status(200).json({ configuration });
+    } else {
+        res.status(200).json({
+            configuration: {
+                feature: configuration.feature,
+                ui: configuration.ui,
+            },
+        });
+    }
 }
 
 /**
@@ -21,7 +28,8 @@ export function getServer(req, res) {
  * @returns {*}
  */
 export function init() {
+    const router = express.Router();
     router.use(nocache());
-    router.get('/', getServer);
+    router.get('/', requireRole(['admin', 'rw', 'ro'], 'read'), getServer);
     return router;
 }

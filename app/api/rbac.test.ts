@@ -1,4 +1,4 @@
-import { requireRole } from './rbac';
+import { isAdminRequest, requireRole } from './rbac';
 
 describe('RBAC Middleware', () => {
     let req: any;
@@ -186,5 +186,16 @@ describe('RBAC Middleware', () => {
             }),
         );
         expect(next).not.toHaveBeenCalled();
+    });
+
+    describe('isAdminRequest', () => {
+        test('should return true only for admin role', () => {
+            expect(isAdminRequest({ user: { role: 'admin' } } as any)).toBe(
+                true,
+            );
+            expect(isAdminRequest({ user: { role: 'rw' } } as any)).toBe(false);
+            expect(isAdminRequest({ user: { role: 'ro' } } as any)).toBe(false);
+            expect(isAdminRequest({} as any)).toBe(false);
+        });
     });
 });

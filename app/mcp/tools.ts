@@ -73,10 +73,14 @@ export interface FormattedTriggerItem {
     id: string;
     type: string;
     name: string;
-    configuration: Record<string, unknown>;
+    configuration?: Record<string, unknown>;
     supportsBatch: boolean;
     supportsSimulation: boolean;
     isMutating: boolean;
+}
+
+function isAdminContext(context?: McpContext): boolean {
+    return context?.user?.role === 'admin';
 }
 
 function toJsonTextResult(payload: unknown): McpToolCallResult {
@@ -102,15 +106,33 @@ function toErrorResult(message: string): McpToolCallResult {
     };
 }
 
-export function listFormattedWatchers(): unknown[] {
-    return mapComponentsToList(registry.getState().watcher || {});
+export function listFormattedWatchers(includeConfiguration = true): unknown[] {
+    const list = mapComponentsToList(
+        registry.getState().watcher || {},
+        includeConfiguration,
+    );
+    if (includeConfiguration) {
+        return list;
+    }
+    return list.map(({ id, type, name }) => ({ id, type, name }));
 }
 
-export function listFormattedRegistries(): unknown[] {
-    return mapComponentsToList(registry.getState().registry || {});
+export function listFormattedRegistries(
+    includeConfiguration = true,
+): unknown[] {
+    const list = mapComponentsToList(
+        registry.getState().registry || {},
+        includeConfiguration,
+    );
+    if (includeConfiguration) {
+        return list;
+    }
+    return list.map(({ id, type, name }) => ({ id, type, name }));
 }
 
-export function listFormattedTriggers(): FormattedTriggerItem[] {
+export function listFormattedTriggers(
+    includeConfiguration = true,
+): FormattedTriggerItem[] {
     const triggers = (registry.getState().trigger || {}) as Record<
         string,
         Trigger
@@ -122,10 +144,14 @@ export function listFormattedTriggers(): FormattedTriggerItem[] {
                 id: key,
                 type: trigger.type,
                 name: trigger.name,
-                configuration: trigger.maskConfiguration() as Record<
-                    string,
-                    unknown
-                >,
+                ...(includeConfiguration
+                    ? {
+                          configuration: trigger.maskConfiguration() as Record<
+                              string,
+                              unknown
+                          >,
+                      }
+                    : {}),
                 supportsBatch:
                     typeof trigger.supportsBatch === 'function'
                         ? trigger.supportsBatch()
@@ -148,9 +174,10 @@ export function listFormattedTriggers(): FormattedTriggerItem[] {
 
 function getAssociatedTriggersForContainer(
     container: Container,
+    includeConfiguration = true,
 ): FormattedTriggerItem[] {
     const associatedIds = getAssociatedTriggerIds(container);
-    return listFormattedTriggers()
+    return listFormattedTriggers(includeConfiguration)
         .filter((trigger) => associatedIds.has(trigger.id))
         .map((trigger) => {
             const threshold = associatedIds.get(trigger.id);
@@ -160,7 +187,7 @@ function getAssociatedTriggersForContainer(
             return {
                 ...trigger,
                 configuration: {
-                    ...trigger.configuration,
+                    ...(trigger.configuration || {}),
                     threshold,
                 },
             };
@@ -626,7 +653,7 @@ const MCP_TOOLS: RegisteredMcpTool[] = [
         requiredMode: 'readonly',
         requiredScope: 'read',
         schema: getContainerSchema,
-        handler: (args) => {
+        handler: (args, context) => {
             const id = args.id as string | undefined;
             const name = args.name as string | undefined;
             const watcher = args.watcher as string | undefined;
@@ -678,8 +705,10 @@ const MCP_TOOLS: RegisteredMcpTool[] = [
 
             return toJsonTextResult({
                 ...formatCompactContainer(container, { includeLabels: true }),
-                associatedTriggers:
-                    getAssociatedTriggersForContainer(container),
+                associatedTriggers: getAssociatedTriggersForContainer(
+                    container,
+                    isAdminContext(context),
+                ),
                 recentHistory,
             });
         },
@@ -745,7 +774,8 @@ const MCP_TOOLS: RegisteredMcpTool[] = [
         requiredMode: 'readonly',
         requiredScope: 'read',
         schema: emptyArgsSchema,
-        handler: () => toJsonTextResult(listFormattedWatchers()),
+        handler: (_args, context) =>
+            toJsonTextResult(listFormattedWatchers(isAdminContext(context))),
     },
     {
         definition: {
@@ -762,7 +792,8 @@ const MCP_TOOLS: RegisteredMcpTool[] = [
         requiredMode: 'readonly',
         requiredScope: 'read',
         schema: emptyArgsSchema,
-        handler: () => toJsonTextResult(listFormattedTriggers()),
+        handler: (_args, context) =>
+            toJsonTextResult(listFormattedTriggers(isAdminContext(context))),
     },
     {
         definition: {
@@ -779,7 +810,8 @@ const MCP_TOOLS: RegisteredMcpTool[] = [
         requiredMode: 'readonly',
         requiredScope: 'read',
         schema: emptyArgsSchema,
-        handler: () => toJsonTextResult(listFormattedRegistries()),
+        handler: (_args, context) =>
+            toJsonTextResult(listFormattedRegistries(isAdminContext(context))),
     },
     {
         definition: {

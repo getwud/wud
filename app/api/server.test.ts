@@ -6,7 +6,12 @@ jest.mock('../configuration', () => ({
         cors: {},
         enabled: true,
         feature: { delete: true },
-        tls: {},
+        ui: { itemsPerPage: 25 },
+        tls: {
+            enabled: true,
+            key: '/secret/key.pem',
+            cert: '/secret/cert.pem',
+        },
     })),
 }));
 
@@ -27,7 +32,7 @@ describe('Server Router', () => {
         jest.clearAllMocks();
     });
 
-    test('should call getServerConfiguration when route handler is called', async () => {
+    test('should return full server configuration for admin', async () => {
         const { getServerConfiguration } = await import('../configuration');
 
         const mockRes = {
@@ -35,7 +40,7 @@ describe('Server Router', () => {
             json: jest.fn(),
         };
 
-        serverRouter.getServer({}, mockRes);
+        serverRouter.getServer({ user: { id: '1', role: 'admin' } }, mockRes);
 
         expect(getServerConfiguration).toHaveBeenCalled();
         expect(mockRes.status).toHaveBeenCalledWith(200);
@@ -45,7 +50,29 @@ describe('Server Router', () => {
                 cors: {},
                 enabled: true,
                 feature: { delete: true },
-                tls: {},
+                ui: { itemsPerPage: 25 },
+                tls: {
+                    enabled: true,
+                    key: '/secret/key.pem',
+                    cert: '/secret/cert.pem',
+                },
+            },
+        });
+    });
+
+    test('should return only UI-safe feature/ui subset for non-admin users', async () => {
+        const mockRes = {
+            status: jest.fn().mockReturnThis(),
+            json: jest.fn(),
+        };
+
+        serverRouter.getServer({ user: { id: '2', role: 'ro' } }, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(200);
+        expect(mockRes.json).toHaveBeenCalledWith({
+            configuration: {
+                feature: { delete: true },
+                ui: { itemsPerPage: 25 },
             },
         });
     });

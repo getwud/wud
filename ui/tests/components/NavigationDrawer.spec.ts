@@ -91,4 +91,20 @@ describe('NavigationDrawer', () => {
     expect(wrapper.vm.themePreference).toBe('system');
     expect(updatePreferences).not.toHaveBeenCalled();
   });
+
+  it('hides configuration and logs items for non-admin users and shows them for admin', async () => {
+    expect(wrapper).toBeTruthy();
+
+    await wrapper.setProps({ user: { username: 'viewer', role: 'ro' } });
+    expect(wrapper.vm.isAdmin).toBe(false);
+    expect(wrapper.vm.configurationItemsSorted).toHaveLength(0);
+
+    await wrapper.setProps({ user: { username: 'dev', role: 'rw' } });
+    expect(wrapper.vm.isAdmin).toBe(false);
+    expect(wrapper.vm.configurationItemsSorted).toHaveLength(0);
+
+    await wrapper.setProps({ user: { username: 'admin', role: 'admin' } });
+    expect(wrapper.vm.isAdmin).toBe(true);
+    expect(wrapper.vm.configurationItemsSorted.length).toBeGreaterThan(0);
+  });
 });

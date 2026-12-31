@@ -5,9 +5,10 @@
         <IconRenderer :icon="triggerIcon" :size="20" :margin-right="8" />
       </template>
       <v-list-item-title class="text-capitalize">
-        <router-link to="/configuration/triggers">
+        <router-link v-if="isAdmin" to="/configuration/triggers">
           {{ trigger.type }} {{ trigger.name }}
         </router-link>
+        <span v-else>{{ trigger.type }} {{ trigger.name }}</span>
       </v-list-item-title>
       <v-list-item-subtitle v-if="trigger?.configuration?.threshold">
         (threshold {{ trigger.configuration.threshold }})
@@ -88,6 +89,9 @@ export default defineComponent({
         this.trigger?.configuration?.icon ||
         getTriggerProviderIcon(this.trigger?.type, this.trigger)
       );
+    },
+    isAdmin(): boolean {
+      return this.currentUser?.role === "admin";
     },
     canWrite(): boolean {
       if (!this.currentUser) return true;

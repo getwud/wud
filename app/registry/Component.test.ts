@@ -57,6 +57,77 @@ test('maskUrlPassword should handle malformed or invalid url safely', async () =
     expect(Component.maskUrlPassword(undefined)).toBeUndefined();
 });
 
+test('maskUrl should mask embedded password and query string', () => {
+    expect(
+        Component.maskUrl(
+            'https://user:secret@example.com:8443/api/v1?token=abc&foo=bar',
+        ),
+    ).toStrictEqual('https://user:******@example.com:8443/api/v1?***');
+    expect(
+        Component.maskUrl('mqtt://admin:s3cr3t@broker.local:1883'),
+    ).toStrictEqual('mqtt://admin:******@broker.local:1883');
+    expect(
+        Component.maskUrl('https://:onlypass@example.com/hook'),
+    ).toStrictEqual('https://:******@example.com/hook');
+});
+
+test('maskUrl should redact non-root path when maskPath is true', () => {
+    expect(
+        Component.maskUrl(
+            'https://user:secret@example.com/hooks/secret-token?k=v',
+            { maskPath: true },
+        ),
+    ).toStrictEqual('https://user:******@example.com/***?***');
+    expect(
+        Component.maskUrl('https://example.com/hooks/secret', {
+            maskPath: true,
+        }),
+    ).toStrictEqual('https://example.com/***');
+    expect(
+        Component.maskUrl('https://example.com', { maskPath: true }),
+    ).toStrictEqual('https://example.com');
+    expect(
+        Component.maskUrl('https://example.com/', { maskPath: true }),
+    ).toStrictEqual('https://example.com/');
+});
+
+test('maskUrl should mask standalone username only when maskUsername is true', () => {
+    expect(Component.maskUrl('https://user@example.com')).toStrictEqual(
+        'https://user@example.com',
+    );
+    expect(
+        Component.maskUrl('nats://secret-token@nats.local:4222', {
+            maskUsername: true,
+        }),
+    ).toStrictEqual('nats://******@nats.local:4222');
+});
+
+test('maskUrl should handle schemeless host:port and invalid values safely', () => {
+    expect(Component.maskUrl('broker1:9092')).toStrictEqual('broker1:9092');
+    expect(Component.maskUrl('user:pass@broker1:9092')).toStrictEqual(
+        'user:******@broker1:9092',
+    );
+    expect(Component.maskUrl('invalid-url')).toStrictEqual('invalid-url');
+    expect(Component.maskUrl('://bad')).toStrictEqual('://bad');
+    expect(Component.maskUrl('')).toStrictEqual('');
+    expect(Component.maskUrl(undefined)).toBeUndefined();
+});
+
+test('maskUrlList should mask comma-separated strings and arrays', () => {
+    expect(
+        Component.maskUrlList(
+            'nats://tok@nats1:4222, nats://u:p@nats2:4222?opt=1, nats3:4222',
+            { maskUsername: true },
+        ),
+    ).toStrictEqual(
+        'nats://******@nats1:4222, nats://u:******@nats2:4222?***, nats3:4222',
+    );
+    expect(
+        Component.maskUrlList(['user:pass@broker1:9092', 'broker2:9092']),
+    ).toStrictEqual(['user:******@broker1:9092', 'broker2:9092']);
+    expect(Component.maskUrlList(undefined)).toBeUndefined();
+});
+
 test('getId should return the concatenation $type.$name', async () => {
     const component = new Component();
     component.register('kind', 'type', 'name', { x: 'x' });

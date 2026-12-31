@@ -1,6 +1,7 @@
 import parse from '../../../model/imageRef';
 import Dockerode from 'dockerode';
 import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
+import { ComponentConfiguration } from '../../../registry/Component';
 import * as event from '../../../event';
 import { getState } from '../../../registry';
 import { Container, ContainerImage, fullName } from '../../../model/container';
@@ -554,6 +555,40 @@ class Docker extends Trigger {
                 .default(10_000),
             rollbackgrace: this.joi.number().integer().min(1).default(10_000),
         });
+    }
+
+    /**
+     * Sanitize sensitive hook commands in configuration.
+     */
+    maskConfiguration(
+        configuration?: ComponentConfiguration,
+    ): ComponentConfiguration {
+        const config = configuration || this.configuration;
+        if (!Array.isArray(config.hooks)) {
+            return config;
+        }
+        return {
+            ...config,
+            hooks: config.hooks.map((hook: unknown) => {
+                if (typeof hook === 'string') {
+                    return Docker.mask(hook);
+                }
+                if (
+                    hook &&
+                    typeof hook === 'object' &&
+                    'command' in hook &&
+                    typeof (hook as { command?: unknown }).command === 'string'
+                ) {
+                    return {
+                        ...(hook as Record<string, unknown>),
+                        command: Docker.mask(
+                            (hook as { command: string }).command,
+                        ),
+                    };
+                }
+                return hook;
+            }),
+        };
     }
 
     /**

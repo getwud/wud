@@ -112,15 +112,15 @@
         <v-card
           class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
-          hover
-          to="/configuration/triggers"
+          :hover="isAdmin"
+          :to="isAdmin ? '/configuration/triggers' : undefined"
         >
           <div class="metric">
             <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="warning" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="warning">{{ triggerIcon }}</v-icon>
               </v-avatar>
-              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon v-if="isAdmin" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ triggersCount }}
@@ -138,6 +138,7 @@
               </span>
             </div>
             <v-btn
+              v-if="isAdmin"
               variant="text"
               size="small"
               color="primary"
@@ -147,6 +148,9 @@
             >
               {{ triggersCount }} triggers
             </v-btn>
+            <span v-else class="text-body-small text-medium-emphasis font-weight-medium">
+              {{ triggersCount }} triggers
+            </span>
           </div>
         </v-card>
       </v-col>
@@ -156,15 +160,15 @@
         <v-card
           class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
-          hover
-          to="/configuration/watchers"
+          :hover="isAdmin"
+          :to="isAdmin ? '/configuration/watchers' : undefined"
         >
           <div class="metric">
             <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="accent" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="accent">{{ watcherIcon }}</v-icon>
               </v-avatar>
-              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon v-if="isAdmin" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ watchersCount }}
@@ -182,6 +186,7 @@
               </span>
             </div>
             <v-btn
+              v-if="isAdmin"
               variant="text"
               size="small"
               color="primary"
@@ -191,6 +196,9 @@
             >
               {{ watchersCount }} watchers
             </v-btn>
+            <span v-else class="text-body-small text-medium-emphasis font-weight-medium">
+              {{ watchersCount }} watchers
+            </span>
           </div>
         </v-card>
       </v-col>
@@ -200,15 +208,15 @@
         <v-card
           class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
-          hover
-          to="/configuration/registries"
+          :hover="isAdmin"
+          :to="isAdmin ? '/configuration/registries' : undefined"
         >
           <div class="metric">
             <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
               <v-avatar color="indigo" variant="tonal" size="52" class="rounded-lg">
                 <v-icon size="28" color="indigo">{{ registryIcon }}</v-icon>
               </v-avatar>
-              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon v-if="isAdmin" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
               {{ registriesCount }}
@@ -226,6 +234,7 @@
               </span>
             </div>
             <v-btn
+              v-if="isAdmin"
               variant="text"
               size="small"
               color="primary"
@@ -235,6 +244,9 @@
             >
               {{ registriesCount }} registries
             </v-btn>
+            <span v-else class="text-body-small text-medium-emphasis font-weight-medium">
+              {{ registriesCount }} registries
+            </span>
           </div>
         </v-card>
       </v-col>
@@ -247,11 +259,13 @@ import { getContainerIcon, getAllContainers } from "@/services/container";
 import { getRegistryIcon, getAllRegistries } from "@/services/registry";
 import { getTriggerIcon, getAllTriggers } from "@/services/trigger";
 import { getWatcherIcon, getAllWatchers } from "@/services/watcher";
+import { getUser } from "@/services/auth";
 import { defineComponent } from "vue";
 
 export default defineComponent({
   data() {
     return {
+      currentUser: null as { role?: string } | null,
       containersCount: 0,
       containersToUpdateCount: 0,
       triggersCount: 0,
@@ -265,12 +279,23 @@ export default defineComponent({
   },
 
   computed: {
+    isAdmin(): boolean {
+      return this.currentUser?.role === "admin";
+    },
     containerUpdateMessage() {
       if (this.containersToUpdateCount > 0) {
         return `${this.containersToUpdateCount} updates available`;
       }
       return "all containers are up-to-date";
     },
+  },
+
+  async mounted() {
+    try {
+      this.currentUser = (await getUser()) ?? null;
+    } catch {
+      // ignore
+    }
   },
 
   async beforeRouteEnter(to, from, next) {

@@ -33,6 +33,7 @@ class Gitlabci extends Trigger {
     maskConfiguration() {
         return {
             ...this.configuration,
+            url: Gitlabci.maskUrl(this.configuration.url),
             token: Gitlabci.mask(this.configuration.token),
         };
     }

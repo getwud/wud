@@ -52,44 +52,48 @@
         <v-tooltip activator="parent" location="right" v-if="mini">Containers</v-tooltip>
       </v-list-item>
 
-      <!-- Section Label: Monitoring -->
-      <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-label-small text-medium-emphasis">
-        Monitoring
-      </div>
-      <v-divider v-else class="my-3 mx-2 opacity-50" />
+      <!-- Section Label: Monitoring (Admin only) -->
+      <template v-if="isAdmin">
+        <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-label-small text-medium-emphasis">
+          Monitoring
+        </div>
+        <v-divider v-else class="my-3 mx-2 opacity-50" />
 
-      <v-list-item
-        to="/logs"
-        class="nav-item mb-1 rounded-lg"
-        :prepend-icon="logIcon"
-        color="primary"
-      >
-        <v-list-item-title class="font-weight-medium">Logs</v-list-item-title>
-        <v-tooltip activator="parent" location="right" v-if="mini">Logs</v-tooltip>
-      </v-list-item>
+        <v-list-item
+          to="/logs"
+          class="nav-item mb-1 rounded-lg"
+          :prepend-icon="logIcon"
+          color="primary"
+        >
+          <v-list-item-title class="font-weight-medium">Logs</v-list-item-title>
+          <v-tooltip activator="parent" location="right" v-if="mini">Logs</v-tooltip>
+        </v-list-item>
+      </template>
 
-      <!-- Section Label: Configuration -->
-      <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-label-small text-medium-emphasis">
-        Configuration
-      </div>
-      <v-divider v-else class="my-3 mx-2 opacity-50" />
+      <!-- Section Label: Configuration (Admin only) -->
+      <template v-if="configurationItemsSorted.length > 0">
+        <div v-if="!mini" class="section-label px-3 mt-4 mb-1 text-label-small text-medium-emphasis">
+          Configuration
+        </div>
+        <v-divider v-else class="my-3 mx-2 opacity-50" />
 
-      <!-- Configuration flattened items -->
-      <v-list-item
-        v-for="item in configurationItemsSorted"
-        :key="item.to"
-        :to="item.to"
-        class="nav-item mb-1 rounded-lg"
-        :prepend-icon="item.icon"
-        color="primary"
-      >
-        <v-list-item-title class="font-weight-medium text-capitalize">
-          {{ item.name }}
-        </v-list-item-title>
-        <v-tooltip activator="parent" location="right" v-if="mini">
-          {{ item.name }}
-        </v-tooltip>
-      </v-list-item>
+        <!-- Configuration flattened items -->
+        <v-list-item
+          v-for="item in configurationItemsSorted"
+          :key="item.to"
+          :to="item.to"
+          class="nav-item mb-1 rounded-lg"
+          :prepend-icon="item.icon"
+          color="primary"
+        >
+          <v-list-item-title class="font-weight-medium text-capitalize">
+            {{ item.name }}
+          </v-list-item-title>
+          <v-tooltip activator="parent" location="right" v-if="mini">
+            {{ item.name }}
+          </v-tooltip>
+        </v-list-item>
+      </template>
     </v-list>
 
     <!-- Footer Append: Docs & User Profile / Theme Switcher -->
@@ -341,31 +345,38 @@ export default defineComponent({
     themePreference.value = getStoredThemePreference();
     const version = ref("");
 
+    const isAdmin = computed(() => Boolean(props.user && props.user.role === "admin"));
+
     const configurationItems = [
       {
         to: "/configuration/server",
         name: "server",
         icon: getServerIcon(),
+        adminOnly: true,
       },
       {
         to: "/configuration/registries",
         name: "registries",
         icon: getRegistryIcon(),
+        adminOnly: true,
       },
       {
         to: "/configuration/watchers",
         name: "watchers",
         icon: getWatcherIcon(),
+        adminOnly: true,
       },
       {
         to: "/configuration/triggers",
         name: "triggers",
         icon: getTriggerIcon(),
+        adminOnly: true,
       },
       {
         to: "/configuration/authentications",
         name: "auth",
         icon: getAuthenticationIcon(),
+        adminOnly: true,
       },
       {
         to: "/configuration/users",
@@ -378,7 +389,7 @@ export default defineComponent({
     const configurationItemsSorted = computed(() => {
       return configurationItems.filter((item) => {
         if ((item as any).adminOnly) {
-          return props.user && props.user.role === "admin";
+          return isAdmin.value;
         }
         return true;
       });
@@ -477,6 +488,7 @@ export default defineComponent({
 
     return {
       mini,
+      isAdmin,
       themePreference,
       containerIcon: getContainerIcon(),
       logIcon: getLogIcon(),

@@ -29,21 +29,25 @@ const routes: RouteRecordRaw[] = [
     path: "/configuration/authentications",
     name: "authentications",
     component: () => import("../views/ConfigurationAuthenticationsView.vue"),
+    meta: { roles: ["admin"] },
   },
   {
     path: "/configuration/registries",
     name: "registries",
     component: () => import("../views/ConfigurationRegistriesView.vue"),
+    meta: { roles: ["admin"] },
   },
   {
     path: "/configuration/server",
     name: "server",
     component: () => import("../views/ConfigurationServerView.vue"),
+    meta: { roles: ["admin"] },
   },
   {
     path: "/logs",
     name: "logs",
     component: () => import("../views/LogsView.vue"),
+    meta: { roles: ["admin"] },
   },
   {
     path: "/configuration/logs",
@@ -64,11 +68,13 @@ const routes: RouteRecordRaw[] = [
     path: "/configuration/triggers",
     name: "triggers",
     component: () => import("../views/ConfigurationTriggersView.vue"),
+    meta: { roles: ["admin"] },
   },
   {
     path: "/configuration/watchers",
     name: "watchers",
     component: () => import("../views/ConfigurationWatchersView.vue"),
+    meta: { roles: ["admin"] },
   },
 ];
 

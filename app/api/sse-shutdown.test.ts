@@ -32,6 +32,10 @@ jest.mock('./api', () => {
     return {
         init: jest.fn(() => {
             const router = expressLocal.Router();
+            router.use((req, _res, next) => {
+                req.user = { id: 'admin-1', role: 'admin' };
+                next();
+            });
             router.use('/events', eventRouterLocal.init());
             router.use('/log', logRouterLocal.init());
             return router;

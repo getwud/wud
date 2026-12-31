@@ -271,7 +271,7 @@ export async function dispatchMcpRequest(
                         'Missing or invalid "uri" parameter for resources/read',
                     );
                 }
-                const contents = readResource(uri);
+                const contents = readResource(uri, context);
                 return {
                     method,
                     resourceUri: uri,

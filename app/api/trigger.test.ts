@@ -13,6 +13,7 @@ jest.mock('../registry', () => ({
             'mock.test': {
                 type: 'mock',
                 name: 'test',
+                configuration: { icon: 'mdi-bell', secret: 'topsecret' },
                 maskConfiguration: () => ({ mockConfig: true }),
                 supportsSimulation: () => true,
                 trigger: mockTestTrigger,
@@ -48,6 +49,10 @@ describe('API Trigger', () => {
         jest.clearAllMocks();
         app = express();
         app.use(express.json());
+        app.use((req, _res, next) => {
+            (req as any).user = { id: 'admin-1', role: 'admin' };
+            next();
+        });
         app.get('/', trigger.getTriggers);
         app.get('/:type/:name', trigger.getTrigger);
         app.post('/:type/:name', trigger.runTrigger);
@@ -360,8 +365,57 @@ describe('API Trigger', () => {
         });
     });
 
-    test('init should return an express router', () => {
-        const router = trigger.init();
-        expect(router).toBeDefined();
+    test('init should return an express router enforcing RBAC', async () => {
+        let currentUser: { id: string; role: string } | undefined;
+        const rbacApp = express();
+        rbacApp.use(express.json());
+        rbacApp.use((req, _res, next) => {
+            (req as any).user = currentUser;
+            next();
+        });
+        rbacApp.use(trigger.init());
+
+        // Unauthenticated -> 401
+        currentUser = undefined;
+        expect((await request(rbacApp).get('/')).status).toBe(401);
+        expect((await request(rbacApp).get('/mock/test')).status).toBe(401);
+
+        // Read-only & Read-write -> sanitized list (no secrets, keeps icon), 403 on detail
+        for (const role of ['ro', 'rw']) {
+            currentUser = { id: 'u1', role };
+            const listRes = await request(rbacApp).get('/');
+            expect(listRes.status).toBe(200);
+            const mockItem = listRes.body.find(
+                (t: any) => t.id === 'mock.test',
+            );
+            expect(mockItem).toEqual({
+                id: 'mock.test',
+                type: 'mock',
+                name: 'test',
+                configuration: { icon: 'mdi-bell' },
+                supportsSimulation: true,
+                supportsBatch: false,
+            });
+            const dockerItem = listRes.body.find(
+                (t: any) => t.id === 'docker.local',
+            );
+            expect(dockerItem.configuration).toEqual({});
+
+            const detailRes = await request(rbacApp).get('/mock/test');
+            expect(detailRes.status).toBe(403);
+        }
+
+        // Admin -> full masked config on list and detail
+        currentUser = { id: 'admin-1', role: 'admin' };
+        const adminListRes = await request(rbacApp).get('/');
+        expect(adminListRes.status).toBe(200);
+        expect(
+            adminListRes.body.find((t: any) => t.id === 'mock.test')
+                .configuration,
+        ).toEqual({ mockConfig: true });
+
+        const adminDetailRes = await request(rbacApp).get('/mock/test');
+        expect(adminDetailRes.status).toBe(200);
+        expect(adminDetailRes.body.configuration).toEqual({ mockConfig: true });
     });
 });

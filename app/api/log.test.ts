@@ -10,10 +10,16 @@ jest.mock('../configuration', () => ({
 
 describe('API Log', () => {
     let app: express.Express;
+    let currentUser: { id: string; role: string } | undefined;
 
     beforeEach(() => {
         jest.clearAllMocks();
+        currentUser = { id: 'admin-1', role: 'admin' };
         app = express();
+        app.use((req, _res, next) => {
+            (req as any).user = currentUser;
+            next();
+        });
         app.use(log.init());
     });
 
@@ -21,11 +27,32 @@ describe('API Log', () => {
         log.close();
     });
 
-    test('should return log level', async () => {
+    test('should return log level for admin', async () => {
         const res = await request(app).get('/');
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ level: 'debug' });
         expect(res.header['cache-control']).toContain('no-cache');
+    });
+
+    test.each(['ro', 'rw'])(
+        'should reject %s user with 403 on GET / and GET /stream',
+        async (role) => {
+            currentUser = { id: 'u1', role };
+            const resLevel = await request(app).get('/');
+            expect(resLevel.status).toBe(403);
+
+            const resStream = await request(app).get('/stream');
+            expect(resStream.status).toBe(403);
+        },
+    );
+
+    test('should reject unauthenticated request with 401 on GET / and GET /stream', async () => {
+        currentUser = undefined;
+        const resLevel = await request(app).get('/');
+        expect(resLevel.status).toBe(401);
+
+        const resStream = await request(app).get('/stream');
+        expect(resStream.status).toBe(401);
     });
 
     test('should stream logs and unregister listener on client disconnect', () => {

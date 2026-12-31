@@ -11,6 +11,7 @@ import {
 } from './tools';
 import {
     MCP_RESOURCE_NOT_FOUND,
+    McpContext,
     McpProtocolError,
     McpResourceContent,
     McpResourceDefinition,
@@ -83,7 +84,11 @@ function jsonResource(uri: string, data: unknown): McpResourceContent[] {
     ];
 }
 
-export function readResource(uri: string): McpResourceContent[] {
+export function readResource(
+    uri: string,
+    context?: McpContext,
+): McpResourceContent[] {
+    const includeConfiguration = context?.user?.role === 'admin';
     switch (uri) {
         case 'wud://summary':
             return jsonResource(
@@ -98,11 +103,20 @@ export function readResource(uri: string): McpResourceContent[] {
                     .map((c) => formatCompactContainer(c)),
             );
         case 'wud://watchers':
-            return jsonResource(uri, listFormattedWatchers());
+            return jsonResource(
+                uri,
+                listFormattedWatchers(includeConfiguration),
+            );
         case 'wud://triggers':
-            return jsonResource(uri, listFormattedTriggers());
+            return jsonResource(
+                uri,
+                listFormattedTriggers(includeConfiguration),
+            );
         case 'wud://registries':
-            return jsonResource(uri, listFormattedRegistries());
+            return jsonResource(
+                uri,
+                listFormattedRegistries(includeConfiguration),
+            );
         default:
             break;
     }

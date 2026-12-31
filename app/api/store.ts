@@ -1,9 +1,8 @@
 // @ts-nocheck
 import express from 'express';
 import nocache from './nocache';
+import { requireRole } from './rbac';
 import { store } from '../store';
-
-const router = express.Router();
 
 /**
  * Get store infos.
@@ -21,7 +20,8 @@ export function getStore(req, res) {
  * @returns {*}
  */
 export function init() {
+    const router = express.Router();
     router.use(nocache());
-    router.get('/', getStore);
+    router.get('/', requireRole(['admin'], 'read'), getStore);
     return router;
 }

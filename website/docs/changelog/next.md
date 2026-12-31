@@ -16,6 +16,7 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 - 🐛 [CONFIG] Parse triggers configured through indexed environment variables (for example `WUD_TRIGGER_..._HOOKS_0_PHASE`) as arrays instead of objects, so hooks are no longer rejected with `"hooks" must be an array` (fixes #1719)
 - 🐛 [CORE] Bypass the proxy again for `*.domain` entries in `NO_PROXY`, which 9.12.0 ignored
 - 🐛 [REGISTRY] Pause version tag lookups again after an HTTP 429 without `Retry-After`, which 9.12.0 no longer did
+- 🐛 [SECURITY] Restrict component configuration details, log streaming, and MCP configuration inspection to `admin` users and mask sensitive trigger commands, hooks, and URL credentials/paths/queries (GHSA-8856-v75j-hjw2)
 - 🐛 [TRIGGER] Recreate Docker containers using `network_mode: container:<target>` when their network provider container is updated by the Docker trigger, with topological wave ordering in batch mode (#1721)
 - 🐛 [UI] Fix text wrapping and excess spacing on mobile dashboards and remove the extra button border from container cards
 - 🐛 [UI] Hide unchanged OCI version tooltip on tag-based container updates

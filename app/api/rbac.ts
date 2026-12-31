@@ -5,6 +5,14 @@ import { ApiTokenScope } from '../store/token';
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
 /**
+ * Return true when the request is authenticated as an admin user.
+ */
+export function isAdminRequest(req: Request): boolean {
+    const user = (req as { user?: { role?: UserRole } }).user;
+    return user?.role === 'admin';
+}
+
+/**
  * Middleware to require one of the specified roles,
  * and if an API token is used, enforce that the required scope is granted.
  */
