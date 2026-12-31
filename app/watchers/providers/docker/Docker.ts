@@ -23,14 +23,8 @@ import {
     wudTriggerExclude,
     dockerComposeProject,
     wudStack,
-    wudWatchDelay,
-    wudTagDelay,
-    wudWatchDelayPatch,
-    wudWatchDelayMinor,
-    wudWatchDelayMajor,
-    wudWatchDelayFrom,
-    wudWatchDelayStrategy,
 } from './label';
+import { extractDelayLabels } from '../../metadata';
 import {
     getLookupContainer,
     getUpstreamImageRef,
@@ -701,14 +695,7 @@ export class Docker extends Watcher {
             labels['com.docker.compose.project'] ||
             undefined;
         const delays = this.resolveContainerDelays(
-            {
-                delay: labels[wudWatchDelay] || labels[wudTagDelay],
-                delayPatch: labels[wudWatchDelayPatch],
-                delayMinor: labels[wudWatchDelayMinor],
-                delayMajor: labels[wudWatchDelayMajor],
-                delayFrom: labels[wudWatchDelayFrom],
-                delayStrategy: labels[wudWatchDelayStrategy],
-            },
+            extractDelayLabels((key) => labels[`wud.${key}`]),
             this.configuration,
         );
         container.delay = delays.delay;
@@ -1648,16 +1635,7 @@ export class Docker extends Watcher {
             sanitizedLabels['com.docker.compose.project'] ||
             undefined;
         const delays = this.resolveContainerDelays(
-            {
-                delay:
-                    sanitizedLabels[wudWatchDelay] ||
-                    sanitizedLabels[wudTagDelay],
-                delayPatch: sanitizedLabels[wudWatchDelayPatch],
-                delayMinor: sanitizedLabels[wudWatchDelayMinor],
-                delayMajor: sanitizedLabels[wudWatchDelayMajor],
-                delayFrom: sanitizedLabels[wudWatchDelayFrom],
-                delayStrategy: sanitizedLabels[wudWatchDelayStrategy],
-            },
+            extractDelayLabels((key) => sanitizedLabels[`wud.${key}`]),
             this.configuration,
         );
         containerFound.delay = delays.delay;
@@ -2892,16 +2870,7 @@ export class Docker extends Watcher {
             delayFrom,
             delayStrategy,
         } = this.resolveContainerDelays(
-            {
-                delay:
-                    containerLabels[wudWatchDelay] ||
-                    containerLabels[wudTagDelay],
-                delayPatch: containerLabels[wudWatchDelayPatch],
-                delayMinor: containerLabels[wudWatchDelayMinor],
-                delayMajor: containerLabels[wudWatchDelayMajor],
-                delayFrom: containerLabels[wudWatchDelayFrom],
-                delayStrategy: containerLabels[wudWatchDelayStrategy],
-            },
+            extractDelayLabels((key) => containerLabels[`wud.${key}`]),
             this.configuration,
         );
 

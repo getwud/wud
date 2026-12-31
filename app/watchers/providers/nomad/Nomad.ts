@@ -7,50 +7,14 @@ import { Logger } from 'pino';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import * as event from '../../../event';
 import {
+    NOMAD_META_PREFIXES,
     wudWatch,
     wudWatchCanonical,
-    wudTagInclude,
-    wudTagIncludeCanonical,
-    wudTagExclude,
-    wudTagExcludeCanonical,
-    wudTagTransform,
-    wudTagTransformCanonical,
     wudWatchDigest,
     wudWatchDigestCanonical,
-    wudLinkTemplate,
-    wudLinkTemplateCanonical,
-    wudLinkChangelog,
-    wudLinkChangelogCanonical,
-    wudLinkUpstream,
-    wudLinkUpstreamCanonical,
-    wudLinkDoc,
-    wudLinkDocCanonical,
-    wudDisplayName,
-    wudDisplayNameCanonical,
-    wudDisplayIcon,
-    wudDisplayIconCanonical,
-    wudTriggerInclude,
-    wudTriggerIncludeCanonical,
-    wudTriggerExclude,
-    wudTriggerExcludeCanonical,
-    wudStack,
-    wudStackCanonical,
-    wudWatchDelay,
-    wudWatchDelayCanonical,
-    wudTagDelay,
-    wudTagDelayCanonical,
-    wudWatchDelayPatch,
-    wudWatchDelayPatchCanonical,
-    wudWatchDelayMinor,
-    wudWatchDelayMinorCanonical,
-    wudWatchDelayMajor,
-    wudWatchDelayMajorCanonical,
-    wudWatchDelayFrom,
-    wudWatchDelayFromCanonical,
-    wudWatchDelayStrategy,
-    wudWatchDelayStrategyCanonical,
     getMetaValue,
 } from './annotation';
+import { extractCommonWudMetadata, getPrefixedMetaValue } from '../../metadata';
 import * as storeContainer from '../../../store/container';
 import {
     validate as validateContainer,
@@ -625,33 +589,31 @@ export class Nomad extends Watcher {
         const getMeta = (base: string, canonical: string) =>
             getMetaValue(mergedMeta, base, canonical, task.Name);
 
-        const includeTags = getMeta(wudTagInclude, wudTagIncludeCanonical);
+        const {
+            includeTags,
+            excludeTags,
+            transformTags,
+            linkTemplate,
+            changelogUrl,
+            upstreamUrl,
+            documentationUrl,
+            displayName,
+            displayIcon,
+            triggerInclude,
+            triggerExclude,
+            stack: stackMeta,
+            delayLabels,
+        } = extractCommonWudMetadata((key) =>
+            getPrefixedMetaValue(
+                mergedMeta,
+                key,
+                NOMAD_META_PREFIXES,
+                task.Name,
+            ),
+        );
         const source = getMeta(wudVersionSource, 'getwud.app/version.source');
-        const excludeTags = getMeta(wudTagExclude, wudTagExcludeCanonical);
-        const transformTags = getMeta(
-            wudTagTransform,
-            wudTagTransformCanonical,
-        );
-        const linkTemplate = getMeta(wudLinkTemplate, wudLinkTemplateCanonical);
-        const changelogUrl = getMeta(
-            wudLinkChangelog,
-            wudLinkChangelogCanonical,
-        );
-        const upstreamUrl = getMeta(wudLinkUpstream, wudLinkUpstreamCanonical);
-        const documentationUrl = getMeta(wudLinkDoc, wudLinkDocCanonical);
-        const displayName = getMeta(wudDisplayName, wudDisplayNameCanonical);
-        const displayIcon = getMeta(wudDisplayIcon, wudDisplayIconCanonical);
-        const triggerInclude = getMeta(
-            wudTriggerInclude,
-            wudTriggerIncludeCanonical,
-        );
-        const triggerExclude = getMeta(
-            wudTriggerExclude,
-            wudTriggerExcludeCanonical,
-        );
         const stack =
-            getMeta(wudStack, wudStackCanonical) ??
-            (namespace !== 'default' ? namespace : job.Name);
+            stackMeta ?? (namespace !== 'default' ? namespace : job.Name);
         const {
             delay,
             delayPatch,
@@ -659,34 +621,7 @@ export class Nomad extends Watcher {
             delayMajor,
             delayFrom,
             delayStrategy,
-        } = this.resolveContainerDelays(
-            {
-                delay:
-                    getMeta(wudWatchDelay, wudWatchDelayCanonical) ||
-                    getMeta(wudTagDelay, wudTagDelayCanonical),
-                delayPatch: getMeta(
-                    wudWatchDelayPatch,
-                    wudWatchDelayPatchCanonical,
-                ),
-                delayMinor: getMeta(
-                    wudWatchDelayMinor,
-                    wudWatchDelayMinorCanonical,
-                ),
-                delayMajor: getMeta(
-                    wudWatchDelayMajor,
-                    wudWatchDelayMajorCanonical,
-                ),
-                delayFrom: getMeta(
-                    wudWatchDelayFrom,
-                    wudWatchDelayFromCanonical,
-                ),
-                delayStrategy: getMeta(
-                    wudWatchDelayStrategy,
-                    wudWatchDelayStrategyCanonical,
-                ),
-            },
-            this.configuration,
-        );
+        } = this.resolveContainerDelays(delayLabels, this.configuration);
 
         const containerId = buildContainerId(
             namespace,

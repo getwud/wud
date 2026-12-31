@@ -10,28 +10,11 @@ import {
     dockerStackNamespace,
     dockerStackImage,
     KEY_WATCH,
-    KEY_TAG_INCLUDE,
-    KEY_TAG_EXCLUDE,
-    KEY_TAG_TRANSFORM,
     KEY_WATCH_DIGEST,
-    KEY_LINK_TEMPLATE,
-    KEY_LINK_CHANGELOG,
-    KEY_LINK_UPSTREAM,
-    KEY_LINK_DOC,
-    KEY_DISPLAY_NAME,
-    KEY_DISPLAY_ICON,
-    KEY_TRIGGER_INCLUDE,
-    KEY_TRIGGER_EXCLUDE,
     KEY_STACK,
-    KEY_WATCH_DELAY,
-    KEY_TAG_DELAY,
-    KEY_WATCH_DELAY_PATCH,
-    KEY_WATCH_DELAY_MINOR,
-    KEY_WATCH_DELAY_MAJOR,
-    KEY_WATCH_DELAY_FROM,
-    KEY_WATCH_DELAY_STRATEGY,
     getLabelValue,
 } from './label';
+import { extractCommonWudMetadata } from '../../metadata';
 import * as storeContainer from '../../../store/container';
 import {
     validate as validateContainer,
@@ -377,32 +360,25 @@ export class Swarm extends Watcher {
                 stack || undefined,
             );
 
-            const includeTags = getLabelValue(mergedLabels, KEY_TAG_INCLUDE);
+            const {
+                includeTags,
+                excludeTags,
+                transformTags,
+                linkTemplate,
+                changelogUrl,
+                upstreamUrl,
+                documentationUrl,
+                displayName,
+                displayIcon: rawDisplayIcon,
+                triggerInclude,
+                triggerExclude,
+                delayLabels,
+            } = extractCommonWudMetadata((key) =>
+                getLabelValue(mergedLabels, key),
+            );
             const source = getLabelValue(mergedLabels, wudVersionSource);
             if (source !== undefined) mergedLabels[wudVersionSource] = source;
-            const excludeTags = getLabelValue(mergedLabels, KEY_TAG_EXCLUDE);
-            const transformTags = getLabelValue(
-                mergedLabels,
-                KEY_TAG_TRANSFORM,
-            );
-            const linkTemplate = getLabelValue(mergedLabels, KEY_LINK_TEMPLATE);
-            const changelogUrl = getLabelValue(
-                mergedLabels,
-                KEY_LINK_CHANGELOG,
-            );
-            const upstreamUrl = getLabelValue(mergedLabels, KEY_LINK_UPSTREAM);
-            const documentationUrl = getLabelValue(mergedLabels, KEY_LINK_DOC);
-            const displayName = getLabelValue(mergedLabels, KEY_DISPLAY_NAME);
-            const displayIcon =
-                getLabelValue(mergedLabels, KEY_DISPLAY_ICON) || 'mdi:docker';
-            const triggerInclude = getLabelValue(
-                mergedLabels,
-                KEY_TRIGGER_INCLUDE,
-            );
-            const triggerExclude = getLabelValue(
-                mergedLabels,
-                KEY_TRIGGER_EXCLUDE,
-            );
+            const displayIcon = rawDisplayIcon || 'mdi:docker';
             const {
                 delay,
                 delayPatch,
@@ -410,34 +386,7 @@ export class Swarm extends Watcher {
                 delayMajor,
                 delayFrom,
                 delayStrategy,
-            } = this.resolveContainerDelays(
-                {
-                    delay:
-                        getLabelValue(mergedLabels, KEY_WATCH_DELAY) ||
-                        getLabelValue(mergedLabels, KEY_TAG_DELAY),
-                    delayPatch: getLabelValue(
-                        mergedLabels,
-                        KEY_WATCH_DELAY_PATCH,
-                    ),
-                    delayMinor: getLabelValue(
-                        mergedLabels,
-                        KEY_WATCH_DELAY_MINOR,
-                    ),
-                    delayMajor: getLabelValue(
-                        mergedLabels,
-                        KEY_WATCH_DELAY_MAJOR,
-                    ),
-                    delayFrom: getLabelValue(
-                        mergedLabels,
-                        KEY_WATCH_DELAY_FROM,
-                    ),
-                    delayStrategy: getLabelValue(
-                        mergedLabels,
-                        KEY_WATCH_DELAY_STRATEGY,
-                    ),
-                },
-                this.configuration,
-            );
+            } = this.resolveContainerDelays(delayLabels, this.configuration);
 
             const parsedTag = parseSemver(
                 transformTag(transformTags, tagName, serviceName),

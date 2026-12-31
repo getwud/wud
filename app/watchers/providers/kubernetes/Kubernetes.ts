@@ -10,30 +10,8 @@ import {
 } from '@kubernetes/client-node';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import * as event from '../../../event';
-import {
-    getAnnotationValue,
-    KEY_WATCH,
-    KEY_TAG_INCLUDE,
-    KEY_TAG_EXCLUDE,
-    KEY_TAG_TRANSFORM,
-    KEY_WATCH_DIGEST,
-    KEY_LINK_TEMPLATE,
-    KEY_LINK_CHANGELOG,
-    KEY_LINK_UPSTREAM,
-    KEY_LINK_DOC,
-    KEY_DISPLAY_NAME,
-    KEY_DISPLAY_ICON,
-    KEY_TRIGGER_INCLUDE,
-    KEY_TRIGGER_EXCLUDE,
-    KEY_STACK,
-    KEY_WATCH_DELAY,
-    KEY_TAG_DELAY,
-    KEY_WATCH_DELAY_PATCH,
-    KEY_WATCH_DELAY_MINOR,
-    KEY_WATCH_DELAY_MAJOR,
-    KEY_WATCH_DELAY_FROM,
-    KEY_WATCH_DELAY_STRATEGY,
-} from './annotation';
+import { getAnnotationValue, KEY_WATCH, KEY_WATCH_DIGEST } from './annotation';
+import { extractCommonWudMetadata } from '../../metadata';
 import * as storeContainer from '../../../store/container';
 import {
     validate as validateContainer,
@@ -734,20 +712,24 @@ export class Kubernetes extends Watcher {
         const getAnnotation = (key: string): string | undefined =>
             getAnnotationValue(annotations, key, containerSpec.name);
 
-        const includeTags = getAnnotation(KEY_TAG_INCLUDE);
+        const {
+            includeTags,
+            excludeTags,
+            transformTags,
+            linkTemplate,
+            changelogUrl,
+            upstreamUrl,
+            documentationUrl,
+            displayName,
+            displayIcon,
+            triggerInclude,
+            triggerExclude,
+            stack: stackAnnotation,
+            delayLabels,
+        } = extractCommonWudMetadata(getAnnotation);
         const source =
             getAnnotation('version.source') ?? annotations?.[wudVersionSource];
-        const excludeTags = getAnnotation(KEY_TAG_EXCLUDE);
-        const transformTags = getAnnotation(KEY_TAG_TRANSFORM);
-        const linkTemplate = getAnnotation(KEY_LINK_TEMPLATE);
-        const changelogUrl = getAnnotation(KEY_LINK_CHANGELOG);
-        const upstreamUrl = getAnnotation(KEY_LINK_UPSTREAM);
-        const documentationUrl = getAnnotation(KEY_LINK_DOC);
-        const displayName = getAnnotation(KEY_DISPLAY_NAME);
-        const displayIcon = getAnnotation(KEY_DISPLAY_ICON);
-        const triggerInclude = getAnnotation(KEY_TRIGGER_INCLUDE);
-        const triggerExclude = getAnnotation(KEY_TRIGGER_EXCLUDE);
-        const stack = getAnnotation(KEY_STACK) ?? workload.namespace;
+        const stack = stackAnnotation ?? workload.namespace;
         const {
             delay,
             delayPatch,
@@ -755,19 +737,7 @@ export class Kubernetes extends Watcher {
             delayMajor,
             delayFrom,
             delayStrategy,
-        } = this.resolveContainerDelays(
-            {
-                delay:
-                    getAnnotation(KEY_WATCH_DELAY) ||
-                    getAnnotation(KEY_TAG_DELAY),
-                delayPatch: getAnnotation(KEY_WATCH_DELAY_PATCH),
-                delayMinor: getAnnotation(KEY_WATCH_DELAY_MINOR),
-                delayMajor: getAnnotation(KEY_WATCH_DELAY_MAJOR),
-                delayFrom: getAnnotation(KEY_WATCH_DELAY_FROM),
-                delayStrategy: getAnnotation(KEY_WATCH_DELAY_STRATEGY),
-            },
-            this.configuration,
-        );
+        } = this.resolveContainerDelays(delayLabels, this.configuration);
 
         const containerId = buildContainerId(
             workload.namespace,
