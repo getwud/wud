@@ -8,3 +8,5 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 > Changes below are merged on `main` and will be included in the upcoming release.
 
 ---
+
+- 🐛 [UI] Keep the copy buttons of the update tag and digest visible next to their titles instead of being cut off by long values
