@@ -29,7 +29,21 @@ jest.mock('../http/client', () => ({
     ...jest.requireActual('../http/client'),
     httpRequest: jest.fn(),
 }));
-jest.mock('../registry', () => ({ getState: jest.fn() }));
+jest.mock('../registry', () => {
+    const { resolveRegistry, isRegistryRegistered } = jest.requireActual(
+        '../registries/registryProvider',
+    );
+    const getState = jest.fn();
+    const getRegistries = () => getState()?.registry ?? {};
+    return {
+        getState,
+        getRegistries,
+        getRegistry: (registryName: string) =>
+            resolveRegistry(registryName, getRegistries()),
+        hasRegistry: (registryName?: string) =>
+            isRegistryRegistered(registryName, getRegistries()),
+    };
+});
 jest.mock('../runtime/mode', () => ({ isOneshot: () => false }));
 jest.mock('../event');
 jest.mock('../prometheus/registry', () => ({

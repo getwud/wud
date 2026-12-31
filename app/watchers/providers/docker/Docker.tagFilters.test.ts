@@ -6,7 +6,21 @@ import * as store from '../../../store/container';
 import { closeDatabase, initDatabase } from '../../../store/db';
 import * as event from '../../../event';
 
-jest.mock('../../../registry');
+jest.mock('../../../registry', () => {
+    const { resolveRegistry, isRegistryRegistered } = jest.requireActual(
+        '../../../registries/registryProvider',
+    );
+    const getState = jest.fn();
+    const getRegistries = () => getState()?.registry ?? {};
+    return {
+        getState,
+        getRegistries,
+        getRegistry: (registryName: string) =>
+            resolveRegistry(registryName, getRegistries()),
+        hasRegistry: (registryName?: string) =>
+            isRegistryRegistered(registryName, getRegistries()),
+    };
+});
 jest.mock('../../../event');
 
 const currentTag = '18-vectorchord1.5.0';

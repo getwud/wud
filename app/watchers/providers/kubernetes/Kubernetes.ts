@@ -8,14 +8,7 @@ import {
     CoreV1Api,
     BatchV1Api,
 } from '@kubernetes/client-node';
-import {
-    parse as parseSemver,
-    isGreater as isGreaterSemver,
-    transform as transformTag,
-    extractTagComponents,
-    isPrerelease,
-    interpolateTagFilter,
-} from '../../../tag';
+import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import * as event from '../../../event';
 import {
     getAnnotationValue,
@@ -48,12 +41,8 @@ import {
     Container,
     hasTransitionedOutOfCooldown,
 } from '../../../model/container';
-import * as registry from '../../../registry';
-import {
-    findRegistryProvider,
-    resolveRegistry,
-    isRegistryRegistered,
-} from '../../../registries/registryProvider';
+import { getRegistries, getRegistry, hasRegistry } from '../../../registry';
+import { findRegistryProvider } from '../../../registries/registryProvider';
 import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
@@ -61,6 +50,7 @@ import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
 import { resolveCandidateUpdate } from '../../candidateResolution';
 import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
+import { getTagCandidates, type TagCandidateLogger } from '../../tagCandidates';
 import {
     wudVersionSource,
     workloadVersion,
@@ -109,21 +99,6 @@ export interface K8sContainerSpec {
 const START_WATCHER_DELAY_MS = 1000;
 
 // ─── Pure helper functions (module-level, testable in isolation) ───────────────
-
-/**
- * Return all supported registries from the WUD registry state.
- */
-function getRegistries() {
-    return registry.getState().registry;
-}
-
-function getRegistry(registryName: string) {
-    return resolveRegistry(registryName, getRegistries());
-}
-
-function hasRegistry(registryName?: string) {
-    return isRegistryRegistered(registryName, getRegistries());
-}
 
 /**
  * Determine if a workload should be watched based on the getwud.app/watch
@@ -1189,146 +1164,9 @@ export class Kubernetes extends Watcher {
     private getTagCandidates(
         container: Container,
         tags: string[],
-        logContainer: any,
+        logContainer: TagCandidateLogger,
     ): string[] {
-        let filteredTags = tags;
-
-        if (container.includeTags) {
-            const includePattern = interpolateTagFilter(
-                container.includeTags,
-                container,
-            );
-            const includeTagsRegex = new RegExp(includePattern);
-            filteredTags = filteredTags.filter((tag) =>
-                includeTagsRegex.test(tag),
-            );
-        } else {
-            filteredTags = filteredTags.filter((tag) => !tag.startsWith('sha'));
-        }
-
-        if (container.excludeTags) {
-            const excludePattern = interpolateTagFilter(
-                container.excludeTags,
-                container,
-            );
-            const excludeTagsRegex = new RegExp(excludePattern);
-            filteredTags = filteredTags.filter(
-                (tag) => !excludeTagsRegex.test(tag),
-            );
-        }
-
-        filteredTags = filteredTags.filter((tag) => !tag.endsWith('.sig'));
-
-        if (container.image.tag.semver) {
-            if (filteredTags.length === 0) {
-                logContainer.warn(
-                    'No tags found after filtering; check your regex filters',
-                );
-            }
-
-            const currentTag = container.image.tag.value;
-            const currentComponents = extractTagComponents(currentTag);
-
-            // If user has not specified custom include regex:
-            if (!container.includeTags) {
-                // Retain prefix consistency
-                if (currentComponents.prefix) {
-                    filteredTags = filteredTags.filter((tag) =>
-                        tag.startsWith(currentComponents.prefix),
-                    );
-                } else {
-                    // Retain only tags that start with a number (no prefix)
-                    filteredTags = filteredTags.filter((tag) =>
-                        /^\d/.test(tag),
-                    );
-                }
-
-                // Exclude pre-releases if current tag is a stable release
-                if (!currentComponents.isPrerelease) {
-                    filteredTags = filteredTags.filter(
-                        (tag) => !isPrerelease(tag),
-                    );
-                }
-
-                // Default flavor/suffix matching:
-                // if current tag has no flavor/distro suffix (e.g. 8, 18), only match candidate tags that also have no suffix (or matching suffix).
-                if (!currentComponents.flavor) {
-                    filteredTags = filteredTags.filter((tag) => {
-                        const tagComp = extractTagComponents(tag);
-                        return !tagComp.flavor;
-                    });
-                } else {
-                    filteredTags = filteredTags.filter((tag) => {
-                        const tagComp = extractTagComponents(tag);
-                        return tagComp.flavor === currentComponents.flavor;
-                    });
-                }
-
-                // Ensure we throw good errors when we've prefix-related issues
-                if (filteredTags.length === 0) {
-                    if (currentComponents.prefix) {
-                        logContainer.warn(
-                            "No tags found with existing prefix: '" +
-                                currentComponents.prefix +
-                                "'; check your regex filters",
-                        );
-                    } else {
-                        logContainer.warn(
-                            'No tags found matching current channel; check your regex filters',
-                        );
-                    }
-                }
-            }
-
-            filteredTags = filteredTags.filter(
-                (tag) =>
-                    parseSemver(
-                        transformTag(container.transformTags, tag, container),
-                    ) !== null,
-            );
-
-            // Keep only tags with the same number of numeric segments (when no custom includeTags regex is specified)
-            if (!container.includeTags && currentComponents.version) {
-                const referenceGroups =
-                    currentComponents.version.split('.').length;
-
-                filteredTags = filteredTags.filter((tag) => {
-                    const tagComp = extractTagComponents(tag);
-                    if (!tagComp.version) return false;
-                    const tagGroups = tagComp.version.split('.').length;
-                    return tagGroups === referenceGroups;
-                });
-            }
-
-            filteredTags = filteredTags.filter((tag) => {
-                const tagTransformed = transformTag(
-                    container.transformTags,
-                    tag,
-                    container,
-                );
-                const currentTransformed = transformTag(
-                    container.transformTags,
-                    container.image.tag.value,
-                    container,
-                );
-                return (
-                    tagTransformed !== currentTransformed &&
-                    isGreaterSemver(tagTransformed, currentTransformed)
-                );
-            });
-
-            filteredTags.sort((t1, t2) => {
-                const greater = isGreaterSemver(
-                    transformTag(container.transformTags, t2, container),
-                    transformTag(container.transformTags, t1, container),
-                );
-                return greater ? 1 : -1;
-            });
-        } else {
-            filteredTags = [];
-        }
-
-        return filteredTags;
+        return getTagCandidates(container, tags, logContainer);
     }
 
     // ─── Normalisation & Store ─────────────────────────────────────────────────
