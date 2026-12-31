@@ -1,8 +1,17 @@
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, desc, sql } from 'drizzle-orm';
+import { NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
 import logger from '../log';
 import * as schema from './db/schema';
 import { getDb } from './db';
-import { Container, validate as validateContainer } from '../model/container';
+import {
+    Container,
+    ContainerDelayFrom,
+    ContainerDelayStrategy,
+    ContainerImage,
+    ContainerResult,
+    ContainerUpdateKind,
+    validate as validateContainer,
+} from '../model/container';
 import { wudVersionSource } from '../model/versionSource';
 import {
     emitContainerAdded,
@@ -11,6 +20,290 @@ import {
 } from '../event';
 
 const log = logger.child({ component: 'store-container' });
+
+type ContainerRow = typeof schema.containers.$inferSelect;
+type ContainerImageRow = typeof schema.containerImages.$inferSelect;
+type ContainerHistoryRow = typeof schema.containerResultsHistory.$inferSelect;
+
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+function getContainerImageRow(
+    db: NodeSQLiteDatabase,
+    containerId: string,
+): ContainerImageRow | undefined {
+    return db
+        .select()
+        .from(schema.containerImages)
+        .where(eq(schema.containerImages.containerId, containerId))
+        .get();
+}
+
+function getLatestHistoryRow(
+    db: NodeSQLiteDatabase,
+    containerId: string,
+): ContainerHistoryRow | undefined {
+    return db
+        .select()
+        .from(schema.containerResultsHistory)
+        .where(eq(schema.containerResultsHistory.containerId, containerId))
+        .orderBy(desc(schema.containerResultsHistory.id))
+        .limit(1)
+        .get();
+}
+
+function pickBaseContainerFields(
+    source: ContainerRow | Container,
+): Partial<Container> {
+    return {
+        id: source.id,
+        name: source.name,
+        displayName: source.displayName,
+        displayIcon: source.displayIcon,
+        status: source.status,
+        watcher: source.watcher,
+        stack: source.stack ?? undefined,
+        includeTags: source.includeTags ?? undefined,
+        excludeTags: source.excludeTags ?? undefined,
+        transformTags: source.transformTags ?? undefined,
+        linkTemplate: source.linkTemplate ?? undefined,
+        link: source.link ?? undefined,
+        triggerInclude: source.triggerInclude ?? undefined,
+        triggerExclude: source.triggerExclude ?? undefined,
+        labels: (source.labels as Record<string, string> | null) ?? undefined,
+        snoozedVersion: source.snoozedVersion ?? undefined,
+        snoozedUntil: source.snoozedUntil ?? undefined,
+        delay: source.delay ?? undefined,
+        delayPatch: source.delayPatch ?? undefined,
+        delayMinor: source.delayMinor ?? undefined,
+        delayMajor: source.delayMajor ?? undefined,
+        delayFrom: (source.delayFrom as ContainerDelayFrom | null) ?? undefined,
+        delayStrategy:
+            (source.delayStrategy as ContainerDelayStrategy | null) ??
+            undefined,
+    };
+}
+
+function fromImageRow(
+    imageRow: ContainerImageRow | ReturnType<typeof toImageColumns>,
+): ContainerImage {
+    return {
+        id: imageRow.imageId,
+        registry: {
+            name: imageRow.registryName,
+            url: imageRow.registryUrl,
+        },
+        name: imageRow.name,
+        tag: {
+            value: imageRow.tagValue,
+            semver: Boolean(imageRow.tagSemver),
+        },
+        digest: {
+            watch: Boolean(imageRow.digestWatch),
+            value: imageRow.digestValue ?? undefined,
+            repo: imageRow.digestRepo ?? undefined,
+        },
+        architecture: imageRow.architecture,
+        os: imageRow.os,
+        variant: imageRow.variant ?? undefined,
+        created: imageRow.created ?? undefined,
+        version: imageRow.version ?? undefined,
+        revision: imageRow.revision ?? undefined,
+        upstream: imageRow.upstream ?? undefined,
+    };
+}
+
+function normalizeResultShape(
+    source: ContainerHistoryRow | ContainerResult,
+): ContainerResult | undefined {
+    if (!source.tag && !source.digest) {
+        return undefined;
+    }
+    return {
+        tag: source.tag ?? undefined,
+        digest: source.digest ?? undefined,
+        created: source.created ?? undefined,
+        detectedAt: source.detectedAt ?? undefined,
+        version: source.version ?? undefined,
+        revision: source.revision ?? undefined,
+        link: source.link ?? undefined,
+        candidates: source.candidates ?? undefined,
+        preloaded:
+            source.preloaded !== null && source.preloaded !== undefined
+                ? Boolean(source.preloaded)
+                : undefined,
+    };
+}
+
+function normalizeUpdateKind(source: {
+    kind: string;
+    localValue?: string | null;
+    remoteValue?: string | null;
+    semverDiff?: string | null;
+}): ContainerUpdateKind {
+    return {
+        kind: source.kind as ContainerUpdateKind['kind'],
+        localValue: source.localValue ?? undefined,
+        remoteValue: source.remoteValue ?? undefined,
+        semverDiff:
+            (source.semverDiff as ContainerUpdateKind['semverDiff']) ??
+            undefined,
+    };
+}
+
+/**
+ * Map a validated Container to the `containers` table insert payload.
+ */
+export function toContainerInsertValues(
+    container: Container,
+): typeof schema.containers.$inferInsert {
+    return {
+        id: container.id,
+        name: container.name,
+        displayName: container.displayName,
+        displayIcon: container.displayIcon,
+        status: container.status,
+        watcher: container.watcher,
+        stack: container.stack,
+        includeTags: container.includeTags,
+        excludeTags: container.excludeTags,
+        transformTags: container.transformTags,
+        linkTemplate: container.linkTemplate,
+        link: container.link,
+        triggerInclude: container.triggerInclude,
+        triggerExclude: container.triggerExclude,
+        labels: container.labels,
+        snoozedVersion: container.snoozedVersion,
+        snoozedUntil: container.snoozedUntil,
+        delay: container.delay,
+        delayPatch: container.delayPatch,
+        delayMinor: container.delayMinor,
+        delayMajor: container.delayMajor,
+        delayFrom: container.delayFrom,
+        delayStrategy: container.delayStrategy,
+    };
+}
+
+function toContainerUpdateSet(
+    container: Container,
+    clearedLabelValue: null | undefined,
+    clearedVersion: null | undefined,
+) {
+    return {
+        name: container.name,
+        displayName: container.displayName,
+        displayIcon: container.displayIcon,
+        status: container.status,
+        watcher: container.watcher,
+        stack: container.stack ?? clearedLabelValue,
+        includeTags: container.includeTags ?? null,
+        excludeTags: container.excludeTags ?? null,
+        transformTags: container.transformTags ?? clearedLabelValue,
+        linkTemplate: container.linkTemplate ?? clearedLabelValue,
+        link: container.link ?? clearedLabelValue,
+        triggerInclude: container.triggerInclude ?? clearedLabelValue,
+        triggerExclude: container.triggerExclude ?? clearedLabelValue,
+        labels: container.labels ?? clearedVersion,
+        snoozedVersion:
+            container.snoozedVersion !== undefined
+                ? container.snoozedVersion
+                : sql`snoozed_version`,
+        snoozedUntil:
+            container.snoozedUntil !== undefined
+                ? container.snoozedUntil
+                : sql`snoozed_until`,
+        delay: container.delay ?? clearedLabelValue,
+        delayPatch: container.delayPatch ?? null,
+        delayMinor: container.delayMinor ?? null,
+        delayMajor: container.delayMajor ?? null,
+        delayFrom: container.delayFrom ?? clearedLabelValue,
+        delayStrategy: container.delayStrategy ?? null,
+        updatedAt: sql`CURRENT_TIMESTAMP`,
+    };
+}
+
+function toImageColumns(image: ContainerImage) {
+    return {
+        imageId: image.id,
+        registryName: image.registry.name,
+        registryUrl: image.registry.url,
+        name: image.name,
+        tagValue: image.tag.value,
+        tagSemver: image.tag.semver,
+        digestWatch: image.digest.watch,
+        digestValue: image.digest.value,
+        digestRepo: image.digest.repo,
+        architecture: image.architecture,
+        os: image.os,
+        variant: image.variant,
+        created: image.created,
+        version: image.version,
+        revision: image.revision,
+        upstream: image.upstream,
+    };
+}
+
+/**
+ * Map a ContainerImage to the `container_images` table insert payload.
+ */
+export function toImageInsertValues(
+    containerId: string,
+    image: ContainerImage,
+): typeof schema.containerImages.$inferInsert {
+    return {
+        containerId,
+        ...toImageColumns(image),
+    };
+}
+
+function toImageUpdateSet(
+    image: ContainerImage,
+    clearedVersion: null | undefined,
+) {
+    return {
+        ...toImageColumns(image),
+        digestValue: image.digest.value ?? null,
+        digestRepo: image.digest.repo ?? clearedVersion,
+        variant: image.variant ?? clearedVersion,
+        version: image.version ?? clearedVersion,
+        revision: image.revision ?? null,
+        // null (not undefined) so a removed declaration is cleared
+        upstream: image.upstream ?? null,
+    };
+}
+
+/**
+ * Map a validated Container's result/error state to the `container_results_history` table insert payload.
+ */
+export function toHistoryInsertValues(
+    container: Container,
+    options?: { preloaded?: boolean | null },
+): typeof schema.containerResultsHistory.$inferInsert {
+    const preloaded =
+        options && 'preloaded' in options
+            ? options.preloaded
+            : (container.result?.preloaded ?? null);
+
+    return {
+        containerId: container.id,
+        tag: container.result?.tag,
+        digest: container.result?.digest,
+        created: container.result?.created,
+        detectedAt: container.result?.detectedAt,
+        version: container.result?.version,
+        revision: container.result?.revision,
+        link: container.result?.link,
+        candidates: container.result?.candidates,
+        preloaded,
+        updateAvailable: container.updateAvailable,
+        updateKind: container.updateKind?.kind,
+        localValue: container.updateKind?.localValue,
+        remoteValue: container.updateKind?.remoteValue,
+        semverDiff: container.updateKind?.semverDiff,
+        errorMessage: container.error?.message,
+    };
+}
 
 /**
  * No-op for backwards compatibility with Loki store setup.
@@ -36,81 +329,23 @@ export function normalizeSqliteTimestamp(
 }
 
 function buildContainerFromRows(
-    containerRow: typeof schema.containers.$inferSelect,
-    imageRow?: typeof schema.containerImages.$inferSelect,
-    historyRow?: typeof schema.containerResultsHistory.$inferSelect,
+    containerRow: ContainerRow,
+    imageRow?: ContainerImageRow,
+    historyRow?: ContainerHistoryRow,
 ): Container {
-    const raw: any = {
-        id: containerRow.id,
-        name: containerRow.name,
-        displayName: containerRow.displayName,
-        displayIcon: containerRow.displayIcon,
-        status: containerRow.status,
-        watcher: containerRow.watcher,
-        stack: containerRow.stack ?? undefined,
-        includeTags: containerRow.includeTags ?? undefined,
-        excludeTags: containerRow.excludeTags ?? undefined,
-        transformTags: containerRow.transformTags ?? undefined,
-        linkTemplate: containerRow.linkTemplate ?? undefined,
-        link: containerRow.link ?? undefined,
-        triggerInclude: containerRow.triggerInclude ?? undefined,
-        triggerExclude: containerRow.triggerExclude ?? undefined,
-        labels: containerRow.labels ?? undefined,
-        snoozedVersion: containerRow.snoozedVersion ?? undefined,
-        snoozedUntil: containerRow.snoozedUntil ?? undefined,
-        delay: containerRow.delay ?? undefined,
-        delayPatch: containerRow.delayPatch ?? undefined,
-        delayMinor: containerRow.delayMinor ?? undefined,
-        delayMajor: containerRow.delayMajor ?? undefined,
-        delayFrom: containerRow.delayFrom ?? undefined,
-        delayStrategy: containerRow.delayStrategy ?? undefined,
+    const raw: Partial<Container> = {
+        ...pickBaseContainerFields(containerRow),
         updatedAt: normalizeSqliteTimestamp(containerRow.updatedAt),
     };
 
     if (imageRow) {
-        raw.image = {
-            id: imageRow.imageId,
-            registry: {
-                name: imageRow.registryName,
-                url: imageRow.registryUrl,
-            },
-            name: imageRow.name,
-            tag: {
-                value: imageRow.tagValue,
-                semver: Boolean(imageRow.tagSemver),
-            },
-            digest: {
-                watch: Boolean(imageRow.digestWatch),
-                value: imageRow.digestValue ?? undefined,
-                repo: imageRow.digestRepo ?? undefined,
-            },
-            architecture: imageRow.architecture,
-            os: imageRow.os,
-            variant: imageRow.variant ?? undefined,
-            created: imageRow.created ?? undefined,
-            version: imageRow.version ?? undefined,
-            revision: imageRow.revision ?? undefined,
-            upstream: imageRow.upstream ?? undefined,
-        };
+        raw.image = fromImageRow(imageRow);
     }
 
     if (historyRow) {
-        if (historyRow.tag || historyRow.digest) {
-            raw.result = {
-                tag: historyRow.tag ?? undefined,
-                digest: historyRow.digest ?? undefined,
-                created: historyRow.created ?? undefined,
-                detectedAt: historyRow.detectedAt ?? undefined,
-                version: historyRow.version ?? undefined,
-                revision: historyRow.revision ?? undefined,
-                link: historyRow.link ?? undefined,
-                candidates: historyRow.candidates ?? undefined,
-                preloaded:
-                    historyRow.preloaded !== null &&
-                    historyRow.preloaded !== undefined
-                        ? Boolean(historyRow.preloaded)
-                        : undefined,
-            };
+        const result = normalizeResultShape(historyRow);
+        if (result) {
+            raw.result = result;
         }
         if (historyRow.errorMessage) {
             raw.error = {
@@ -128,20 +363,20 @@ function buildContainerFromRows(
             raw.persistedUpdateAvailable = Boolean(historyRow.updateAvailable);
         }
         if (historyRow.updateKind) {
-            raw.updateKind = {
+            raw.updateKind = normalizeUpdateKind({
                 kind: historyRow.updateKind,
-                localValue: historyRow.localValue ?? undefined,
-                remoteValue: historyRow.remoteValue ?? undefined,
-                semverDiff: historyRow.semverDiff ?? undefined,
-            };
+                localValue: historyRow.localValue,
+                remoteValue: historyRow.remoteValue,
+                semverDiff: historyRow.semverDiff,
+            });
         }
     }
 
     try {
         return validateContainer(raw);
-    } catch (e: any) {
+    } catch (e: unknown) {
         log.warn(
-            `Error validating container ${containerRow.id} from database: ${e.message}. Attempting recovery without invalid URL fields.`,
+            `Error validating container ${containerRow.id} from database: ${getErrorMessage(e)}. Attempting recovery without invalid URL fields.`,
         );
         delete raw.documentationUrl;
         delete raw.changelogUrl;
@@ -166,71 +401,17 @@ function buildContainerFromRows(
  * without touching the database.
  */
 export function completeContainerShapeForApi(container: Container): Container {
-    const raw: Partial<Container> = {
-        id: container.id,
-        name: container.name,
-        displayName: container.displayName,
-        displayIcon: container.displayIcon,
-        status: container.status,
-        watcher: container.watcher,
-        stack: container.stack ?? undefined,
-        includeTags: container.includeTags ?? undefined,
-        excludeTags: container.excludeTags ?? undefined,
-        transformTags: container.transformTags ?? undefined,
-        linkTemplate: container.linkTemplate ?? undefined,
-        link: container.link ?? undefined,
-        triggerInclude: container.triggerInclude ?? undefined,
-        triggerExclude: container.triggerExclude ?? undefined,
-        labels: container.labels ?? undefined,
-        snoozedVersion: container.snoozedVersion ?? undefined,
-        snoozedUntil: container.snoozedUntil ?? undefined,
-        delay: container.delay ?? undefined,
-        delayPatch: container.delayPatch ?? undefined,
-        delayMinor: container.delayMinor ?? undefined,
-        delayMajor: container.delayMajor ?? undefined,
-        delayFrom: container.delayFrom ?? undefined,
-        delayStrategy: container.delayStrategy ?? undefined,
-    };
+    const raw: Partial<Container> = pickBaseContainerFields(container);
 
     if (container.image) {
-        raw.image = {
-            id: container.image.id,
-            registry: {
-                name: container.image.registry.name,
-                url: container.image.registry.url,
-            },
-            name: container.image.name,
-            tag: {
-                value: container.image.tag.value,
-                semver: container.image.tag.semver,
-            },
-            digest: {
-                watch: container.image.digest.watch,
-                value: container.image.digest.value ?? undefined,
-                repo: container.image.digest.repo ?? undefined,
-            },
-            architecture: container.image.architecture,
-            os: container.image.os,
-            variant: container.image.variant ?? undefined,
-            created: container.image.created ?? undefined,
-            version: container.image.version ?? undefined,
-            revision: container.image.revision ?? undefined,
-            upstream: container.image.upstream ?? undefined,
-        };
+        raw.image = fromImageRow(toImageColumns(container.image));
     }
 
-    if (container.result && (container.result.tag || container.result.digest)) {
-        raw.result = {
-            tag: container.result.tag ?? undefined,
-            digest: container.result.digest ?? undefined,
-            created: container.result.created ?? undefined,
-            detectedAt: container.result.detectedAt ?? undefined,
-            version: container.result.version ?? undefined,
-            revision: container.result.revision ?? undefined,
-            link: container.result.link ?? undefined,
-            candidates: container.result.candidates ?? undefined,
-            preloaded: container.result.preloaded ?? undefined,
-        };
+    if (container.result) {
+        const result = normalizeResultShape(container.result);
+        if (result) {
+            raw.result = result;
+        }
     }
 
     if (container.error) {
@@ -250,12 +431,7 @@ export function completeContainerShapeForApi(container: Container): Container {
         raw.persistedUpdateAvailable = container.persistedUpdateAvailable;
     }
     if (container.updateKind) {
-        raw.updateKind = {
-            kind: container.updateKind.kind,
-            localValue: container.updateKind.localValue ?? undefined,
-            remoteValue: container.updateKind.remoteValue ?? undefined,
-            semverDiff: container.updateKind.semverDiff ?? undefined,
-        };
+        raw.updateKind = normalizeUpdateKind(container.updateKind);
     }
 
     return validateContainer(raw);
@@ -280,61 +456,21 @@ function stampDetection(
 /**
  * Insert new Container.
  */
-export function insertContainer(container: any): Container {
+export function insertContainer(container: unknown): Container {
     const containerToSave = validateContainer(container);
     const db = getDb();
 
     // 1. Insert container
     db.insert(schema.containers)
-        .values({
-            id: containerToSave.id,
-            name: containerToSave.name,
-            displayName: containerToSave.displayName,
-            displayIcon: containerToSave.displayIcon,
-            status: containerToSave.status,
-            watcher: containerToSave.watcher,
-            stack: containerToSave.stack,
-            includeTags: containerToSave.includeTags,
-            excludeTags: containerToSave.excludeTags,
-            transformTags: containerToSave.transformTags,
-            linkTemplate: containerToSave.linkTemplate,
-            link: containerToSave.link,
-            triggerInclude: containerToSave.triggerInclude,
-            triggerExclude: containerToSave.triggerExclude,
-            labels: containerToSave.labels,
-            snoozedVersion: containerToSave.snoozedVersion,
-            snoozedUntil: containerToSave.snoozedUntil,
-            delay: containerToSave.delay,
-            delayPatch: containerToSave.delayPatch,
-            delayMinor: containerToSave.delayMinor,
-            delayMajor: containerToSave.delayMajor,
-            delayFrom: containerToSave.delayFrom,
-            delayStrategy: containerToSave.delayStrategy,
-        })
+        .values(toContainerInsertValues(containerToSave))
         .run();
 
     // 2. Insert image
     if (containerToSave.image) {
         db.insert(schema.containerImages)
-            .values({
-                containerId: containerToSave.id,
-                imageId: containerToSave.image.id,
-                registryName: containerToSave.image.registry.name,
-                registryUrl: containerToSave.image.registry.url,
-                name: containerToSave.image.name,
-                tagValue: containerToSave.image.tag.value,
-                tagSemver: containerToSave.image.tag.semver,
-                digestWatch: containerToSave.image.digest.watch,
-                digestValue: containerToSave.image.digest.value,
-                digestRepo: containerToSave.image.digest.repo,
-                architecture: containerToSave.image.architecture,
-                os: containerToSave.image.os,
-                variant: containerToSave.image.variant,
-                created: containerToSave.image.created,
-                version: containerToSave.image.version,
-                revision: containerToSave.image.revision,
-                upstream: containerToSave.image.upstream,
-            })
+            .values(
+                toImageInsertValues(containerToSave.id, containerToSave.image),
+            )
             .run();
     }
 
@@ -342,24 +478,7 @@ export function insertContainer(container: any): Container {
     if (containerToSave.result || containerToSave.error) {
         stampDetection(containerToSave);
         db.insert(schema.containerResultsHistory)
-            .values({
-                containerId: containerToSave.id,
-                tag: containerToSave.result?.tag,
-                digest: containerToSave.result?.digest,
-                created: containerToSave.result?.created,
-                detectedAt: containerToSave.result?.detectedAt,
-                version: containerToSave.result?.version,
-                revision: containerToSave.result?.revision,
-                link: containerToSave.result?.link,
-                candidates: containerToSave.result?.candidates,
-                preloaded: containerToSave.result?.preloaded ?? null,
-                updateAvailable: containerToSave.updateAvailable,
-                updateKind: containerToSave.updateKind?.kind,
-                localValue: containerToSave.updateKind?.localValue,
-                remoteValue: containerToSave.updateKind?.remoteValue,
-                semverDiff: containerToSave.updateKind?.semverDiff,
-                errorMessage: containerToSave.error?.message,
-            })
+            .values(toHistoryInsertValues(containerToSave))
             .run();
     }
 
@@ -371,7 +490,7 @@ export function insertContainer(container: any): Container {
  * Update existing container.
  */
 export function updateContainer(
-    container: any,
+    container: unknown,
     options?: { refreshLabels: boolean },
 ): Container {
     const containerToReturn = validateContainer(container);
@@ -388,133 +507,38 @@ export function updateContainer(
     // 1. Update or upsert container record
     db.insert(schema.containers)
         .values({
-            id: containerToReturn.id,
-            name: containerToReturn.name,
-            displayName: containerToReturn.displayName,
-            displayIcon: containerToReturn.displayIcon,
-            status: containerToReturn.status,
-            watcher: containerToReturn.watcher,
-            stack: containerToReturn.stack,
-            includeTags: containerToReturn.includeTags,
-            excludeTags: containerToReturn.excludeTags,
-            transformTags: containerToReturn.transformTags,
-            linkTemplate: containerToReturn.linkTemplate,
-            link: containerToReturn.link,
-            triggerInclude: containerToReturn.triggerInclude,
-            triggerExclude: containerToReturn.triggerExclude,
-            labels: containerToReturn.labels,
-            snoozedVersion: containerToReturn.snoozedVersion,
-            snoozedUntil: containerToReturn.snoozedUntil,
-            delay: containerToReturn.delay,
-            delayPatch: containerToReturn.delayPatch,
-            delayMinor: containerToReturn.delayMinor,
-            delayMajor: containerToReturn.delayMajor,
-            delayFrom: containerToReturn.delayFrom,
-            delayStrategy: containerToReturn.delayStrategy,
+            ...toContainerInsertValues(containerToReturn),
             updatedAt: sql`CURRENT_TIMESTAMP`,
         })
         .onConflictDoUpdate({
             target: schema.containers.id,
-            set: {
-                name: containerToReturn.name,
-                displayName: containerToReturn.displayName,
-                displayIcon: containerToReturn.displayIcon,
-                status: containerToReturn.status,
-                watcher: containerToReturn.watcher,
-                stack: containerToReturn.stack ?? clearedLabelValue,
-                includeTags: containerToReturn.includeTags ?? null,
-                excludeTags: containerToReturn.excludeTags ?? null,
-                transformTags:
-                    containerToReturn.transformTags ?? clearedLabelValue,
-                linkTemplate:
-                    containerToReturn.linkTemplate ?? clearedLabelValue,
-                link: containerToReturn.link ?? clearedLabelValue,
-                triggerInclude:
-                    containerToReturn.triggerInclude ?? clearedLabelValue,
-                triggerExclude:
-                    containerToReturn.triggerExclude ?? clearedLabelValue,
-                labels: containerToReturn.labels ?? clearedVersion,
-                snoozedVersion:
-                    containerToReturn.snoozedVersion !== undefined
-                        ? containerToReturn.snoozedVersion
-                        : sql`snoozed_version`,
-                snoozedUntil:
-                    containerToReturn.snoozedUntil !== undefined
-                        ? containerToReturn.snoozedUntil
-                        : sql`snoozed_until`,
-                delay: containerToReturn.delay ?? clearedLabelValue,
-                delayPatch: containerToReturn.delayPatch ?? null,
-                delayMinor: containerToReturn.delayMinor ?? null,
-                delayMajor: containerToReturn.delayMajor ?? null,
-                delayFrom: containerToReturn.delayFrom ?? clearedLabelValue,
-                delayStrategy: containerToReturn.delayStrategy ?? null,
-                updatedAt: sql`CURRENT_TIMESTAMP`,
-            },
+            set: toContainerUpdateSet(
+                containerToReturn,
+                clearedLabelValue,
+                clearedVersion,
+            ),
         })
         .run();
 
     // 2. Update image
     if (containerToReturn.image) {
         db.insert(schema.containerImages)
-            .values({
-                containerId: containerToReturn.id,
-                imageId: containerToReturn.image.id,
-                registryName: containerToReturn.image.registry.name,
-                registryUrl: containerToReturn.image.registry.url,
-                name: containerToReturn.image.name,
-                tagValue: containerToReturn.image.tag.value,
-                tagSemver: containerToReturn.image.tag.semver,
-                digestWatch: containerToReturn.image.digest.watch,
-                digestValue: containerToReturn.image.digest.value,
-                digestRepo: containerToReturn.image.digest.repo,
-                architecture: containerToReturn.image.architecture,
-                os: containerToReturn.image.os,
-                variant: containerToReturn.image.variant,
-                created: containerToReturn.image.created,
-                version: containerToReturn.image.version,
-                revision: containerToReturn.image.revision,
-                upstream: containerToReturn.image.upstream,
-            })
+            .values(
+                toImageInsertValues(
+                    containerToReturn.id,
+                    containerToReturn.image,
+                ),
+            )
             .onConflictDoUpdate({
                 target: schema.containerImages.containerId,
-                set: {
-                    imageId: containerToReturn.image.id,
-                    registryName: containerToReturn.image.registry.name,
-                    registryUrl: containerToReturn.image.registry.url,
-                    name: containerToReturn.image.name,
-                    tagValue: containerToReturn.image.tag.value,
-                    tagSemver: containerToReturn.image.tag.semver,
-                    digestWatch: containerToReturn.image.digest.watch,
-                    digestValue: containerToReturn.image.digest.value ?? null,
-                    digestRepo:
-                        containerToReturn.image.digest.repo ?? clearedVersion,
-                    architecture: containerToReturn.image.architecture,
-                    os: containerToReturn.image.os,
-                    variant: containerToReturn.image.variant ?? clearedVersion,
-                    created: containerToReturn.image.created,
-                    version: containerToReturn.image.version ?? clearedVersion,
-                    revision: containerToReturn.image.revision ?? null,
-                    // null (not undefined) so a removed declaration is cleared
-                    upstream: containerToReturn.image.upstream ?? null,
-                },
+                set: toImageUpdateSet(containerToReturn.image, clearedVersion),
             })
             .run();
     }
 
     // 3. Update history: append if changed or if first result, otherwise touch timestamp
     if (containerToReturn.result || containerToReturn.error) {
-        const latestHistory = db
-            .select()
-            .from(schema.containerResultsHistory)
-            .where(
-                eq(
-                    schema.containerResultsHistory.containerId,
-                    containerToReturn.id,
-                ),
-            )
-            .orderBy(desc(schema.containerResultsHistory.id))
-            .limit(1)
-            .get();
+        const latestHistory = getLatestHistoryRow(db, containerToReturn.id);
 
         const isSameAsLatest =
             latestHistory &&
@@ -614,24 +638,11 @@ export function updateContainer(
                     : null;
 
             db.insert(schema.containerResultsHistory)
-                .values({
-                    containerId: containerToReturn.id,
-                    tag: containerToReturn.result?.tag,
-                    digest: containerToReturn.result?.digest,
-                    created: containerToReturn.result?.created,
-                    detectedAt: containerToReturn.result?.detectedAt,
-                    version: containerToReturn.result?.version,
-                    revision: containerToReturn.result?.revision,
-                    link: containerToReturn.result?.link,
-                    candidates: containerToReturn.result?.candidates,
-                    preloaded: preloadedToInsert,
-                    updateAvailable: containerToReturn.updateAvailable,
-                    updateKind: containerToReturn.updateKind?.kind,
-                    localValue: containerToReturn.updateKind?.localValue,
-                    remoteValue: containerToReturn.updateKind?.remoteValue,
-                    semverDiff: containerToReturn.updateKind?.semverDiff,
-                    errorMessage: containerToReturn.error?.message,
-                })
+                .values(
+                    toHistoryInsertValues(containerToReturn, {
+                        preloaded: preloadedToInsert,
+                    }),
+                )
                 .run();
         }
     }
@@ -661,24 +672,13 @@ export function getContainer(id: string): Container | undefined {
         return undefined;
     }
 
-    const imageRow = db
-        .select()
-        .from(schema.containerImages)
-        .where(eq(schema.containerImages.containerId, id))
-        .get();
-
-    const historyRow = db
-        .select()
-        .from(schema.containerResultsHistory)
-        .where(eq(schema.containerResultsHistory.containerId, id))
-        .orderBy(desc(schema.containerResultsHistory.id))
-        .limit(1)
-        .get();
+    const imageRow = getContainerImageRow(db, id);
+    const historyRow = getLatestHistoryRow(db, id);
 
     try {
         return buildContainerFromRows(containerRow, imageRow, historyRow);
-    } catch (e: any) {
-        log.warn(`Corrupted container ${id} in store: ${e.message}`);
+    } catch (e: unknown) {
+        log.warn(`Corrupted container ${id} in store: ${getErrorMessage(e)}`);
         return undefined;
     }
 }
@@ -686,7 +686,9 @@ export function getContainer(id: string): Container | undefined {
 /**
  * Get all (filtered) containers.
  */
-export function getContainers(query: Record<string, any> = {}): Container[] {
+export function getContainers(
+    query: Record<string, unknown> = {},
+): Container[] {
     let db;
     try {
         db = getDb();
@@ -699,31 +701,15 @@ export function getContainers(query: Record<string, any> = {}): Container[] {
     let containerList: Container[] = [];
     for (const containerRow of containerRows) {
         try {
-            const imageRow = db
-                .select()
-                .from(schema.containerImages)
-                .where(eq(schema.containerImages.containerId, containerRow.id))
-                .get();
-
-            const historyRow = db
-                .select()
-                .from(schema.containerResultsHistory)
-                .where(
-                    eq(
-                        schema.containerResultsHistory.containerId,
-                        containerRow.id,
-                    ),
-                )
-                .orderBy(desc(schema.containerResultsHistory.id))
-                .limit(1)
-                .get();
+            const imageRow = getContainerImageRow(db, containerRow.id);
+            const historyRow = getLatestHistoryRow(db, containerRow.id);
 
             containerList.push(
                 buildContainerFromRows(containerRow, imageRow, historyRow),
             );
-        } catch (e: any) {
+        } catch (e: unknown) {
             log.warn(
-                `Skipping corrupted container record ${containerRow.id} from store: ${e.message}`,
+                `Skipping corrupted container record ${containerRow.id} from store: ${getErrorMessage(e)}`,
             );
         }
     }
@@ -918,13 +904,7 @@ export function markContainerPreloaded(
         return undefined;
     }
 
-    const latestHistory = db
-        .select()
-        .from(schema.containerResultsHistory)
-        .where(eq(schema.containerResultsHistory.containerId, containerId))
-        .orderBy(desc(schema.containerResultsHistory.id))
-        .limit(1)
-        .get();
+    const latestHistory = getLatestHistoryRow(db, containerId);
 
     if (!latestHistory) {
         return undefined;
