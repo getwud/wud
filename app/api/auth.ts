@@ -13,6 +13,7 @@ import Authentication, {
 import {
     getUserById,
     countLocalUsers,
+    deleteSessionsByUserId,
     toSafeUser,
     UserRole,
     UserProvider,
@@ -145,6 +146,31 @@ export async function rotateSession(
     }
 
     return req.sessionID;
+}
+
+/**
+ * Rotate the current browser session and revoke all other sessions for the user.
+ * Fails closed by purging all sessions for the user if session rotation throws.
+ */
+export async function rotateAndRevokeOtherSessions(
+    req: express.Request,
+    user: SessionUser,
+): Promise<number> {
+    const rotate =
+        typeof exports === 'object' &&
+        exports !== null &&
+        typeof (exports as { rotateSession?: typeof rotateSession })
+            .rotateSession === 'function'
+            ? (exports as { rotateSession: typeof rotateSession }).rotateSession
+            : rotateSession;
+    let newSid: string | undefined;
+    try {
+        newSid = await rotate(req, user);
+    } catch (err) {
+        await deleteSessionsByUserId(user.id);
+        throw err;
+    }
+    return deleteSessionsByUserId(user.id, newSid);
 }
 
 const router = express.Router();

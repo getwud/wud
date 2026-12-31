@@ -2959,6 +2959,19 @@ describe('HTTP(S) URI scheme restriction across container links', () => {
         expect(container.isValidUri(uri)).toBe(true);
     });
 
+    test('isValidUri and sanitizeHttpUrl preserve trimmed vs normalized href semantics', () => {
+        expect(container.isValidUri(undefined)).toBe(false);
+        expect(container.isValidUri(null)).toBe(false);
+        expect(container.isValidUri('https://example.com/foo bar')).toBe(false);
+        expect(container.sanitizeHttpUrl('https://example.com/foo bar')).toBe(
+            'https://example.com/foo%20bar',
+        );
+        expect(container.isValidUri('https://example.com')).toBe(true);
+        expect(container.sanitizeHttpUrl('https://example.com')).toBe(
+            'https://example.com/',
+        );
+    });
+
     test.each([
         'javascript:alert(1)',
         'data:text/html,<script>alert(1)</script>',
