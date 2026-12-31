@@ -1,6 +1,8 @@
 import { HttpRequestOptions, httpRequest } from '../../../http/client';
-import Trigger, { TriggerConfiguration, RollbackReport } from '../Trigger';
-import { Container } from '../../../model/container';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
 export interface NtfyAuthConfiguration {
     user?: string;
@@ -8,7 +10,7 @@ export interface NtfyAuthConfiguration {
     token?: string;
 }
 
-export interface NtfyConfiguration extends TriggerConfiguration {
+export interface NtfyConfiguration extends NotificationConfiguration {
     url?: string;
     topic?: string;
     priority?: number;
@@ -33,12 +35,11 @@ export interface NtfyMessageBody {
 /**
  * Ntfy Trigger implementation
  */
-class Ntfy extends Trigger {
+class Ntfy extends NotificationTrigger {
     public configuration: NtfyConfiguration = {};
 
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -80,7 +81,6 @@ class Ntfy extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
     maskConfiguration(): NtfyConfiguration {
         return {
@@ -96,107 +96,46 @@ class Ntfy extends Trigger {
         };
     }
 
-    /**
-     * Send an HTTP Request to Ntfy.
-     * @param container the container
-     * @returns {Promise<unknown>}
-     */
-    async trigger(container: Container): Promise<void> {
-        const body: NtfyMessageBody = {
-            topic: this.configuration.topic,
-            title: this.renderSimpleTitle(container),
-            message: this.renderSimpleBody(container),
-            priority: this.configuration.priority,
-        };
-        if (this.configuration.tags && this.configuration.tags.length > 0) {
-            body.tags = this.configuration.tags;
+    private resolveClickUrl(payload: NotificationPayload): string | undefined {
+        const template = this.configuration.click;
+        if (!template) {
+            return undefined;
         }
-        if (this.configuration.icon) {
-            body.icon = this.configuration.icon;
+        if (payload.mode === 'simple' && payload.container) {
+            return this.renderTemplate(template, payload.container);
         }
-        if (this.configuration.click) {
-            const click = this.renderTemplate(
-                this.configuration.click,
-                container,
-            );
-            if (click) {
-                body.click = click;
-            }
+        if (payload.mode === 'batch' && payload.containers) {
+            return this.renderBatch(template, payload.containers);
         }
-        if (this.configuration.markdown) {
-            body.markdown = true;
-        }
-        await this.sendHttpRequest(body);
-    }
-
-    /**
-     * Send an HTTP Request to Ntfy.
-     * @param containers
-     * @returns {Promise<void>}
-     */
-    async triggerBatch(containers: Container[]): Promise<void> {
-        const body: NtfyMessageBody = {
-            topic: this.configuration.topic,
-            title: this.renderBatchTitle(containers),
-            message: this.renderBatchBody(containers),
-            priority: this.configuration.priority,
-        };
-        if (this.configuration.tags && this.configuration.tags.length > 0) {
-            body.tags = this.configuration.tags;
-        }
-        if (this.configuration.icon) {
-            body.icon = this.configuration.icon;
-        }
-        if (this.configuration.click) {
-            const click = this.renderBatch(
-                this.configuration.click,
-                containers,
-            );
-            if (click) {
-                body.click = click;
-            }
-        }
-        if (this.configuration.markdown) {
-            body.markdown = true;
-        }
-        await this.sendHttpRequest(body);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send a rollback notification to Ntfy.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
-        const body: NtfyMessageBody = {
-            topic: this.configuration.topic,
-            title: this.renderRollbackTitle(rollbackReport),
-            message: this.renderRollbackBody(rollbackReport),
-            priority: this.configuration.priority,
-        };
-        if (this.configuration.tags && this.configuration.tags.length > 0) {
-            body.tags = this.configuration.tags;
-        }
-        if (this.configuration.icon) {
-            body.icon = this.configuration.icon;
-        }
-        if (this.configuration.click) {
-            const click = rollbackReport.container
+        if (payload.mode === 'rollback') {
+            return payload.rollbackReport?.container
                 ? this.renderTemplate(
-                      this.configuration.click,
-                      rollbackReport.container,
+                      template,
+                      payload.rollbackReport.container,
                   )
-                : this.configuration.click;
-            if (click) {
-                body.click = click;
-            }
+                : template;
+        }
+        return undefined;
+    }
+
+    protected async sendNotification(
+        payload: NotificationPayload,
+    ): Promise<void> {
+        const body: NtfyMessageBody = {
+            topic: this.configuration.topic,
+            title: payload.title,
+            message: payload.body,
+            priority: this.configuration.priority,
+        };
+        if (this.configuration.tags && this.configuration.tags.length > 0) {
+            body.tags = this.configuration.tags;
+        }
+        if (this.configuration.icon) {
+            body.icon = this.configuration.icon;
+        }
+        const click = this.resolveClickUrl(payload);
+        if (click) {
+            body.click = click;
         }
         if (this.configuration.markdown) {
             body.markdown = true;
@@ -206,8 +145,6 @@ class Ntfy extends Trigger {
 
     /**
      * Send http request to Ntfy.
-     * @param body
-     * @returns {Promise<unknown>}
      */
     async sendHttpRequest(body: NtfyMessageBody): Promise<unknown> {
         const options: HttpRequestOptions = {

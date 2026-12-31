@@ -1,14 +1,16 @@
 import { Container } from '../../../model/container';
 import { ComponentConfiguration } from '../../../registry/Component';
-import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 import { httpPost, isHttpError, maskProxy } from '../../../http/client';
 import { escapeTelegramHtml, formatTelegramHtmlBold } from './html';
 
-export interface TelegramConfiguration extends TriggerConfiguration {
+export interface TelegramConfiguration extends NotificationConfiguration {
     bottoken?: string;
     chatid?: string;
     messagethreadid?: string | number;
-    disabletitle?: boolean;
     disablelinkpreview?: boolean;
     messageformat?: string;
     proxy?: string;
@@ -28,7 +30,7 @@ interface TelegramErrorResponse {
     description?: string;
 }
 
-class Telegram extends Trigger {
+class Telegram extends NotificationTrigger {
     public configuration: TelegramConfiguration = {};
 
     getConfigurationSchema() {
@@ -113,66 +115,22 @@ class Telegram extends Trigger {
         return this.configuration.messagethreadid;
     }
 
-    trigger(container: Container) {
+    protected formatTitleAndBody(title: string, body: string): string {
+        const escapedBody = this.escapeText(body);
+        return title ? `${this.bold(title)}\n\n${escapedBody}` : escapedBody;
+    }
+
+    protected sendNotification(payload: NotificationPayload): Promise<void> {
+        const container =
+            payload.mode === 'batch'
+                ? payload.containers?.[0]
+                : payload.mode === 'rollback'
+                  ? payload.rollbackReport?.container
+                  : payload.container;
         const threadId = this.getMessageThreadId(container);
-        const body = this.renderSimpleBody(container);
-        const escapedBody = this.escapeText(body);
-
-        if (this.configuration.disabletitle) {
-            return threadId !== undefined
-                ? this.sendMessage(escapedBody, threadId)
-                : this.sendMessage(escapedBody);
-        }
-
-        const title = this.renderSimpleTitle(container);
-
-        const message = `${this.bold(title)}\n\n${escapedBody}`;
         return threadId !== undefined
-            ? this.sendMessage(message, threadId)
-            : this.sendMessage(message);
-    }
-
-    triggerBatch(containers: Container[]) {
-        const threadId = this.getMessageThreadId(containers[0]);
-        const body = this.renderBatchBody(containers);
-        const escapedBody = this.escapeText(body);
-
-        if (this.configuration.disabletitle) {
-            return threadId !== undefined
-                ? this.sendMessage(escapedBody, threadId)
-                : this.sendMessage(escapedBody);
-        }
-
-        const title = this.renderBatchTitle(containers);
-        const message = `${this.bold(title)}\n\n${escapedBody}`;
-        return threadId !== undefined
-            ? this.sendMessage(message, threadId)
-            : this.sendMessage(message);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    triggerRollback(rollbackReport: RollbackReport) {
-        const threadId = this.getMessageThreadId(rollbackReport.container);
-        const body = this.renderRollbackBody(rollbackReport);
-        const escapedBody = this.escapeText(body);
-
-        if (this.configuration.disabletitle) {
-            return threadId !== undefined
-                ? this.sendMessage(escapedBody, threadId)
-                : this.sendMessage(escapedBody);
-        }
-
-        const title = this.renderRollbackTitle(rollbackReport);
-        const message = `${this.bold(title)}\n\n${escapedBody}`;
-        return threadId !== undefined
-            ? this.sendMessage(message, threadId)
-            : this.sendMessage(message);
+            ? this.sendMessage(payload.text, threadId)
+            : this.sendMessage(payload.text);
     }
 
     private async sendMessage(text: string, threadId?: string | number) {

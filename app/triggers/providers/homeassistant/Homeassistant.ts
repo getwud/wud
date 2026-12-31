@@ -1,14 +1,36 @@
-// @ts-nocheck
 import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import { type Container } from '../../../model/container';
+import { type RollbackReport } from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationMode,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface HomeassistantConfiguration extends NotificationConfiguration {
+    url?: string;
+    event?: string;
+}
+
+export interface HomeassistantWebhookPayload {
+    event?: string;
+    mode: NotificationMode;
+    title: string;
+    message: string;
+    container?: Container;
+    count?: number;
+    containers?: Container[];
+    rollbackReport?: RollbackReport;
+}
 
 /**
  * Home Assistant Webhook Trigger implementation
  */
-class Homeassistant extends Trigger {
+class Homeassistant extends NotificationTrigger {
+    public configuration: HomeassistantConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -23,94 +45,39 @@ class Homeassistant extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): HomeassistantConfiguration {
         return {
             ...this.configuration,
             url: Homeassistant.mask(this.configuration.url),
         };
     }
 
-    /**
-     * Notify Home Assistant via webhook with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderSimpleTitle(container);
-        const message = this.renderSimpleBody(container);
-
-        const payload = {
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        const webhookPayload: HomeassistantWebhookPayload = {
             event: this.configuration.event,
-            mode: 'simple',
-            title,
-            message,
-            container,
+            mode: payload.mode,
+            title: payload.title,
+            message: payload.body,
         };
 
-        return this.sendWebhook(payload);
-    }
+        if (payload.mode === 'simple') {
+            webhookPayload.container = payload.container;
+        } else if (payload.mode === 'batch') {
+            webhookPayload.count = payload.containers?.length ?? 0;
+            webhookPayload.containers = payload.containers;
+        } else if (payload.mode === 'rollback') {
+            webhookPayload.rollbackReport = payload.rollbackReport;
+        }
 
-    /**
-     * Notify Home Assistant via webhook with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderBatchTitle(containers);
-        const message = this.renderBatchBody(containers);
-
-        const payload = {
-            event: this.configuration.event,
-            mode: 'batch',
-            title,
-            message,
-            count: containers.length,
-            containers,
-        };
-
-        return this.sendWebhook(payload);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify Home Assistant via webhook with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderRollbackTitle(rollbackReport);
-        const message = this.renderRollbackBody(rollbackReport);
-
-        return this.sendWebhook({
-            event: this.configuration.event,
-            mode: 'rollback',
-            title,
-            message,
-            rollbackReport,
-        });
+        return this.sendWebhook(webhookPayload);
     }
 
     /**
      * Send HTTP POST to Home Assistant webhook.
-     * @param {Object} payload
-     * @returns {Promise<*>}
      */
-    async sendWebhook(payload) {
-        return httpPost(this.configuration.url, payload, {
+    async sendWebhook(payload: HomeassistantWebhookPayload): Promise<unknown> {
+        return httpPost(this.configuration.url!, payload, {
             headers: {
                 'Content-Type': 'application/json',
             },

@@ -1,19 +1,46 @@
-// @ts-nocheck
 import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import { type Container } from '../../../model/container';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
-const OPSGENIE_ENDPOINTS = {
+type OpsgenieRegion = 'us' | 'eu';
+
+const OPSGENIE_ENDPOINTS: Record<OpsgenieRegion, string> = {
     us: 'https://api.opsgenie.com/v2/alerts',
     eu: 'https://api.eu.opsgenie.com/v2/alerts',
 };
 
+export interface OpsgenieConfiguration extends NotificationConfiguration {
+    apikey?: string;
+    region?: OpsgenieRegion;
+    priority?: 'P1' | 'P2' | 'P3' | 'P4' | 'P5';
+    tags?: string;
+}
+
+interface OpsgenieAlertPayload {
+    message: string;
+    description: string;
+    priority?: string;
+    source: string;
+    tags: string[];
+    details?: {
+        containerName?: string;
+        watcher?: string;
+        localTag: string;
+        remoteTag: string;
+    };
+}
+
 /**
  * Opsgenie Trigger implementation
  */
-class Opsgenie extends Trigger {
+class Opsgenie extends NotificationTrigger {
+    public configuration: OpsgenieConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -30,72 +57,43 @@ class Opsgenie extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): OpsgenieConfiguration {
         return {
             ...this.configuration,
             apikey: Opsgenie.mask(this.configuration.apikey),
         };
     }
 
-    /**
-     * Notify Opsgenie with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const title = this.configuration.disabletitle
-            ? 'Container update'
-            : this.renderSimpleTitle(container);
-        const description = this.renderSimpleBody(container);
-        return this.sendAlert(title, description, container);
-    }
-
-    /**
-     * Notify Opsgenie with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const title = this.configuration.disabletitle
-            ? 'Container updates available'
-            : this.renderBatchTitle(containers);
-        const description = this.renderBatchBody(containers);
-        return this.sendAlert(title, description);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify Opsgenie with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const title = this.configuration.disabletitle
-            ? 'Container rollback'
-            : this.renderRollbackTitle(rollbackReport);
-        const description = this.renderRollbackBody(rollbackReport);
-        return this.sendAlert(title, description, rollbackReport.container);
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        let message = payload.title;
+        if (this.configuration.disabletitle) {
+            if (payload.mode === 'simple') {
+                message = 'Container update';
+            } else if (payload.mode === 'batch') {
+                message = 'Container updates available';
+            } else {
+                message = 'Container rollback';
+            }
+        }
+        const container =
+            payload.mode === 'rollback'
+                ? payload.rollbackReport?.container
+                : payload.container;
+        return this.sendAlert(message, payload.body, container);
     }
 
     /**
      * Send alert to Opsgenie Alerts API.
-     * @param {string} message
-     * @param {string} description
-     * @param {Object} [container]
-     * @returns {Promise<*>}
      */
-    async sendAlert(message, description, container) {
+    async sendAlert(
+        message: string,
+        description: string,
+        container?: Container,
+    ): Promise<unknown> {
+        const region = this.configuration.region;
         const endpoint =
-            OPSGENIE_ENDPOINTS[this.configuration.region] ||
-            OPSGENIE_ENDPOINTS.us;
+            (region && OPSGENIE_ENDPOINTS[region]) || OPSGENIE_ENDPOINTS.us;
 
         const tagList = this.configuration.tags
             ? this.configuration.tags
@@ -104,7 +102,7 @@ class Opsgenie extends Trigger {
                   .filter((t) => t.length > 0)
             : ['wud'];
 
-        const payload = {
+        const payload: OpsgenieAlertPayload = {
             message,
             description,
             priority: this.configuration.priority,

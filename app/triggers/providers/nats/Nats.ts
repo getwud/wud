@@ -4,34 +4,31 @@ import {
     type NatsConnection,
     type NodeConnectionOptions,
 } from '@nats-io/transport-node';
-import Trigger, {
-    type RollbackReport,
-    type TriggerConfiguration,
-} from '../Trigger';
-import { type Container } from '../../../model/container';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
 const encoder = new TextEncoder();
 
-export interface NatsConfiguration extends TriggerConfiguration {
+export interface NatsConfiguration extends NotificationConfiguration {
     servers?: string;
     subject?: string;
     user?: string;
     password?: string;
     token?: string;
     nkey?: string;
-    disabletitle?: boolean;
 }
 
 /**
  * NATS Trigger implementation
  */
-class Nats extends Trigger {
+class Nats extends NotificationTrigger {
     public configuration: NatsConfiguration = {};
     public nc?: NatsConnection;
 
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -47,7 +44,6 @@ class Nats extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
     maskConfiguration(): NatsConfiguration {
         return {
@@ -69,7 +65,6 @@ class Nats extends Trigger {
 
     /**
      * Get or create active NATS connection.
-     * @returns {Promise<NatsConnection>}
      */
     async getConnection(): Promise<NatsConnection> {
         if (!this.nc || this.nc.isClosed()) {
@@ -98,73 +93,30 @@ class Nats extends Trigger {
         return this.nc;
     }
 
-    /**
-     * Publish container update to NATS subject.
-     * @param container the container
-     * @returns {Promise<void>}
-     */
-    async trigger(container: Container): Promise<void> {
-        const payload = {
-            title: this.configuration.disabletitle
-                ? ''
-                : this.renderSimpleTitle(container),
-            message: this.renderSimpleBody(container),
-            mode: 'simple',
-            container,
+    protected sendNotification(payload: NotificationPayload): Promise<void> {
+        const message: Record<string, unknown> = {
+            title: payload.title,
+            message: payload.body,
+            mode: payload.mode,
         };
-        return this.publishMessage(payload);
-    }
-
-    /**
-     * Publish batch container updates to NATS subject.
-     * @param containers
-     * @returns {Promise<void>}
-     */
-    async triggerBatch(containers: Container[]): Promise<void> {
-        const payload = {
-            title: this.configuration.disabletitle
-                ? ''
-                : this.renderBatchTitle(containers),
-            message: this.renderBatchBody(containers),
-            mode: 'batch',
-            count: containers.length,
-            containers,
-        };
-        return this.publishMessage(payload);
+        if (payload.mode === 'simple') {
+            message.container = payload.container;
+        } else if (payload.mode === 'batch') {
+            message.count = payload.containers?.length ?? 0;
+            message.containers = payload.containers;
+        } else if (payload.mode === 'rollback') {
+            message.rollbackReport = payload.rollbackReport;
+        }
+        return this.publishMessage(message);
     }
 
     /**
      * Publish encoded message to NATS subject.
-     * @param {Record<string, unknown>} message
-     * @returns {Promise<void>}
      */
     async publishMessage(message: Record<string, unknown>): Promise<void> {
         const nc = await this.getConnection();
         const data = encoder.encode(JSON.stringify(message));
         nc.publish(this.configuration.subject || 'wud.container', data);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Publish a rollback report to the NATS subject.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
-        return this.publishMessage({
-            title: this.configuration.disabletitle
-                ? ''
-                : this.renderRollbackTitle(rollbackReport),
-            message: this.renderRollbackBody(rollbackReport),
-            mode: 'rollback',
-            rollbackReport,
-        });
     }
 
     /**

@@ -1,13 +1,14 @@
 import { ObjectSchema } from 'joi';
-import { Container } from '../../../model/container';
-import Trigger, { RollbackReport, TriggerConfiguration } from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
 const SLACK_POST_MESSAGE_URL = 'https://slack.com/api/chat.postMessage';
 
-export interface SlackConfiguration extends TriggerConfiguration {
+export interface SlackConfiguration extends NotificationConfiguration {
     token: string;
     channel: string;
-    disabletitle?: boolean;
 }
 
 export interface SlackPostMessageResponse {
@@ -21,7 +22,7 @@ export interface SlackPostMessageResponse {
 /*
  * Slack Trigger implementation
  */
-class Slack extends Trigger {
+class Slack extends NotificationTrigger {
     declare public configuration: SlackConfiguration;
 
     /*
@@ -53,51 +54,14 @@ class Slack extends Trigger {
         // No persistent client initialization required when using native fetch.
     }
 
-    /*
-     * Post a message with new image version details.
-     */
-    async trigger(container: Container): Promise<void> {
-        const body = this.renderSimpleBody(container);
-
-        if (this.configuration.disabletitle) {
-            await this.sendMessage(body);
-            return;
-        }
-
-        const title = this.renderSimpleTitle(container);
-        await this.sendMessage(`*${title}*\n\n${body}`);
+    protected formatTitleAndBody(title: string, body: string): string {
+        return title ? `*${title}*\n\n${body}` : body;
     }
 
-    async triggerBatch(containers: Container[]): Promise<void> {
-        const body = this.renderBatchBody(containers);
-        if (this.configuration.disabletitle) {
-            await this.sendMessage(body);
-            return;
-        }
-
-        const title = this.renderBatchTitle(containers);
-        await this.sendMessage(`*${title}*\n\n${body}`);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Post a rollback notification to the Slack channel.
-     */
-    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
-        const body = this.renderRollbackBody(rollbackReport);
-        if (this.configuration.disabletitle) {
-            await this.sendMessage(body);
-            return;
-        }
-
-        const title = this.renderRollbackTitle(rollbackReport);
-        await this.sendMessage(`*${title}*\n\n${body}`);
+    protected async sendNotification(
+        payload: NotificationPayload,
+    ): Promise<void> {
+        await this.sendMessage(payload.text);
     }
 
     /**

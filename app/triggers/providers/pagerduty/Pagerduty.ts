@@ -1,16 +1,46 @@
-// @ts-nocheck
 import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import { type Container } from '../../../model/container';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
 const PAGERDUTY_EVENTS_API = 'https://events.pagerduty.com/v2/enqueue';
+
+type PagerdutySeverity = 'info' | 'warning' | 'error' | 'critical';
+
+export interface PagerdutyConfiguration extends NotificationConfiguration {
+    routingkey?: string;
+    severity?: PagerdutySeverity;
+    source?: string;
+}
+
+interface PagerdutyEventPayload {
+    routing_key?: string;
+    event_action: 'trigger';
+    payload: {
+        summary: string;
+        source?: string;
+        severity?: string;
+        custom_details: {
+            message: string;
+            containerName?: string;
+            watcher?: string;
+            local?: string;
+            remote?: string;
+            link?: string;
+        };
+    };
+}
 
 /**
  * PagerDuty Trigger implementation (Events API v2)
  */
-class Pagerduty extends Trigger {
+class Pagerduty extends NotificationTrigger {
+    public configuration: PagerdutyConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -26,71 +56,43 @@ class Pagerduty extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): PagerdutyConfiguration {
         return {
             ...this.configuration,
             routingkey: Pagerduty.mask(this.configuration.routingkey),
         };
     }
 
-    /**
-     * Notify PagerDuty with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const title = this.configuration.disabletitle
-            ? `Update available for ${container.name}`
-            : this.renderSimpleTitle(container);
-        const body = this.renderSimpleBody(container);
-        return this.sendEvent(title, body, container);
-    }
-
-    /**
-     * Notify PagerDuty with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const title = this.configuration.disabletitle
-            ? `${containers.length} container updates available`
-            : this.renderBatchTitle(containers);
-        const body = this.renderBatchBody(containers);
-        return this.sendEvent(title, body);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify PagerDuty with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const title = this.configuration.disabletitle
-            ? `Rollback for ${rollbackReport.container?.name || 'container'}`
-            : this.renderRollbackTitle(rollbackReport);
-        const body = this.renderRollbackBody(rollbackReport);
-        return this.sendEvent(title, body, rollbackReport.container, 'warning');
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        let summary = payload.title;
+        if (this.configuration.disabletitle) {
+            if (payload.mode === 'simple') {
+                summary = `Update available for ${payload.container?.name}`;
+            } else if (payload.mode === 'batch') {
+                summary = `${payload.containers?.length} container updates available`;
+            } else {
+                summary = `Rollback for ${payload.rollbackReport?.container?.name || 'container'}`;
+            }
+        }
+        const container =
+            payload.mode === 'rollback'
+                ? payload.rollbackReport?.container
+                : payload.container;
+        const severity = payload.mode === 'rollback' ? 'warning' : undefined;
+        return this.sendEvent(summary, payload.body, container, severity);
     }
 
     /**
      * Send event to PagerDuty Events API v2.
-     * @param {string} summary
-     * @param {string} details
-     * @param {Object} [container]
-     * @param {string} [severity]
-     * @returns {Promise<*>}
      */
-    async sendEvent(summary, details, container, severity) {
-        const payload = {
+    async sendEvent(
+        summary: string,
+        details: string,
+        container?: Container,
+        severity?: PagerdutySeverity,
+    ): Promise<unknown> {
+        const payload: PagerdutyEventPayload = {
             routing_key: this.configuration.routingkey,
             event_action: 'trigger',
             payload: {
