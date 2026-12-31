@@ -986,8 +986,9 @@ class Trigger extends Component {
      * Send a rollback notification. No-op by default; overridden by
      * notification triggers that support rollback alerts.
      */
-    async triggerRollback(_rollbackReport: RollbackReport): Promise<void> {
+    async triggerRollback(_rollbackReport: RollbackReport): Promise<unknown> {
         // do nothing by default
+        return undefined;
     }
 
     /**
@@ -1082,21 +1083,23 @@ class Trigger extends Component {
     /**
      * Trigger method. Must be overridden in trigger implementation class.
      */
-    async trigger(_containerWithResult: Container) {
+    async trigger(_containerWithResult: Container): Promise<unknown> {
         // do nothing by default
         this.log.warn(
             'Cannot trigger container result; this trigger does not implement "simple" mode',
         );
+        return undefined;
     }
 
     /**
      * Trigger batch method. Must be overridden in trigger implementation class.
      */
-    async triggerBatch(_containersWithResult: Container[]) {
+    async triggerBatch(_containersWithResult: Container[]): Promise<unknown> {
         // do nothing by default
         this.log.warn(
             'Cannot trigger container results; this trigger does not implement "batch" mode',
         );
+        return undefined;
     }
 
     /**
