@@ -1,14 +1,24 @@
-// @ts-nocheck
 import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface SignalConfiguration extends NotificationConfiguration {
+    url?: string;
+    number?: string;
+    recipients?: string;
+    apikey?: string;
+}
 
 /**
  * Signal Trigger implementation (via signal-cli-rest-api)
  */
-class Signal extends Trigger {
+class Signal extends NotificationTrigger {
+    public configuration: SignalConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -26,9 +36,8 @@ class Signal extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): SignalConfiguration {
         return {
             ...this.configuration,
             url: Signal.maskUrl(this.configuration.url),
@@ -40,73 +49,16 @@ class Signal extends Trigger {
         };
     }
 
-    /**
-     * Notify Signal with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const message = this.composeMessage(container);
-        return this.sendMessage(message);
-    }
-
-    composeMessage(container) {
-        const body = this.renderSimpleBody(container);
-        if (this.configuration.disabletitle) {
-            return body;
-        }
-        const title = this.renderSimpleTitle(container);
-        return `${title}\n\n${body}`;
-    }
-
-    /**
-     * Notify Signal with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const message = this.composeBatchMessage(containers);
-        return this.sendMessage(message);
-    }
-
-    composeBatchMessage(containers) {
-        const body = this.renderBatchBody(containers);
-        if (this.configuration.disabletitle) {
-            return body;
-        }
-        const title = this.renderBatchTitle(containers);
-        return `${title}\n\n${body}`;
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify Signal with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const body = this.renderRollbackBody(rollbackReport);
-        if (this.configuration.disabletitle) {
-            return this.sendMessage(body);
-        }
-        const title = this.renderRollbackTitle(rollbackReport);
-        return this.sendMessage(`${title}\n\n${body}`);
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        return this.sendMessage(payload.text);
     }
 
     /**
      * Send message via signal-cli REST API /v2/send endpoint.
-     * @param {string} text
-     * @returns {Promise<*>}
      */
-    async sendMessage(text) {
-        const recipientsList = this.configuration.recipients
-            .split(',')
+    async sendMessage(text: string): Promise<unknown> {
+        const recipientsList = this.configuration
+            .recipients!.split(',')
             .map((r) => r.trim())
             .filter((r) => r.length > 0);
 
@@ -116,7 +68,7 @@ class Signal extends Trigger {
             recipients: recipientsList,
         };
 
-        const headers = {
+        const headers: Record<string, string> = {
             'Content-Type': 'application/json',
         };
         if (this.configuration.apikey) {

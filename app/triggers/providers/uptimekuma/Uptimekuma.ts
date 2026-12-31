@@ -1,14 +1,23 @@
-// @ts-nocheck
 import { httpGet } from '../../../http/client';
-import Trigger from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface UptimekumaConfiguration extends NotificationConfiguration {
+    url?: string;
+    status?: 'up' | 'down';
+    msg?: string;
+}
 
 /**
  * Uptime Kuma Trigger implementation (Push Monitors)
  */
-class Uptimekuma extends Trigger {
+class Uptimekuma extends NotificationTrigger {
+    public configuration: UptimekumaConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -24,74 +33,28 @@ class Uptimekuma extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): UptimekumaConfiguration {
         return {
             ...this.configuration,
             url: Uptimekuma.mask(this.configuration.url),
         };
     }
 
-    /**
-     * Notify Uptime Kuma with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderSimpleTitle(container);
-        const body = this.renderSimpleBody(container);
-        const defaultMsg = title ? `${title}: ${body}` : body;
-        const msg = this.configuration.msg || defaultMsg;
-        return this.sendPush(msg);
+    protected formatTitleAndBody(title: string, body: string): string {
+        return title ? `${title}: ${body}` : body;
     }
 
-    /**
-     * Notify Uptime Kuma with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderBatchTitle(containers);
-        const body = this.renderBatchBody(containers);
-        const defaultMsg = title ? `${title}: ${body}` : body;
-        const msg = this.configuration.msg || defaultMsg;
-        return this.sendPush(msg);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify Uptime Kuma with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderRollbackTitle(rollbackReport);
-        const body = this.renderRollbackBody(rollbackReport);
-        const defaultMsg = title ? `${title}: ${body}` : body;
-        const msg = this.configuration.msg || defaultMsg;
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        const msg = this.configuration.msg || payload.text;
         return this.sendPush(msg);
     }
 
     /**
      * Send HTTP GET request to Uptime Kuma Push Monitor.
-     * @param {string} msg
-     * @returns {Promise<*>}
      */
-    async sendPush(msg) {
-        return httpGet(this.configuration.url, {
+    async sendPush(msg: string): Promise<unknown> {
+        return httpGet(this.configuration.url!, {
             params: {
                 status: this.configuration.status,
                 msg: msg.substring(0, 200), // Kuma displays short status messages nicely

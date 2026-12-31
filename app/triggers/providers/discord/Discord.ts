@@ -1,7 +1,8 @@
-// @ts-nocheck
-import { httpRequest } from '../../../http/client';
-
-import Trigger from '../Trigger';
+import { httpRequest, type HttpResponse } from '../../../http/client';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
 /**
  * Discord answers 400 when a field has more than 1024 characters, or when
@@ -10,14 +11,22 @@ import Trigger from '../Trigger';
 const MAX_FIELD_LENGTH = 1024;
 const MAX_FIELDS_PER_MESSAGE = 5;
 
+export interface DiscordConfiguration extends NotificationConfiguration {
+    url?: string;
+    botusername?: string;
+    avatarurl?: string;
+    cardcolor?: number;
+    cardlabel?: string;
+}
+
 /**
  * Split a text into field values, between two lines where possible.
  */
-function splitText(text) {
+function splitText(text: string): string[] {
     if (text.length <= MAX_FIELD_LENGTH) {
         return [text];
     }
-    const chunks = [];
+    const chunks: string[] = [];
     let rest = text;
     while (rest.length > MAX_FIELD_LENGTH) {
         const lineEnd = rest.lastIndexOf('\n', MAX_FIELD_LENGTH);
@@ -31,10 +40,11 @@ function splitText(text) {
 /**
  * Discord Trigger implementation
  */
-class Discord extends Trigger {
+class Discord extends NotificationTrigger {
+    public configuration: DiscordConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -57,67 +67,24 @@ class Discord extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): DiscordConfiguration {
         return {
             ...this.configuration,
             url: Discord.mask(this.configuration.url),
         };
     }
 
-    /**
-     * Send an HTTP Request to Discord.
-     * @param container the container
-     * @returns {Promise<void>}
-     */
-    async trigger(container) {
-        return this.sendMessage(
-            this.renderSimpleTitle(container),
-            this.renderSimpleBody(container),
-        );
-    }
-
-    /**
-     * Send an HTTP Request to Discord.
-     * @param containers the list of the containers
-     * @returns {Promise<void>}
-     */
-    async triggerBatch(containers) {
-        return this.sendMessage(
-            this.renderBatchTitle(containers),
-            this.renderBatchBody(containers),
-        );
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send a rollback notification to Discord.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport) {
-        return this.sendMessage(
-            this.renderRollbackTitle(rollbackReport),
-            this.renderRollbackBody(rollbackReport),
-        );
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        return this.sendMessage(payload.title, payload.body);
     }
 
     /**
      * Post a message to discord webhook.
-     * @param title the message title
-     * @param bodyText the text to post
-     * @returns {Promise<>}
      */
-    async sendMessage(title, bodyText) {
+    async sendMessage(title: string, bodyText: string): Promise<unknown> {
         const values = splitText(bodyText);
-        let response;
+        let response: HttpResponse | undefined;
         for (let i = 0; i < values.length; i += MAX_FIELDS_PER_MESSAGE) {
             const body = {
                 username: this.configuration.botusername,
@@ -141,11 +108,11 @@ class Discord extends Trigger {
 
             response = await httpRequest({
                 method: 'POST',
-                url: this.configuration.url,
+                url: this.configuration.url!,
                 body,
             });
         }
-        return response.data;
+        return response?.data;
     }
 }
 

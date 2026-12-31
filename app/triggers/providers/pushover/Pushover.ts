@@ -1,13 +1,13 @@
 import { httpRequest } from '../../../http/client';
-import Trigger, {
-    type RollbackReport,
-    type TriggerConfiguration,
-} from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 import { type Container } from '../../../model/container';
 
 const PUSHOVER_API_URL = 'https://api.pushover.net/1/messages.json';
 
-export interface PushoverConfiguration extends TriggerConfiguration {
+export interface PushoverConfiguration extends NotificationConfiguration {
     user?: string;
     token?: string;
     device?: string;
@@ -36,12 +36,11 @@ export interface PushoverMessagePayload {
 /**
  * Pushover Trigger implementation
  */
-class Pushover extends Trigger {
+class Pushover extends NotificationTrigger {
     public configuration: PushoverConfiguration = {};
 
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -99,7 +98,6 @@ class Pushover extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
     maskConfiguration(): PushoverConfiguration {
         return {
@@ -109,47 +107,12 @@ class Pushover extends Trigger {
         };
     }
 
-    /**
-     * Send a Pushover notification with new container version details.
-     *
-     * @param container the container
-     * @returns {Promise<void>}
-     */
-    async trigger(container: Container): Promise<void> {
+    protected async sendNotification(
+        payload: NotificationPayload,
+    ): Promise<void> {
         await this.sendMessage({
-            title: this.renderSimpleTitle(container),
-            message: this.renderSimpleBody(container),
-        });
-    }
-
-    /**
-     * Send a Pushover notification with new container versions details.
-     * @param containers
-     * @returns {Promise<void>}
-     */
-    async triggerBatch(containers: Container[]): Promise<void> {
-        await this.sendMessage({
-            title: this.renderBatchTitle(containers),
-            message: this.renderBatchBody(containers),
-        });
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send a Pushover rollback notification.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
-        await this.sendMessage({
-            title: this.renderRollbackTitle(rollbackReport),
-            message: this.renderRollbackBody(rollbackReport),
+            title: payload.title,
+            message: payload.body,
         });
     }
 
@@ -193,8 +156,6 @@ class Pushover extends Trigger {
 
     /**
      * Render trigger body batch (override) to remove empty lines between containers.
-     * @param containers
-     * @returns {string}
      */
     renderBatchBody(containers: Container[]): string {
         return containers

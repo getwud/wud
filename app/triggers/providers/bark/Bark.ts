@@ -1,14 +1,38 @@
-// @ts-nocheck
 import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface BarkConfiguration extends NotificationConfiguration {
+    url?: string;
+    devicekey?: string;
+    group?: string;
+    icon?: string;
+    sound?: string;
+    badge?: number;
+    urltoopen?: string;
+}
+
+interface BarkPayload {
+    device_key: string;
+    body: string;
+    title?: string;
+    group?: string;
+    icon?: string;
+    sound?: string;
+    badge?: number;
+    url?: string;
+}
 
 /**
  * Bark Trigger implementation (iOS Push Notifications)
  */
-class Bark extends Trigger {
+class Bark extends NotificationTrigger {
+    public configuration: BarkConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -29,9 +53,8 @@ class Bark extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): BarkConfiguration {
         return {
             ...this.configuration,
             url: Bark.maskUrl(this.configuration.url),
@@ -39,63 +62,24 @@ class Bark extends Trigger {
         };
     }
 
-    /**
-     * Notify Bark with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderSimpleTitle(container);
-        const body = this.renderSimpleBody(container);
-        const link = container.result?.link;
-        return this.sendMessage(title, body, link);
-    }
-
-    /**
-     * Notify Bark with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderBatchTitle(containers);
-        const body = this.renderBatchBody(containers);
-        return this.sendMessage(title, body);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify Bark with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const title = this.configuration.disabletitle
-            ? ''
-            : this.renderRollbackTitle(rollbackReport);
-        const body = this.renderRollbackBody(rollbackReport);
-        return this.sendMessage(title, body);
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        return this.sendMessage(
+            payload.title,
+            payload.body,
+            payload.container?.result?.link,
+        );
     }
 
     /**
      * Send push notification via Bark API.
-     * @param {string} title
-     * @param {string} bodyText
-     * @param {string} [link]
-     * @returns {Promise<*>}
      */
-    async sendMessage(title, bodyText, link) {
-        const payload = {
-            device_key: this.configuration.devicekey,
+    async sendMessage(
+        title: string,
+        bodyText: string,
+        link?: string,
+    ): Promise<unknown> {
+        const payload: BarkPayload = {
+            device_key: this.configuration.devicekey!,
             body: bodyText,
         };
 
