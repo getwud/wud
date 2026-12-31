@@ -164,6 +164,131 @@ export function getAllIds() {
     return STRATEGY_IDS;
 }
 
+const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function getFirstHeaderValue(
+    header: string | string[] | undefined,
+): string | undefined {
+    const raw = Array.isArray(header) ? header[0] : header;
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const first = raw.split(',')[0]?.trim();
+    return first || undefined;
+}
+
+function normalizeHostForProtocol(
+    rawHost: string,
+    protocol: string,
+): string | undefined {
+    try {
+        return new URL(`${protocol}//${rawHost}`).host.toLowerCase();
+    } catch {
+        return undefined;
+    }
+}
+
+function getExpectedTargetHost(req: express.Request): string | undefined {
+    const trustProxy = req.app ? Boolean(req.app.get('trust proxy')) : true;
+    const headers = req.headers as
+        Record<string, string | string[] | undefined> | undefined;
+    if (!headers) {
+        return undefined;
+    }
+    const forwardedHost = trustProxy
+        ? getFirstHeaderValue(headers['x-forwarded-host'])
+        : undefined;
+    return forwardedHost || getFirstHeaderValue(headers.host);
+}
+
+function isMatchingTargetHost(
+    headerUrl: string,
+    req: express.Request,
+): boolean {
+    let parsed: URL;
+    try {
+        parsed = new URL(headerUrl);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return false;
+    }
+    const targetHost = getExpectedTargetHost(req);
+    if (!targetHost) {
+        return false;
+    }
+    const expectedHost = normalizeHostForProtocol(targetHost, parsed.protocol);
+    if (!expectedHost) {
+        return false;
+    }
+    return parsed.host.toLowerCase() === expectedHost;
+}
+
+/**
+ * Express middleware protecting cookie-authenticated state-changing requests
+ * against Cross-Site Request Forgery (CSRF) using Fetch Metadata and Origin/Referer validation.
+ */
+export function requireCsrfProtection(
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+): void {
+    const method = (req.method || 'GET').toUpperCase();
+    if (SAFE_HTTP_METHODS.has(method)) {
+        next();
+        return;
+    }
+
+    const headers = req.headers as
+        Record<string, string | string[] | undefined> | undefined;
+    const rawAuth = headers
+        ? headers.authorization || headers.Authorization
+        : undefined;
+    const authorization = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+    if (
+        typeof authorization === 'string' &&
+        /^(Bearer|Basic)\s+\S/i.test(authorization.trim())
+    ) {
+        next();
+        return;
+    }
+
+    const rawSecFetchSite = headers?.['sec-fetch-site'];
+    if (rawSecFetchSite !== undefined) {
+        const secFetchSite =
+            getFirstHeaderValue(rawSecFetchSite)?.toLowerCase();
+        if (secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+            res.status(403).json({ error: 'Cross-site request forbidden' });
+            return;
+        }
+    }
+
+    const rawOrigin = headers?.origin;
+    if (rawOrigin !== undefined) {
+        const origin = getFirstHeaderValue(rawOrigin);
+        if (!origin || !isMatchingTargetHost(origin, req)) {
+            res.status(403).json({ error: 'Cross-site request forbidden' });
+            return;
+        }
+        next();
+        return;
+    }
+
+    const rawReferer = headers?.referer;
+    if (rawReferer !== undefined) {
+        const referer = getFirstHeaderValue(rawReferer);
+        if (!referer || !isMatchingTargetHost(referer, req)) {
+            res.status(403).json({ error: 'Cross-site request forbidden' });
+            return;
+        }
+        next();
+        return;
+    }
+
+    next();
+}
+
 /**
  * Express middleware to protect routes.
  */
@@ -360,6 +485,7 @@ export function init(app) {
             saveUninitialized: false,
             cookie: {
                 httpOnly: true,
+                sameSite: 'lax',
                 maxAge: getCookieMaxAge(7),
             },
         }),
@@ -434,6 +560,7 @@ export function init(app) {
 
     // Routes to protect after this line
     router.use(requireAuthentication);
+    router.use(requireCsrfProtection);
 
     // Add login/logout routes
     router.post('/login', login);
