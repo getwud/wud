@@ -21,9 +21,16 @@ function getSanitizedConfiguration(component) {
  * @param key
  * @param component
  * @param includeConfiguration
+ * @param kind
  * @returns {{id: *}}
  */
-function mapComponentToItem(key, component, includeConfiguration = true) {
+function mapComponentToItem(
+    key,
+    component,
+    includeConfiguration = true,
+    kind = undefined,
+) {
+    const isTrigger = kind === 'trigger';
     return {
         id: key,
         type: component.type,
@@ -31,10 +38,17 @@ function mapComponentToItem(key, component, includeConfiguration = true) {
         configuration: includeConfiguration
             ? component.maskConfiguration()
             : getSanitizedConfiguration(component),
-        // Triggers expose whether they can run once for several containers
+        // Triggers expose whether they support simulation and batch execution
+        ...(typeof component.supportsSimulation === 'function'
+            ? { supportsSimulation: component.supportsSimulation() }
+            : isTrigger
+              ? { supportsSimulation: false }
+              : {}),
         ...(typeof component.supportsBatch === 'function'
             ? { supportsBatch: component.supportsBatch() }
-            : {}),
+            : isTrigger
+              ? { supportsBatch: false }
+              : {}),
     };
 }
 
@@ -42,12 +56,22 @@ function mapComponentToItem(key, component, includeConfiguration = true) {
  * Return a list instead of a map.
  * @param components
  * @param includeConfiguration
+ * @param kind
  * @returns {{id: string}[]}
  */
-export function mapComponentsToList(components, includeConfiguration = true) {
-    return Object.keys(components)
+export function mapComponentsToList(
+    components,
+    includeConfiguration = true,
+    kind = undefined,
+) {
+    return Object.keys(components || {})
         .map((key) =>
-            mapComponentToItem(key, components[key], includeConfiguration),
+            mapComponentToItem(
+                key,
+                components[key],
+                includeConfiguration,
+                kind,
+            ),
         )
         .sort(
             (a, b) =>
@@ -64,7 +88,11 @@ export function mapComponentsToList(components, includeConfiguration = true) {
 export function getAll(req, res, kind) {
     const includeConfiguration = isAdminRequest(req);
     res.status(200).json(
-        mapComponentsToList(registry.getState()[kind], includeConfiguration),
+        mapComponentsToList(
+            registry.getState()[kind] || {},
+            includeConfiguration,
+            kind,
+        ),
     );
 }
 
@@ -77,9 +105,10 @@ export function getAll(req, res, kind) {
 export function getById(req, res, kind) {
     const { type, name } = req.params;
     const id = `${type}.${name}`;
-    const component = registry.getState()[kind][id];
+    const components = registry.getState()[kind] || {};
+    const component = components[id];
     if (component) {
-        res.status(200).json(mapComponentToItem(id, component, true));
+        res.status(200).json(mapComponentToItem(id, component, true, kind));
     } else {
         res.sendStatus(404);
     }

@@ -13,7 +13,7 @@ import {
 } from '../store/user';
 import { requireRole } from './rbac';
 import { deleteTokensByUserId } from '../store/token';
-import { rotateSession, SessionUser } from './auth';
+import { rotateAndRevokeOtherSessions } from './auth';
 
 const ROLE_RANK: Record<UserRole, number> = {
     ro: 1,
@@ -149,21 +149,13 @@ export function init() {
                     !currentUser.token &&
                     req.session
                 ) {
-                    const sessionUser: SessionUser = {
+                    await rotateAndRevokeOtherSessions(req, {
                         id: updated.id,
                         username: updated.username,
                         role: updated.role,
                         provider: updated.provider,
                         preferences: updated.preferences,
-                    };
-                    let newSid: string | undefined;
-                    try {
-                        newSid = await rotateSession(req, sessionUser);
-                    } catch (err) {
-                        await deleteSessionsByUserId(id);
-                        throw err;
-                    }
-                    await deleteSessionsByUserId(id, newSid);
+                    });
                 } else {
                     await deleteSessionsByUserId(id);
                 }

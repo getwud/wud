@@ -387,6 +387,28 @@ export function isDockerRecreateTempName(name?: string): boolean {
 }
 
 /**
+ * Return true if an image reference looks like a Docker image ID (full or
+ * abbreviated SHA-256 matching `rawImageId`).
+ */
+export function isImageIdRef(ref: unknown, rawImageId: string): boolean {
+    if (typeof ref !== 'string') {
+        return false;
+    }
+    if (ref.startsWith('sha256:') || /^[a-f0-9]{64}$/i.test(ref)) {
+        return true;
+    }
+    if (rawImageId === '') {
+        return false;
+    }
+    const rawRef = ref.replace(/^sha256:/, '');
+    return (
+        rawRef.length >= 12 &&
+        /^[a-f0-9]+$/i.test(rawRef) &&
+        rawImageId.startsWith(rawRef)
+    );
+}
+
+/**
  * Compare two container label maps for equality.
  */
 export function areLabelsEqual(
@@ -3011,66 +3033,6 @@ export class Docker extends Watcher {
                         isUpdated = true;
                     }
                 }
-                if (labelsProvided) {
-                    if (containerInStore.stack !== stack) {
-                        containerInStore.stack = stack;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayPatch !== delayPatch) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMinor !== delayMinor) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMajor !== delayMajor) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                } else {
-                    if (stack && !containerInStore.stack) {
-                        containerInStore.stack = stack;
-                        isUpdated = true;
-                    }
-                    if (delay && containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayPatch !== undefined &&
-                        containerInStore.delayPatch !== delayPatch
-                    ) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayMinor !== undefined &&
-                        containerInStore.delayMinor !== delayMinor
-                    ) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayMajor !== undefined &&
-                        containerInStore.delayMajor !== delayMajor
-                    ) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                }
-                if (containerInStore.delayFrom !== delayFrom) {
-                    containerInStore.delayFrom = delayFrom;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayStrategy !== delayStrategy) {
-                    containerInStore.delayStrategy = delayStrategy;
-                    isUpdated = true;
-                }
                 const currentContainerName = this.getContainerName(container);
                 const oldName = containerInStore.name;
                 const oldDisplayName = containerInStore.displayName;
@@ -3425,16 +3387,8 @@ export class Docker extends Watcher {
         let imageNameToParse = container.Config?.Image || container.Image;
         let pinnedDigest: string | undefined;
 
-        const rawNameToParse = (imageNameToParse || '').replace(/^sha256:/, '');
         const rawImageId = (image.Id || '').replace(/^sha256:/, '');
-        const isImageId =
-            typeof imageNameToParse === 'string' &&
-            (imageNameToParse.startsWith('sha256:') ||
-                /^[a-f0-9]{64}$/i.test(imageNameToParse) ||
-                (rawImageId !== '' &&
-                    rawNameToParse.length >= 12 &&
-                    /^[a-f0-9]+$/i.test(rawNameToParse) &&
-                    rawImageId.startsWith(rawNameToParse)));
+        const isImageId = isImageIdRef(imageNameToParse, rawImageId);
 
         if (isImageId) {
             const validRepoTags = (image.RepoTags || []).filter(
@@ -3457,18 +3411,7 @@ export class Docker extends Watcher {
                         // ignore inspect error
                     }
                 }
-                const isConfigImageId =
-                    typeof configImage === 'string' &&
-                    (configImage.startsWith('sha256:') ||
-                        /^[a-f0-9]{64}$/i.test(configImage) ||
-                        (rawImageId !== '' &&
-                            configImage.replace(/^sha256:/, '').length >= 12 &&
-                            /^[a-f0-9]+$/i.test(
-                                configImage.replace(/^sha256:/, ''),
-                            ) &&
-                            rawImageId.startsWith(
-                                configImage.replace(/^sha256:/, ''),
-                            )));
+                const isConfigImageId = isImageIdRef(configImage, rawImageId);
 
                 if (configImage && !isConfigImageId) {
                     this.log.info(

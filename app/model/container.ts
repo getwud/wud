@@ -9,54 +9,12 @@ const log = logger.child({ component: 'model-container' });
 const httpUriSchema = joi.string().uri({ scheme: ['http', 'https'] });
 
 /**
- * Validate whether a string is a valid HTTP(S) URI.
- *
- * @param uri string | undefined | null
- * @returns boolean
+ * Parse and validate an untrusted value as an HTTP(S) URL without control
+ * characters or embedded credentials.
  */
-export function isValidUri(uri: string | undefined | null): boolean {
-    if (!uri || typeof uri !== 'string') {
-        return false;
-    }
-    const trimmed = uri.trim();
-    if (trimmed === '') {
-        return false;
-    }
-    for (let i = 0; i < trimmed.length; i++) {
-        const code = trimmed.charCodeAt(i);
-        if (code <= 0x1f || code === 0x7f) {
-            return false;
-        }
-    }
-    let parsed: URL;
-    try {
-        parsed = new URL(trimmed);
-    } catch {
-        return false;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return false;
-    }
-    if (!parsed.hostname || parsed.username !== '' || parsed.password !== '') {
-        return false;
-    }
-    return !httpUriSchema.validate(trimmed).error;
-}
-
-/**
- * Sanitize and validate an untrusted HTTP(S) URL (such as one extracted from
- * OCI or legacy image labels).
- *
- * - Rejects non-strings, empty/whitespace-only strings, and ASCII control chars.
- * - Strictly allows only `http:` and `https:` protocols.
- * - Requires a non-empty hostname and rejects embedded credentials.
- * - Optionally strips a trailing `.git` (or `.git/`) suffix from repository paths.
- * - Validates the normalized URL with Joi's HTTP(S) URI schema.
- */
-export function sanitizeHttpUrl(
+function parseValidatedHttpUrl(
     raw: unknown,
-    options?: { stripGitSuffix?: boolean },
-): string | undefined {
+): { trimmed: string; parsed: URL } | undefined {
     if (typeof raw !== 'string') {
         return undefined;
     }
@@ -79,9 +37,45 @@ export function sanitizeHttpUrl(
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         return undefined;
     }
-    if (!parsed.hostname || parsed.username || parsed.password) {
+    if (!parsed.hostname || parsed.username !== '' || parsed.password !== '') {
         return undefined;
     }
+    return { trimmed, parsed };
+}
+
+/**
+ * Validate whether a string is a valid HTTP(S) URI.
+ *
+ * @param uri string | undefined | null
+ * @returns boolean
+ */
+export function isValidUri(uri: string | undefined | null): boolean {
+    const result = parseValidatedHttpUrl(uri);
+    if (!result) {
+        return false;
+    }
+    return !httpUriSchema.validate(result.trimmed).error;
+}
+
+/**
+ * Sanitize and validate an untrusted HTTP(S) URL (such as one extracted from
+ * OCI or legacy image labels).
+ *
+ * - Rejects non-strings, empty/whitespace-only strings, and ASCII control chars.
+ * - Strictly allows only `http:` and `https:` protocols.
+ * - Requires a non-empty hostname and rejects embedded credentials.
+ * - Optionally strips a trailing `.git` (or `.git/`) suffix from repository paths.
+ * - Validates the normalized URL with Joi's HTTP(S) URI schema.
+ */
+export function sanitizeHttpUrl(
+    raw: unknown,
+    options?: { stripGitSuffix?: boolean },
+): string | undefined {
+    const result = parseValidatedHttpUrl(raw);
+    if (!result) {
+        return undefined;
+    }
+    const { parsed } = result;
     if (options?.stripGitSuffix && /[^/]\.git\/?$/i.test(parsed.pathname)) {
         parsed.pathname = parsed.pathname.replace(/\.git\/?$/i, '');
     }
