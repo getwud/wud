@@ -1,11 +1,7 @@
 import fs from 'fs';
 import Dockerode from 'dockerode';
-import cron from 'node-cron';
-import { cronExpressionSchema } from '../../cron';
 import parse from '../../../model/imageRef';
-import { Logger } from 'pino';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
-import * as event from '../../../event';
 import {
     dockerStackNamespace,
     dockerStackImage,
@@ -21,14 +17,15 @@ import {
     resolveContainerMetadata,
     fullName,
     Container,
-    hasTransitionedOutOfCooldown,
 } from '../../../model/container';
-import { getRegistries, getRegistry, hasRegistry } from '../../../registry';
-import { findRegistryProvider } from '../../../registries/registryProvider';
+import { getRegistry, hasRegistry } from '../../../registry';
 import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
-import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
+import Watcher, {
+    CommonWatcherConfiguration,
+    createCommonWatcherSchema,
+    pruneOldContainers,
+} from '../../Watcher';
 import { resolveCandidateUpdate } from '../../candidateResolution';
 import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
@@ -37,31 +34,16 @@ import {
     wudVersionSource,
     workloadVersion,
 } from '../../../model/versionSource';
-import { ComponentConfiguration } from '../../../registry/Component';
 
-export interface SwarmWatcherConfiguration extends ComponentConfiguration {
+export interface SwarmWatcherConfiguration extends CommonWatcherConfiguration {
     socket: string;
     host?: string;
     port: number;
     cafile?: string;
     certfile?: string;
     keyfile?: string;
-    cron: string;
-    jitter: number;
-    watchbydefault: boolean;
-    watchdigestdefault?: boolean;
-    watchatstart: boolean;
     stacks: string[];
-    delay?: string;
-    delaypatch?: string;
-    delayminor?: string;
-    delaymajor?: string;
-    delayfrom?: string;
-    delaystrategy?: string;
-    delaymaxcandidates?: number;
 }
-
-const START_WATCHER_DELAY_MS = 1000;
 
 export function isServiceToWatch(
     watchLabelValue: string | undefined,
@@ -142,8 +124,6 @@ export class Swarm extends Watcher {
     public configuration: SwarmWatcherConfiguration =
         {} as SwarmWatcherConfiguration;
     docker!: Dockerode;
-    watchCron: any;
-    watchCronTimeout: any;
 
     getConfigurationSchema() {
         return this.joi
@@ -154,11 +134,6 @@ export class Swarm extends Watcher {
                 cafile: this.joi.string().allow('').optional(),
                 certfile: this.joi.string().allow('').optional(),
                 keyfile: this.joi.string().allow('').optional(),
-                cron: cronExpressionSchema().default('0 * * * *'),
-                jitter: this.joi.number().integer().min(0).default(60000),
-                watchbydefault: this.joi.boolean().default(true),
-                watchdigestdefault: this.joi.boolean().optional(),
-                watchatstart: this.joi.boolean().default(true),
                 stacks: this.joi
                     .alternatives([
                         this.joi.array().items(this.joi.string()),
@@ -170,48 +145,14 @@ export class Swarm extends Watcher {
                             ),
                     ])
                     .default([]),
-                ...createDelayConfigurationSchema(this.joi),
+                ...createCommonWatcherSchema(this.joi),
             })
             .unknown(true);
     }
 
     async init() {
         this.initDockerClient();
-
-        if (isOneshot()) {
-            this.log.info(
-                'One-shot mode: cron and watch at start are disabled',
-            );
-            return;
-        }
-
-        this.log.info(`Cron scheduled (${this.configuration.cron})`);
-        this.watchCron = cron.schedule(
-            this.configuration.cron,
-            () => this.watchFromCron(),
-            { maxRandomDelay: this.configuration.jitter },
-        );
-
-        this.configuration.watchatstart =
-            this.configuration.watchatstart &&
-            storeContainer.getContainers().length === 0;
-
-        if (this.configuration.watchatstart) {
-            this.watchCronTimeout = setTimeout(
-                this.watchFromCron.bind(this),
-                START_WATCHER_DELAY_MS,
-            );
-        }
-    }
-
-    async deregisterComponent() {
-        if (this.watchCron) {
-            this.watchCron.stop();
-            delete this.watchCron;
-        }
-        if (this.watchCronTimeout) {
-            clearTimeout(this.watchCronTimeout);
-        }
+        this.scheduleWatchCron();
     }
 
     initDockerClient() {
@@ -393,31 +334,12 @@ export class Swarm extends Watcher {
             );
             const isSemver = parsedTag !== null && parsedTag !== undefined;
 
-            const watchDigestLabel = getLabelValue(
-                mergedLabels,
-                KEY_WATCH_DIGEST,
-            );
-            let watchDigest = false;
-            if (watchDigestLabel !== undefined && watchDigestLabel !== '') {
-                watchDigest = watchDigestLabel.toLowerCase() === 'true';
-            } else if (!isSemver) {
-                const domain = parsedImage.domain || 'registry-1.docker.io';
-                const registryProvider = findRegistryProvider(
-                    domain,
-                    getRegistries(),
-                );
-                if (registryProvider) {
-                    watchDigest = registryProvider.shouldWatchDigest(
-                        undefined,
-                        parsedImage.path,
-                        this.configuration.watchdigestdefault,
-                    );
-                } else if (
-                    this.configuration.watchdigestdefault !== undefined
-                ) {
-                    watchDigest = this.configuration.watchdigestdefault;
-                }
-            }
+            const watchDigest = this.resolveWatchDigest({
+                watchDigestLabel: getLabelValue(mergedLabels, KEY_WATCH_DIGEST),
+                isSemver,
+                registryUrl: parsedImage.domain || 'registry-1.docker.io',
+                imageName: parsedImage.path,
+            });
 
             // One-shot mode: never read from the store (not initialized)
             const containerInStore = isOneshot()
@@ -676,22 +598,19 @@ export class Swarm extends Watcher {
 
         // Prune removed services from container store (never in one-shot mode)
         if (!isOneshot()) {
-            const currentContainerIds = new Set(
-                currentContainers.map((c) => c.id),
-            );
             try {
                 const storedContainers = storeContainer.getContainers({
                     watcher: this.name,
                 });
-
-                for (const stored of storedContainers) {
-                    if (!currentContainerIds.has(stored.id)) {
+                pruneOldContainers(
+                    currentContainers,
+                    storedContainers,
+                    (stored) => {
                         this.log.info(
                             `Service ${stored.name} no longer exists in Swarm; pruning from store`,
                         );
-                        storeContainer.deleteContainer(stored.id);
-                    }
-                }
+                    },
+                );
             } catch (e: unknown) {
                 const message = e instanceof Error ? e.message : String(e);
                 this.log.warn(
@@ -838,123 +757,8 @@ export class Swarm extends Watcher {
         return result;
     }
 
-    protected async checkContainer(container: Container) {
-        const logContainer = this.log.child({
-            container: fullName(container),
-        }) as Logger;
-        const containerWithResult = container;
-
-        delete containerWithResult.error;
-        logContainer.debug('Start watching');
-
-        try {
-            containerWithResult.result = await this.findNewVersion(
-                container,
-                logContainer,
-            );
-        } catch (e: any) {
-            logContainer.warn(`Error when processing (${e.message})`);
-            logContainer.debug(this.errorForRegistryLog(e));
-            containerWithResult.error = { message: e.message };
-        }
-
-        const containerReport =
-            this.mapContainerToContainerReport(containerWithResult);
-        event.emitContainerReport(containerReport);
-        return containerReport;
-    }
-
-    mapContainerToContainerReport(containerWithResult: Container) {
-        // One-shot mode: stateless, no store read/write.
-        // changed === updateAvailable ("update available right now").
-        if (isOneshot()) {
-            return {
-                container: containerWithResult,
-                changed: containerWithResult.updateAvailable,
-            };
-        }
-
-        const logContainer = this.log.child({
-            container: fullName(containerWithResult),
-        });
-        const containerReport = {
-            container: containerWithResult,
-            changed: false,
-        };
-
-        const containerInDb = storeContainer.getContainer(
-            containerWithResult.id,
-        );
-
-        if (!containerInDb) {
-            logContainer.debug('Container watched for the first time');
-            containerReport.container =
-                storeContainer.insertContainer(containerWithResult);
-            containerReport.changed = true;
-        } else {
-            containerReport.container =
-                storeContainer.updateContainer(containerWithResult);
-            // Evaluate the stored container: the store carries state the
-            // watcher does not compute, such as the first detection time.
-            const isUpdateAvailable = Boolean(
-                containerReport.container.updateAvailable,
-            );
-            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
-                containerInDb,
-                containerReport.container,
-            );
-            const resultChanged = Boolean(
-                containerInDb.resultChanged &&
-                containerInDb.resultChanged(containerReport.container),
-            );
-            containerReport.changed =
-                (resultChanged || transitionedOutOfCooldown) &&
-                isUpdateAvailable;
-        }
-        return containerReport;
-    }
-
-    async watch() {
-        let containers: Container[] = [];
-        event.emitWatcherStart(this);
-
-        try {
-            containers = await this.getContainers();
-        } catch (e: any) {
-            this.log.warn(`Error getting Swarm services: ${e.message}`);
-        }
-
-        try {
-            const containerReports =
-                await this.processWatchContainers(containers);
-            event.emitContainerReports(containerReports);
-            this.updatePrometheusGauge(containers);
-            return containerReports;
-        } catch (e: any) {
-            this.log.warn(
-                `Error when processing some Swarm containers (${e.message})`,
-            );
-            return [];
-        } finally {
-            event.emitWatcherStop(this);
-        }
-    }
-
-    async watchFromCron() {
-        if (!this.log || typeof this.log.info !== 'function') return [];
-        this.log.info(`Cron started (${this.configuration.cron})`);
-        const containerReports = await this.watch();
-        const total = containerReports.length;
-        const errors = containerReports.filter(
-            (report) => report.container.error !== undefined,
-        ).length;
-        const updates = containerReports.filter(
-            (report) => report.container.updateAvailable,
-        ).length;
-        this.log.info(
-            `Cron finished (${total} containers watched, ${errors} errors, ${updates} available updates)`,
-        );
-        return containerReports;
+    protected afterWatchReports(containers: Container[]): void {
+        this.updatePrometheusGauge(containers);
     }
 
     private getTagCandidates(
@@ -963,33 +767,6 @@ export class Swarm extends Watcher {
         logContainer: TagCandidateLogger,
     ): string[] {
         return getTagCandidates(container, tags, logContainer);
-    }
-
-    private normalizeContainer(container: Container): Container {
-        const containerWithNormalizedImage = container;
-        const registryProvider = findRegistryProvider(
-            container.image.registry.url,
-            getRegistries(),
-        );
-        if (!registryProvider) {
-            this.log.warn(
-                `${fullName(container)} - No Registry Provider found`,
-            );
-            containerWithNormalizedImage.image.registry.name = 'unknown';
-        } else {
-            containerWithNormalizedImage.image =
-                registryProvider.normalizeImage(container.image);
-            containerWithNormalizedImage.image.registry.name =
-                registryProvider.getId();
-        }
-        return validateContainer(containerWithNormalizedImage);
-    }
-
-    private updatePrometheusGauge(containers: Container[]) {
-        const gauge = getWatchContainerGauge();
-        if (gauge) {
-            gauge.set({ type: this.type, name: this.name }, containers.length);
-        }
     }
 }
 

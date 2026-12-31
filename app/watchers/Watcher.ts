@@ -1,21 +1,33 @@
+import cron from 'node-cron';
 import type Joi from 'joi';
+import type { Logger } from 'pino';
+import { cronExpressionSchema } from './cron';
 import { isHttpError } from '../http/client';
-import Component from '../registry/Component';
+import Component, { ComponentConfiguration } from '../registry/Component';
 import {
     Container,
     ContainerDelayFrom,
     ContainerDelayStrategy,
     CONTAINER_DELAY_FROM,
     CONTAINER_DELAY_STRATEGIES,
+    fullName,
+    hasTransitionedOutOfCooldown,
     parseDelayFrom,
     parseDelayStrategy,
     parseDurationMs,
+    validate as validateContainer,
 } from '../model/container';
 import { isOneshot } from '../runtime/mode';
 import * as event from '../event';
+import * as storeContainer from '../store/container';
+import { getRegistries } from '../registry';
+import { findRegistryProvider } from '../registries/registryProvider';
+import type Registry from '../registries/Registry';
+import { getWatchContainerGauge } from '../prometheus/watcher';
 
 export const DEFAULT_DELAY_MAX_CANDIDATES = 20;
 export const MAX_DELAY_MAX_CANDIDATES = 100;
+export const START_WATCHER_DELAY_MS = 1000;
 
 export interface DelayConfiguration {
     delay?: string;
@@ -25,6 +37,29 @@ export interface DelayConfiguration {
     delayfrom?: string;
     delaystrategy?: string;
     delaymaxcandidates?: number;
+}
+
+export interface CommonWatcherConfiguration
+    extends ComponentConfiguration, DelayConfiguration {
+    cron: string;
+    jitter: number;
+    watchbydefault: boolean;
+    watchdigestdefault?: boolean;
+    watchatstart: boolean;
+}
+
+export interface ScheduleWatchCronOptions {
+    storeEmpty?: boolean;
+}
+
+export interface WatchDigestResolutionOptions {
+    watchDigestLabel?: string;
+    isSemver?: boolean;
+    registryProvider?: Registry;
+    registryUrl?: string;
+    imageName?: string;
+    centralOverride?: boolean;
+    upstreamTracked?: boolean;
 }
 
 export interface ContainerDelayLabels {
@@ -87,6 +122,58 @@ export function createDelayConfigurationSchema(joiInstance: typeof Joi) {
     };
 }
 
+/**
+ * Shared Joi schema keys common to all watchers (cron, jitter, watch defaults,
+ * watchatstart, and cool-down delay options).
+ */
+export function createCommonWatcherSchema(joiInstance: typeof Joi) {
+    return {
+        cron: cronExpressionSchema().default('0 * * * *'),
+        jitter: joiInstance.number().integer().min(0).default(60000),
+        watchbydefault: joiInstance.boolean().default(true),
+        watchdigestdefault: joiInstance.boolean().optional(),
+        watchatstart: joiInstance.boolean().default(true),
+        ...createDelayConfigurationSchema(joiInstance),
+    };
+}
+
+/**
+ * Return containers present in the store that are no longer discovered.
+ */
+export function getOldContainers(
+    newContainers: Container[],
+    containersFromTheStore: Container[],
+): Container[] {
+    if (!containersFromTheStore || !newContainers) {
+        return [];
+    }
+    return containersFromTheStore.filter((containerFromStore) => {
+        const isContainerStillToWatch = newContainers.find(
+            (newContainer) => newContainer.id === containerFromStore.id,
+        );
+        return isContainerStillToWatch === undefined;
+    });
+}
+
+/**
+ * Delete containers that are no longer discovered from the store.
+ */
+export function pruneOldContainers(
+    newContainers: Container[],
+    containersFromTheStore: Container[],
+    onPrune?: (container: Container) => void,
+): Container[] {
+    const containersToRemove = getOldContainers(
+        newContainers,
+        containersFromTheStore,
+    );
+    containersToRemove.forEach((containerToRemove) => {
+        onPrune?.(containerToRemove);
+        storeContainer.deleteContainer(containerToRemove.id);
+    });
+    return containersToRemove;
+}
+
 export interface ReconcileOptions {
     /** Previous container ID that was superseded or replaced */
     oldContainerId?: string;
@@ -103,6 +190,12 @@ export interface ContainerReport {
  * Watcher abstract class.
  */
 abstract class Watcher extends Component {
+    public configuration: CommonWatcherConfiguration =
+        {} as CommonWatcherConfiguration;
+    public watchCron?: ReturnType<typeof cron.schedule>;
+    public watchCronTimeout?: ReturnType<typeof setTimeout>;
+    protected isWatching = false;
+
     /** HTTP errors carry response metadata; never serialize raw objects to a watcher log. */
     protected errorForRegistryLog(error: unknown) {
         if (isHttpError(error)) {
@@ -112,12 +205,153 @@ abstract class Watcher extends Component {
     }
 
     /**
-     * Watch main method.
-     * @returns {Promise<any[]>}
+     * Schedule the periodic watch cron job and optional startup watch.
+     * Returns false when running in one-shot mode (nothing scheduled).
      */
-    abstract watch(): Promise<any[]>;
+    protected scheduleWatchCron(options?: ScheduleWatchCronOptions): boolean {
+        if (isOneshot()) {
+            this.log.info(
+                'One-shot mode: cron and watch at start are disabled',
+            );
+            return false;
+        }
+
+        this.log.info(`Cron scheduled (${this.configuration.cron})`);
+        this.watchCron = cron.schedule(
+            this.configuration.cron,
+            () => this.watchFromCron(),
+            { maxRandomDelay: this.configuration.jitter },
+        );
+
+        const storeEmpty =
+            options?.storeEmpty ?? storeContainer.getContainers().length === 0;
+        this.configuration.watchatstart =
+            this.configuration.watchatstart && storeEmpty;
+
+        if (this.configuration.watchatstart) {
+            this.watchCronTimeout = setTimeout(
+                this.watchFromCron.bind(this),
+                START_WATCHER_DELAY_MS,
+            );
+        }
+        return true;
+    }
+
+    /**
+     * Stop the scheduled watch cron job and clear any pending startup timer.
+     */
+    protected stopWatchCron(): void {
+        if (this.watchCron) {
+            this.watchCron.stop();
+            delete this.watchCron;
+        }
+        if (this.watchCronTimeout) {
+            clearTimeout(this.watchCronTimeout);
+            this.watchCronTimeout = undefined;
+        }
+    }
+
+    /**
+     * Deregister the watcher component.
+     */
+    async deregisterComponent(): Promise<void> {
+        this.stopWatchCron();
+    }
+
+    /**
+     * Watch containers (called by cron scheduled tasks).
+     */
+    async watchFromCron(): Promise<ContainerReport[]> {
+        if (!this.log || typeof this.log.info !== 'function') {
+            return [];
+        }
+        if (this.isWatching) {
+            this.log.info('Watcher is already watching => skip watchFromCron');
+            return [];
+        }
+        this.isWatching = true;
+        try {
+            this.log.info(`Cron started (${this.configuration.cron})`);
+            const containerReports = await this.watch();
+
+            const total = containerReports.length;
+            const updates = containerReports.filter(
+                (r) => r.container.updateAvailable,
+            ).length;
+            const errors = containerReports.filter(
+                (r) => r.container.error !== undefined,
+            ).length;
+
+            if (this.log && typeof this.log.info === 'function') {
+                this.log.info(
+                    `Cron finished (${total} containers watched, ${errors} errors, ${updates} available updates)`,
+                );
+            }
+            return containerReports;
+        } finally {
+            this.isWatching = false;
+        }
+    }
+
+    protected formatWatchError(error: unknown): string {
+        return error instanceof Error ? error.message : String(error);
+    }
+
+    protected filterWatchReports(
+        reports: ContainerReport[],
+    ): ContainerReport[] {
+        return reports;
+    }
+
+    protected afterWatchReports(_containers: Container[]): void {
+        void _containers;
+    }
+
+    /**
+     * Watch main method.
+     */
+    async watch(): Promise<ContainerReport[]> {
+        let containers: Container[] = [];
+
+        event.emitWatcherStart(this);
+
+        try {
+            containers = await this.getContainers();
+        } catch (e: unknown) {
+            this.log.warn(
+                `Error when trying to get the list of containers to watch (${this.formatWatchError(e)})`,
+            );
+            if (this.log && typeof this.log.debug === 'function') {
+                this.log.debug(e);
+            }
+        }
+
+        try {
+            const containerReports =
+                await this.processWatchContainers(containers);
+            const filteredReports = this.filterWatchReports(containerReports);
+            event.emitContainerReports(filteredReports);
+            this.afterWatchReports(containers);
+            return filteredReports;
+        } catch (e: unknown) {
+            this.log.warn(
+                `Error when processing some containers (${this.formatWatchError(e)})`,
+            );
+            if (this.log && typeof this.log.debug === 'function') {
+                this.log.debug(e);
+            }
+            return [];
+        } finally {
+            event.emitWatcherStop(this);
+        }
+    }
 
     abstract getContainers(): Promise<Container[]>;
+
+    abstract findNewVersion(
+        container: Container,
+        logContainer: Logger,
+    ): Promise<any>;
 
     /**
      * Reconcile a single container by ID without triggering a full engine sweep.
@@ -322,7 +556,168 @@ abstract class Watcher extends Component {
         }
     }
 
-    protected abstract checkContainer(container: Container): Promise<any>;
+    protected async checkContainer(
+        container: Container,
+    ): Promise<ContainerReport> {
+        const logContainer = this.log.child({
+            container: fullName(container),
+        }) as Logger;
+        const containerWithResult = container;
+
+        delete containerWithResult.error;
+        logContainer.debug('Start watching');
+
+        try {
+            containerWithResult.result = await this.findNewVersion(
+                container,
+                logContainer,
+            );
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            logContainer.warn(`Error when processing (${message})`);
+            logContainer.debug(this.errorForRegistryLog(e));
+            containerWithResult.error = { message };
+        }
+
+        const containerReport =
+            this.mapContainerToContainerReport(containerWithResult);
+        event.emitContainerReport(containerReport);
+        return containerReport;
+    }
+
+    /**
+     * Process a Container with result and map to a containerReport.
+     */
+    mapContainerToContainerReport(
+        containerWithResult: Container,
+    ): ContainerReport {
+        // One-shot mode: stateless, no store read/write.
+        // changed === updateAvailable ("update available right now").
+        if (isOneshot()) {
+            return {
+                container: containerWithResult,
+                changed: containerWithResult.updateAvailable,
+            };
+        }
+
+        const logContainer = this.log.child({
+            container: fullName(containerWithResult),
+        });
+        const containerReport: ContainerReport = {
+            container: containerWithResult,
+            changed: false,
+        };
+
+        const containerInDb = storeContainer.getContainer(
+            containerWithResult.id,
+        );
+
+        if (!containerInDb) {
+            logContainer.debug('Container watched for the first time');
+            containerReport.container =
+                storeContainer.insertContainer(containerWithResult);
+            containerReport.changed = true;
+        } else {
+            containerReport.container =
+                storeContainer.updateContainer(containerWithResult);
+            // Evaluate the stored container: the store carries state the
+            // watcher does not compute, such as the first detection time.
+            const isUpdateAvailable = Boolean(
+                containerReport.container.updateAvailable,
+            );
+            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
+                containerInDb,
+                containerReport.container,
+            );
+            const resultChanged = Boolean(
+                containerInDb.resultChanged &&
+                containerInDb.resultChanged(containerReport.container),
+            );
+            containerReport.changed =
+                (resultChanged || transitionedOutOfCooldown) &&
+                isUpdateAvailable;
+        }
+        return containerReport;
+    }
+
+    /**
+     * Hook invoked during `normalizeContainer` after registry normalization
+     * and before final validation.
+     */
+    protected postNormalizeContainer(_container: Container): void {
+        void _container;
+    }
+
+    /**
+     * Normalize a container (resolve registry provider, run subclass hook, validate).
+     */
+    protected normalizeContainer(container: Container): Container {
+        const containerWithNormalizedImage = container;
+        const registryProvider = findRegistryProvider(
+            container.image.registry.url,
+            getRegistries(),
+        );
+        if (!registryProvider) {
+            this.log.warn(
+                `${fullName(container)} - No Registry Provider found`,
+            );
+            containerWithNormalizedImage.image.registry.name = 'unknown';
+        } else {
+            containerWithNormalizedImage.image =
+                registryProvider.normalizeImage(container.image);
+            containerWithNormalizedImage.image.registry.name =
+                registryProvider.getId();
+        }
+        this.postNormalizeContainer(containerWithNormalizedImage);
+        return validateContainer(containerWithNormalizedImage);
+    }
+
+    /**
+     * Update the Prometheus gauge for the number of watched containers.
+     */
+    protected updatePrometheusGauge(containers: Container[]): void {
+        const gauge = getWatchContainerGauge();
+        if (gauge) {
+            gauge.set({ type: this.type, name: this.name }, containers.length);
+        }
+    }
+
+    /**
+     * Resolve whether digest watching should be enabled for a container.
+     */
+    protected resolveWatchDigest(
+        options: WatchDigestResolutionOptions,
+    ): boolean {
+        if (options.upstreamTracked) {
+            return false;
+        }
+        if (
+            options.watchDigestLabel !== undefined &&
+            options.watchDigestLabel !== ''
+        ) {
+            return options.watchDigestLabel.toLowerCase() === 'true';
+        }
+        if (options.centralOverride !== undefined) {
+            return options.centralOverride;
+        }
+        if (options.isSemver) {
+            return false;
+        }
+        const registryProvider =
+            options.registryProvider ??
+            (options.registryUrl !== undefined
+                ? findRegistryProvider(options.registryUrl, getRegistries())
+                : undefined);
+        return (
+            (registryProvider
+                ? registryProvider.shouldWatchDigest(
+                      undefined,
+                      options.imageName,
+                      this.configuration.watchdigestdefault,
+                  )
+                : this.configuration.watchdigestdefault) ?? false
+        );
+    }
 }
 
 export default Watcher;

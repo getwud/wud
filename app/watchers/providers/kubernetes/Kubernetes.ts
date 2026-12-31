@@ -1,7 +1,4 @@
-import cron from 'node-cron';
-import { cronExpressionSchema } from '../../cron';
 import parse from '../../../model/imageRef';
-import { Logger } from 'pino';
 import {
     KubeConfig,
     AppsV1Api,
@@ -9,22 +6,19 @@ import {
     BatchV1Api,
 } from '@kubernetes/client-node';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
-import * as event from '../../../event';
 import { getAnnotationValue, KEY_WATCH, KEY_WATCH_DIGEST } from './annotation';
 import { extractCommonWudMetadata } from '../../metadata';
 import * as storeContainer from '../../../store/container';
-import {
-    validate as validateContainer,
-    fullName,
-    Container,
-    hasTransitionedOutOfCooldown,
-} from '../../../model/container';
+import { Container } from '../../../model/container';
 import { getRegistries, getRegistry, hasRegistry } from '../../../registry';
 import { findRegistryProvider } from '../../../registries/registryProvider';
 import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
-import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
+import Watcher, {
+    CommonWatcherConfiguration,
+    createCommonWatcherSchema,
+    pruneOldContainers,
+} from '../../Watcher';
 import { resolveCandidateUpdate } from '../../candidateResolution';
 import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
 import { resolveLocalManifestDigest } from '../../localManifestDigest';
@@ -33,29 +27,16 @@ import {
     wudVersionSource,
     workloadVersion,
 } from '../../../model/versionSource';
-import { ComponentConfiguration } from '../../../registry/Component';
 
 // ─── Types & constants ────────────────────────────────────────────────────────
 
 export type WorkloadKind =
     'Deployment' | 'StatefulSet' | 'DaemonSet' | 'CronJob';
 
-export interface KubernetesWatcherConfiguration extends ComponentConfiguration {
+export interface KubernetesWatcherConfiguration extends CommonWatcherConfiguration {
     kubeconfig?: string;
     namespace: string;
-    cron: string;
-    jitter: number;
-    watchbydefault: boolean;
-    watchdigestdefault?: boolean;
-    watchatstart: boolean;
     workloadtypes: WorkloadKind[];
-    delay?: string;
-    delaypatch?: string;
-    delayminor?: string;
-    delaymajor?: string;
-    delayfrom?: string;
-    delaystrategy?: string;
-    delaymaxcandidates?: number;
 }
 
 /** Internal representation of a K8s workload before WUD mapping. */
@@ -73,8 +54,6 @@ export interface K8sContainerSpec {
     image: string; // e.g. "nginx:1.27" or "docker.io/library/nginx:1.27"
     imageID?: string; // from Pod status.containerStatuses[].imageID (if available)
 }
-
-const START_WATCHER_DELAY_MS = 1000;
 
 // ─── Pure helper functions (module-level, testable in isolation) ───────────────
 
@@ -173,38 +152,6 @@ function matchesRepository(
     );
 }
 
-/**
- * Get old containers (present in store but no longer discovered) to prune.
- */
-function getOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-): Container[] {
-    if (!containersFromTheStore || !newContainers) return [];
-    return containersFromTheStore.filter((containerFromStore) => {
-        const isStillToWatch = newContainers.find(
-            (newContainer) => newContainer.id === containerFromStore.id,
-        );
-        return isStillToWatch === undefined;
-    });
-}
-
-/**
- * Prune containers that are no longer watched from the store.
- */
-function pruneOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-): void {
-    const containersToRemove = getOldContainers(
-        newContainers,
-        containersFromTheStore,
-    );
-    containersToRemove.forEach((containerToRemove) => {
-        storeContainer.deleteContainer(containerToRemove.id);
-    });
-}
-
 // ─── Main class ────────────────────────────────────────────────────────────────
 
 /**
@@ -222,10 +169,6 @@ export class Kubernetes extends Watcher {
     public coreV1Api!: CoreV1Api;
     public batchV1Api!: BatchV1Api;
 
-    /** Cron job handle */
-    public watchCron: any;
-    public watchCronTimeout: any;
-
     // ─── Configuration Schema ─────────────────────────────────────────────────
 
     getConfigurationSchema() {
@@ -242,21 +185,6 @@ export class Kubernetes extends Watcher {
              */
             namespace: this.joi.string().allow('').default(''),
 
-            /** Cron schedule for periodic polling. */
-            cron: cronExpressionSchema().default('0 * * * *'),
-
-            /** Random jitter in ms applied to the cron schedule. */
-            jitter: this.joi.number().integer().min(0).default(60000),
-
-            /** If true, watch all workloads by default (no annotation required). */
-            watchbydefault: this.joi.boolean().default(true),
-
-            /** If true, watch image digest by default for non-semver images. */
-            watchdigestdefault: this.joi.boolean().optional(),
-
-            /** If true, trigger an initial watch cycle at startup. */
-            watchatstart: this.joi.boolean().default(true),
-
             /** Supported workload types to discover. */
             workloadtypes: this.joi
                 .array()
@@ -272,7 +200,7 @@ export class Kubernetes extends Watcher {
                 )
                 .default(['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob']),
 
-            ...createDelayConfigurationSchema(this.joi),
+            ...createCommonWatcherSchema(this.joi),
         });
     }
 
@@ -283,32 +211,7 @@ export class Kubernetes extends Watcher {
      */
     async init() {
         this.initK8sClient();
-
-        if (isOneshot()) {
-            this.log.info(
-                'One-shot mode: cron and watch at start are disabled',
-            );
-            return;
-        }
-
-        this.log.info(`Cron scheduled (${this.configuration.cron})`);
-        this.watchCron = cron.schedule(
-            this.configuration.cron,
-            () => this.watchFromCron(),
-            { maxRandomDelay: this.configuration.jitter },
-        );
-
-        // Only run at start if the store is empty
-        this.configuration.watchatstart =
-            this.configuration.watchatstart &&
-            storeContainer.getContainers().length === 0;
-
-        if (this.configuration.watchatstart) {
-            this.watchCronTimeout = setTimeout(
-                this.watchFromCron.bind(this),
-                START_WATCHER_DELAY_MS,
-            );
-        }
+        this.scheduleWatchCron();
     }
 
     /**
@@ -328,105 +231,6 @@ export class Kubernetes extends Watcher {
         this.appsV1Api = kc.makeApiClient(AppsV1Api);
         this.coreV1Api = kc.makeApiClient(CoreV1Api);
         this.batchV1Api = kc.makeApiClient(BatchV1Api);
-    }
-
-    /**
-     * Deregister the component: stop cron and clear timeouts.
-     */
-    async deregisterComponent() {
-        if (this.watchCron) {
-            this.watchCron.stop();
-            delete this.watchCron;
-        }
-        if (this.watchCronTimeout) {
-            clearTimeout(this.watchCronTimeout);
-        }
-    }
-
-    // ─── Watch ────────────────────────────────────────────────────────────────
-
-    /**
-     * Called by the cron schedule. Runs watch() and logs statistics.
-     */
-    async watchFromCron() {
-        if (!this.log || typeof this.log.info !== 'function') return [];
-
-        this.log.info(`Cron started (${this.configuration.cron})`);
-        const containerReports = await this.watch();
-
-        const total = containerReports.length;
-        const updates = containerReports.filter(
-            (r) => r.container.updateAvailable,
-        ).length;
-        const errors = containerReports.filter(
-            (r) => r.container.error !== undefined,
-        ).length;
-
-        this.log.info(
-            `Cron finished (${total} containers watched, ${errors} errors, ${updates} available updates)`,
-        );
-        return containerReports;
-    }
-
-    /**
-     * Main watch method. Discovers all workloads, maps them to WUD Containers,
-     * then calls watchContainer() on each.
-     */
-    async watch() {
-        let containers: Container[] = [];
-
-        event.emitWatcherStart(this);
-
-        try {
-            containers = await this.getContainers();
-        } catch (e: any) {
-            this.log.warn(
-                `Error when trying to get the list of workloads to watch (${e.message})`,
-            );
-        }
-
-        try {
-            const containerReports =
-                await this.processWatchContainers(containers);
-            event.emitContainerReports(containerReports);
-            return containerReports;
-        } catch (e: any) {
-            this.log.warn(
-                `Error when processing some containers (${e.message})`,
-            );
-            return [];
-        } finally {
-            event.emitWatcherStop(this);
-        }
-    }
-
-    /**
-     * Watch a single WUD Container (find new version, update store).
-     */
-    protected async checkContainer(container: Container) {
-        const logContainer = this.log.child({
-            container: fullName(container),
-        }) as Logger;
-        const containerWithResult = container;
-
-        delete containerWithResult.error;
-        logContainer.debug('Start watching');
-
-        try {
-            containerWithResult.result = await this.findNewVersion(
-                container,
-                logContainer,
-            );
-        } catch (e: any) {
-            logContainer.warn(`Error when processing (${e.message})`);
-            logContainer.debug(this.errorForRegistryLog(e));
-            containerWithResult.error = { message: e.message };
-        }
-
-        const containerReport =
-            this.mapContainerToContainerReport(containerWithResult);
-        event.emitContainerReport(containerReport);
-        return containerReport;
     }
 
     // ─── Workload Discovery ───────────────────────────────────────────────────
@@ -798,35 +602,16 @@ export class Kubernetes extends Watcher {
                         isUpdated = true;
                     }
                 }
-                const watchDigestAnnotation = getAnnotationValue(
-                    annotations,
-                    KEY_WATCH_DIGEST,
-                    containerInStore.name,
-                );
-                let watchDigest = false;
-                if (
-                    watchDigestAnnotation !== undefined &&
-                    watchDigestAnnotation !== ''
-                ) {
-                    watchDigest =
-                        watchDigestAnnotation.toLowerCase() === 'true';
-                } else if (!containerInStore.image?.tag?.semver) {
-                    const registryProvider = findRegistryProvider(
-                        containerInStore.image?.registry?.url,
-                        getRegistries(),
-                    );
-                    if (registryProvider) {
-                        watchDigest = registryProvider.shouldWatchDigest(
-                            undefined,
-                            containerInStore.image?.name,
-                            this.configuration.watchdigestdefault,
-                        );
-                    } else if (
-                        this.configuration.watchdigestdefault !== undefined
-                    ) {
-                        watchDigest = this.configuration.watchdigestdefault;
-                    }
-                }
+                const watchDigest = this.resolveWatchDigest({
+                    watchDigestLabel: getAnnotationValue(
+                        annotations,
+                        KEY_WATCH_DIGEST,
+                        containerInStore.name,
+                    ),
+                    isSemver: containerInStore.image?.tag?.semver,
+                    registryUrl: containerInStore.image?.registry?.url,
+                    imageName: containerInStore.image?.name,
+                });
                 if (
                     containerInStore.image?.digest &&
                     containerInStore.image.digest.watch !== watchDigest
@@ -887,29 +672,12 @@ export class Kubernetes extends Watcher {
         const isSemver = parsedTag !== null && parsedTag !== undefined;
 
         // Determine digest watching
-        const watchDigestAnnotation = getAnnotation(KEY_WATCH_DIGEST);
-        let watchDigest = false;
-        if (
-            watchDigestAnnotation !== undefined &&
-            watchDigestAnnotation !== ''
-        ) {
-            watchDigest = watchDigestAnnotation.toLowerCase() === 'true';
-        } else if (!isSemver) {
-            const domain = parsedImage.domain || 'registry-1.docker.io';
-            const registryProvider = findRegistryProvider(
-                domain,
-                getRegistries(),
-            );
-            if (registryProvider) {
-                watchDigest = registryProvider.shouldWatchDigest(
-                    undefined,
-                    parsedImage.path,
-                    this.configuration.watchdigestdefault,
-                );
-            } else if (this.configuration.watchdigestdefault !== undefined) {
-                watchDigest = this.configuration.watchdigestdefault;
-            }
-        }
+        const watchDigest = this.resolveWatchDigest({
+            watchDigestLabel: getAnnotation(KEY_WATCH_DIGEST),
+            isSemver,
+            registryUrl: parsedImage.domain || 'registry-1.docker.io',
+            imageName: parsedImage.path,
+        });
 
         // Extract current digest from K8s imageID (from Pod status)
         const currentDigest = extractDigestFromImageID(containerSpec.imageID);
@@ -1139,86 +907,6 @@ export class Kubernetes extends Watcher {
         return getTagCandidates(container, tags, logContainer);
     }
 
-    // ─── Normalisation & Store ─────────────────────────────────────────────────
-
-    /**
-     * Normalize a container (resolve registry, validate).
-     * Mirrors Docker.normalizeContainer().
-     */
-    private normalizeContainer(container: Container): Container {
-        const containerWithNormalizedImage = container;
-        const registryProvider = findRegistryProvider(
-            container.image.registry.url,
-            getRegistries(),
-        );
-        if (!registryProvider) {
-            this.log.warn(
-                `${fullName(container)} - No Registry Provider found`,
-            );
-            containerWithNormalizedImage.image.registry.name = 'unknown';
-        } else {
-            containerWithNormalizedImage.image =
-                registryProvider.normalizeImage(container.image);
-            containerWithNormalizedImage.image.registry.name =
-                registryProvider.getId();
-        }
-        return validateContainer(containerWithNormalizedImage);
-    }
-
-    /**
-     * Compare with DB, insert or update.
-     * Mirrors Docker.mapContainerToContainerReport().
-     */
-    mapContainerToContainerReport(containerWithResult: Container) {
-        // One-shot mode: stateless, no store read/write.
-        // changed === updateAvailable ("update available right now").
-        if (isOneshot()) {
-            return {
-                container: containerWithResult,
-                changed: containerWithResult.updateAvailable,
-            };
-        }
-
-        const logContainer = this.log.child({
-            container: fullName(containerWithResult),
-        });
-        const containerReport = {
-            container: containerWithResult,
-            changed: false,
-        };
-
-        const containerInDb = storeContainer.getContainer(
-            containerWithResult.id,
-        );
-
-        if (!containerInDb) {
-            logContainer.debug('Container watched for the first time');
-            containerReport.container =
-                storeContainer.insertContainer(containerWithResult);
-            containerReport.changed = true;
-        } else {
-            containerReport.container =
-                storeContainer.updateContainer(containerWithResult);
-            // Evaluate the stored container: the store carries state the
-            // watcher does not compute, such as the first detection time.
-            const isUpdateAvailable = Boolean(
-                containerReport.container.updateAvailable,
-            );
-            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
-                containerInDb,
-                containerReport.container,
-            );
-            const resultChanged = Boolean(
-                containerInDb.resultChanged &&
-                containerInDb.resultChanged(containerReport.container),
-            );
-            containerReport.changed =
-                (resultChanged || transitionedOutOfCooldown) &&
-                isUpdateAvailable;
-        }
-        return containerReport;
-    }
-
     // ─── Infrastructure helpers ───────────────────────────────────────────────
 
     /**
@@ -1242,16 +930,6 @@ export class Kubernetes extends Watcher {
             );
         }
         return 'amd64';
-    }
-
-    /**
-     * Update the Prometheus gauge for the number of watched containers.
-     */
-    private updatePrometheusGauge(containers: Container[]) {
-        const gauge = getWatchContainerGauge();
-        if (gauge) {
-            gauge.set({ type: this.type, name: this.name }, containers.length);
-        }
     }
 }
 
