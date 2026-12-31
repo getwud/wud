@@ -15,21 +15,15 @@ import * as storeContainer from '../../../store/container';
 import {
     validate as validateContainer,
     resolveContainerMetadata,
-    fullName,
     Container,
 } from '../../../model/container';
-import { getRegistry, hasRegistry } from '../../../registry';
-import { isNonContainerArtifactError } from '../../../registries/Registry';
+import { hasRegistry } from '../../../registry';
 import { isOneshot } from '../../../runtime/mode';
 import Watcher, {
     CommonWatcherConfiguration,
     createCommonWatcherSchema,
     pruneOldContainers,
 } from '../../Watcher';
-import { resolveCandidateUpdate } from '../../candidateResolution';
-import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
-import { resolveLocalManifestDigest } from '../../localManifestDigest';
-import { getTagCandidates, type TagCandidateLogger } from '../../tagCandidates';
 import {
     wudVersionSource,
     workloadVersion,
@@ -378,119 +372,48 @@ export class Swarm extends Watcher {
                         );
                     }
                 } else {
-                    let isUpdated = false;
-                    if (containerInStore.watcher !== this.name) {
-                        containerInStore.watcher = this.name;
-                        isUpdated = true;
-                    }
-                    if (storeRegistryName) {
-                        const resolvedRegistry = getRegistry(storeRegistryName);
-                        if (
-                            resolvedRegistry?.getId &&
-                            typeof resolvedRegistry.getId === 'function' &&
-                            containerInStore.image?.registry?.name !==
-                                resolvedRegistry.getId()
-                        ) {
-                            containerInStore.image.registry.name =
-                                resolvedRegistry.getId();
-                            isUpdated = true;
-                        }
-                    }
-                    if (
-                        JSON.stringify(containerInStore.labels || {}) !==
-                        JSON.stringify(mergedLabels || {})
-                    ) {
-                        containerInStore.labels = mergedLabels;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.includeTags !== includeTags) {
-                        containerInStore.includeTags = includeTags;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.excludeTags !== excludeTags) {
-                        containerInStore.excludeTags = excludeTags;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.transformTags !== transformTags) {
-                        containerInStore.transformTags = transformTags;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.linkTemplate !== linkTemplate) {
-                        containerInStore.linkTemplate = linkTemplate;
-                        isUpdated = true;
-                    }
                     const prevChangelogUrl = containerInStore.changelogUrl;
                     const prevUpstreamUrl = containerInStore.upstreamUrl;
                     const prevDocumentationUrl =
                         containerInStore.documentationUrl;
                     const prevLink = containerInStore.link;
-                    const resolvedDisplayName = displayName || serviceName;
-                    if (containerInStore.displayName !== resolvedDisplayName) {
-                        containerInStore.displayName = resolvedDisplayName;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.displayIcon !== displayIcon) {
-                        containerInStore.displayIcon = displayIcon;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.triggerInclude !== triggerInclude) {
-                        containerInStore.triggerInclude = triggerInclude;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.triggerExclude !== triggerExclude) {
-                        containerInStore.triggerExclude = triggerExclude;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayPatch !== delayPatch) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMinor !== delayMinor) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMajor !== delayMajor) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayFrom !== delayFrom) {
-                        containerInStore.delayFrom = delayFrom;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayStrategy !== delayStrategy) {
-                        containerInStore.delayStrategy = delayStrategy;
-                        isUpdated = true;
-                    }
-                    const resolvedStack = stack || undefined;
-                    if (containerInStore.stack !== resolvedStack) {
-                        containerInStore.stack = resolvedStack;
-                        isUpdated = true;
-                    }
+                    let isUpdated = this.syncStoredContainerFields(
+                        containerInStore,
+                        {
+                            watcher: this.name,
+                            resolveRegistryAlias: true,
+                            includeTags,
+                            excludeTags,
+                            transformTags,
+                            linkTemplate,
+                            displayName: displayName || serviceName,
+                            displayIcon,
+                            triggerInclude,
+                            triggerExclude,
+                            delay,
+                            delayPatch,
+                            delayMinor,
+                            delayMajor,
+                            delayFrom,
+                            delayStrategy,
+                            stack: stack || undefined,
+                            isSemver,
+                            watchDigest,
+                            ...(source === undefined
+                                ? {
+                                      imageVersion: workloadVersion(
+                                          source,
+                                          mergedLabels,
+                                      ),
+                                  }
+                                : {}),
+                        },
+                    );
                     if (
-                        containerInStore.image?.tag &&
-                        containerInStore.image.tag.semver !== isSemver
+                        JSON.stringify(containerInStore.labels || {}) !==
+                        JSON.stringify(mergedLabels || {})
                     ) {
-                        containerInStore.image.tag.semver = isSemver;
-                        isUpdated = true;
-                    }
-                    const ociVersion = workloadVersion(source, mergedLabels);
-                    if (
-                        source === undefined &&
-                        containerInStore.image &&
-                        containerInStore.image.version !== ociVersion
-                    ) {
-                        containerInStore.image.version = ociVersion;
-                        isUpdated = true;
-                    }
-                    if (
-                        containerInStore.image?.digest &&
-                        containerInStore.image.digest.watch !== watchDigest
-                    ) {
-                        containerInStore.image.digest.watch = watchDigest;
+                        containerInStore.labels = mergedLabels;
                         isUpdated = true;
                     }
 
@@ -622,151 +545,12 @@ export class Swarm extends Watcher {
         return currentContainers;
     }
 
-    async findNewVersion(
-        container: Container,
-        logContainer: any = this.log.child({ container: fullName(container) }),
-    ): Promise<any> {
-        const selectVersion =
-            prepareVersionSource(container) !== undefined
-                ? 'single-platform'
-                : false;
-        let registryProvider;
-        try {
-            registryProvider = getRegistry(container.image.registry.name);
-        } catch {
-            throw new Error(
-                `Unsupported registry (${container.image.registry.name})`,
-            );
-        }
-        const result: any = { tag: container.image.tag.value };
-
-        const watchDigestLabel = getLabelValue(
-            container.labels,
-            KEY_WATCH_DIGEST,
-        );
-        let watchDigest = false;
-        if (watchDigestLabel !== undefined && watchDigestLabel !== '') {
-            watchDigest = watchDigestLabel.toLowerCase() === 'true';
-        } else if (!container.image.tag.semver) {
-            watchDigest = registryProvider.shouldWatchDigest(
-                undefined,
-                container.image.name,
-                this.configuration.watchdigestdefault,
-            );
-        }
-        if (container.image.digest) {
-            container.image.digest.watch = watchDigest;
-        } else {
-            container.image.digest = { watch: watchDigest };
-        }
-
-        if (!container.image.tag.semver && !watchDigest) {
-            logContainer.warn(
-                `Image ${container.image.name} is not semver and digest watching is disabled. ` +
-                    `Configure getwud.app/watch.digest=true on the service or set watchdigestdefault.`,
-            );
-        }
-
-        const tags =
-            container.image.tag.semver || container.includeTags
-                ? await registryProvider.getTags(container.image)
-                : [];
-
-        const tagsCandidates = this.getTagCandidates(
-            container,
-            tags,
-            logContainer,
-        );
-
-        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
-            await resolveCandidateUpdate({
-                registryProvider,
-                container,
-                tagsCandidates,
-                result,
-                logContainer,
-                selectVersion,
-                maxCandidates: this.configuration.delaymaxcandidates,
-            });
-
-        if (watchDigest && container.image.digest.repo) {
-            const imageToGetDigestFrom = JSON.parse(
-                JSON.stringify(container.image),
-            );
-            if (candidateTag) {
-                imageToGetDigestFrom.tag.value = candidateTag;
-            }
-            let remoteDigest = candidateRemoteDigest;
-            if (!remoteDigest) {
-                try {
-                    remoteDigest =
-                        await registryProvider.getImageManifestDigest(
-                            imageToGetDigestFrom,
-                            undefined,
-                            selectVersion,
-                            { compareInstalled: !candidateTag },
-                        );
-                } catch (e: any) {
-                    if (isNonContainerArtifactError(e)) {
-                        logContainer.warn(
-                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
-                        );
-                        return result;
-                    }
-                    throw e;
-                }
-            }
-            result.digest = remoteDigest.digest;
-            result.created = remoteDigest.created ?? result.created;
-            if (remoteDigest.indexDigest) {
-                result.indexDigest = remoteDigest.indexDigest;
-            }
-
-            let installedDigest = remoteDigest;
-            if (remoteDigest.version === 2) {
-                const localResolution = await resolveLocalManifestDigest(
-                    registryProvider,
-                    container,
-                    imageToGetDigestFrom,
-                    remoteDigest,
-                    result,
-                    candidateTag,
-                    logContainer,
-                    selectVersion,
-                );
-                if (!localResolution.resolved) {
-                    return result;
-                }
-                installedDigest =
-                    localResolution.installedDigest ?? remoteDigest;
-            } else {
-                container.image.digest.value = container.image.digest.repo;
-            }
-
-            await resolveDigestConfig({
-                registryProvider,
-                container,
-                imageToGetDigestFrom,
-                remoteDigest,
-                installedDigest,
-                result,
-                logContainer,
-            });
-        }
-
-        return result;
+    protected getWatchDigestLabel(container: Container): string | undefined {
+        return getLabelValue(container.labels, KEY_WATCH_DIGEST);
     }
 
     protected afterWatchReports(containers: Container[]): void {
         this.updatePrometheusGauge(containers);
-    }
-
-    private getTagCandidates(
-        container: Container,
-        tags: string[],
-        logContainer: TagCandidateLogger,
-    ): string[] {
-        return getTagCandidates(container, tags, logContainer);
     }
 }
 
