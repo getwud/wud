@@ -1,5 +1,38 @@
-// @ts-nocheck
 import events from 'events';
+import type { Container } from '../model/container';
+import type { RollbackReport } from '../triggers/providers/Trigger';
+import type Watcher from '../watchers/Watcher';
+import type { ContainerReport } from '../watchers/Watcher';
+
+export type EventHandler<TArgs extends unknown[]> = (...args: TArgs) => unknown;
+
+export interface WatchStartEvent {
+    watcher?: string;
+    total: number;
+}
+
+export interface WatchProgressEvent {
+    watcher?: string;
+    processed: number;
+    total: number;
+    container?: Container;
+}
+
+export interface WatchStopEvent {
+    watcher?: string;
+    processed?: number;
+    total?: number;
+}
+
+interface EventChannel<TArgs extends unknown[]> {
+    emit: (...args: TArgs) => void;
+    register: (handler: EventHandler<TArgs>) => void;
+    unregister: (handler: EventHandler<TArgs>) => void;
+}
+
+interface EventChannelOptions {
+    trackPending?: boolean;
+}
 
 // Build EventEmitter
 const eventEmitter = new events.EventEmitter();
@@ -25,9 +58,57 @@ const WUD_WATCH_STOP = 'wud:watch-stop';
 const WUD_WATCHER_START = 'wud:watcher-start';
 const WUD_WATCHER_STOP = 'wud:watcher-stop';
 
-const pendingHandlers: Promise<any>[] = [];
-const wrappedContainerReportsHandlers = new Map();
-const wrappedContainerReportHandlers = new Map();
+const pendingHandlers: PromiseLike<unknown>[] = [];
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+    return (
+        Boolean(value) &&
+        typeof (value as PromiseLike<unknown>).then === 'function'
+    );
+}
+
+function createEventChannel<TArgs extends unknown[]>(
+    eventName: string,
+    options: EventChannelOptions = {},
+): EventChannel<TArgs> {
+    if (!options.trackPending) {
+        return {
+            emit: (...args: TArgs) => {
+                eventEmitter.emit(eventName, ...args);
+            },
+            register: (handler: EventHandler<TArgs>) => {
+                eventEmitter.on(eventName, handler);
+            },
+            unregister: (handler: EventHandler<TArgs>) => {
+                eventEmitter.off(eventName, handler);
+            },
+        };
+    }
+
+    const wrappedHandlers = new Map<EventHandler<TArgs>, EventHandler<TArgs>>();
+
+    return {
+        emit: (...args: TArgs) => {
+            eventEmitter.emit(eventName, ...args);
+        },
+        register: (handler: EventHandler<TArgs>) => {
+            const wrapped: EventHandler<TArgs> = (...args: TArgs) => {
+                const res = handler(...args);
+                if (isPromiseLike(res)) {
+                    pendingHandlers.push(res);
+                }
+                return res;
+            };
+            wrappedHandlers.set(handler, wrapped);
+            eventEmitter.on(eventName, wrapped);
+        },
+        unregister: (handler: EventHandler<TArgs>) => {
+            const wrapped = wrappedHandlers.get(handler) ?? handler;
+            eventEmitter.off(eventName, wrapped);
+            wrappedHandlers.delete(handler);
+        },
+    };
+}
 
 /**
  * Wait for all pending asynchronous event handlers to settle.
@@ -40,234 +121,105 @@ export async function waitForPendingEvents(): Promise<void> {
     }
 }
 
-/**
- * Emit ContainerReports event.
- * @param containerReports
- */
-export function emitContainerReports(containerReports) {
-    eventEmitter.emit(WUD_CONTAINER_REPORTS, containerReports);
-}
+export const {
+    emit: emitContainerReports,
+    register: registerContainerReports,
+    unregister: unregisterContainerReports,
+} = createEventChannel<[containerReports: ContainerReport[]]>(
+    WUD_CONTAINER_REPORTS,
+    { trackPending: true },
+);
 
-/**
- * Register to ContainersResult event.
- * @param handler
- */
-export function registerContainerReports(handler) {
-    const wrapped = (...args) => {
-        const res = handler(...args);
-        if (res && typeof res.then === 'function') {
-            pendingHandlers.push(res);
-        }
-        return res;
-    };
-    wrappedContainerReportsHandlers.set(handler, wrapped);
-    eventEmitter.on(WUD_CONTAINER_REPORTS, wrapped);
-}
+export const {
+    emit: emitContainerRollback,
+    register: registerContainerRollback,
+    unregister: unregisterContainerRollback,
+} = createEventChannel<[rollbackReport: RollbackReport]>(
+    WUD_CONTAINER_ROLLBACK,
+);
 
-/**
- * Emit a container rollback event.
- * @param rollbackReport
- */
-export function emitContainerRollback(rollbackReport) {
-    eventEmitter.emit(WUD_CONTAINER_ROLLBACK, rollbackReport);
-}
+export const {
+    emit: emitContainerReport,
+    register: registerContainerReport,
+    unregister: unregisterContainerReport,
+} = createEventChannel<[containerReport: ContainerReport]>(
+    WUD_CONTAINER_REPORT,
+    { trackPending: true },
+);
 
-/**
- * Register to container rollback event.
- * @param handler
- */
-export function registerContainerRollback(handler) {
-    eventEmitter.on(WUD_CONTAINER_ROLLBACK, handler);
-}
+export const {
+    emit: emitContainerAdded,
+    register: registerContainerAdded,
+    unregister: unregisterContainerAdded,
+} = createEventChannel<[containerAdded: Container]>(WUD_CONTAINER_ADDED);
 
-export function unregisterContainerRollback(handler) {
-    eventEmitter.off(WUD_CONTAINER_ROLLBACK, handler);
-}
+export const {
+    emit: emitContainerUpdated,
+    register: registerContainerUpdated,
+    unregister: unregisterContainerUpdated,
+} = createEventChannel<
+    [containerUpdated: Container, previousContainer?: Container]
+>(WUD_CONTAINER_UPDATED);
 
-/**
- * Emit ContainerReport event.
- * @param containerReport
- */
-export function emitContainerReport(containerReport) {
-    eventEmitter.emit(WUD_CONTAINER_REPORT, containerReport);
-}
+export const {
+    emit: emitContainerRemoved,
+    register: registerContainerRemoved,
+    unregister: unregisterContainerRemoved,
+} = createEventChannel<[containerRemoved: Container]>(WUD_CONTAINER_REMOVED);
 
-/**
- * Register to ContainerReport event.
- * @param handler
- */
-export function registerContainerReport(handler) {
-    const wrapped = (...args) => {
-        const res = handler(...args);
-        if (res && typeof res.then === 'function') {
-            pendingHandlers.push(res);
-        }
-        return res;
-    };
-    wrappedContainerReportHandlers.set(handler, wrapped);
-    eventEmitter.on(WUD_CONTAINER_REPORT, wrapped);
-}
+export const {
+    emit: emitContainerUpdatePre,
+    register: registerContainerUpdatePre,
+    unregister: unregisterContainerUpdatePre,
+} = createEventChannel<[containerUpdatePre: Container]>(
+    WUD_CONTAINER_UPDATE_PRE,
+);
 
-/**
- * Emit container added.
- * @param containerAdded
- */
-export function emitContainerAdded(containerAdded) {
-    eventEmitter.emit(WUD_CONTAINER_ADDED, containerAdded);
-}
+export const {
+    emit: emitContainerUpdateSuccess,
+    register: registerContainerUpdateSuccess,
+    unregister: unregisterContainerUpdateSuccess,
+} = createEventChannel<[containerUpdateSuccess: Container]>(
+    WUD_CONTAINER_UPDATE_SUCCESS,
+);
 
-/**
- * Register to container added event.
- * @param handler
- */
-export function registerContainerAdded(handler) {
-    eventEmitter.on(WUD_CONTAINER_ADDED, handler);
-}
+export const {
+    emit: emitContainerUpdateFailure,
+    register: registerContainerUpdateFailure,
+    unregister: unregisterContainerUpdateFailure,
+} = createEventChannel<[containerUpdateFailure: Container]>(
+    WUD_CONTAINER_UPDATE_FAILURE,
+);
 
-/**
- * Emit container updated.
- * @param containerUpdated
- * @param previousContainer the container as it was before the update, if known
- */
-export function emitContainerUpdated(containerUpdated, previousContainer?) {
-    eventEmitter.emit(
-        WUD_CONTAINER_UPDATED,
-        containerUpdated,
-        previousContainer,
-    );
-}
+export const {
+    emit: emitWatcherStart,
+    register: registerWatcherStart,
+    unregister: unregisterWatcherStart,
+} = createEventChannel<[watcher: Watcher]>(WUD_WATCHER_START);
 
-/**
- * Register to container updated event.
- * @param handler
- */
-export function registerContainerUpdated(handler) {
-    eventEmitter.on(WUD_CONTAINER_UPDATED, handler);
-}
+export const {
+    emit: emitWatcherStop,
+    register: registerWatcherStop,
+    unregister: unregisterWatcherStop,
+} = createEventChannel<[watcher: Watcher]>(WUD_WATCHER_STOP);
 
-/**
- * Emit container removed.
- * @param containerRemoved
- */
-export function emitContainerRemoved(containerRemoved) {
-    eventEmitter.emit(WUD_CONTAINER_REMOVED, containerRemoved);
-}
+export const {
+    emit: emitWatchStart,
+    register: registerWatchStart,
+    unregister: unregisterWatchStart,
+} = createEventChannel<[data: WatchStartEvent]>(WUD_WATCH_START);
 
-/**
- * Register to container removed event.
- * @param handler
- */
-export function registerContainerRemoved(handler) {
-    eventEmitter.on(WUD_CONTAINER_REMOVED, handler);
-}
+export const {
+    emit: emitWatchProgress,
+    register: registerWatchProgress,
+    unregister: unregisterWatchProgress,
+} = createEventChannel<[data: WatchProgressEvent]>(WUD_WATCH_PROGRESS);
 
-export function emitContainerUpdatePre(containerUpdatePre) {
-    eventEmitter.emit(WUD_CONTAINER_UPDATE_PRE, containerUpdatePre);
-}
-
-export function registerContainerUpdatePre(handler) {
-    eventEmitter.on(WUD_CONTAINER_UPDATE_PRE, handler);
-}
-
-export function emitContainerUpdateSuccess(containerUpdateSuccess) {
-    eventEmitter.emit(WUD_CONTAINER_UPDATE_SUCCESS, containerUpdateSuccess);
-}
-
-export function registerContainerUpdateSuccess(handler) {
-    eventEmitter.on(WUD_CONTAINER_UPDATE_SUCCESS, handler);
-}
-
-export function emitContainerUpdateFailure(containerUpdateFailure) {
-    eventEmitter.emit(WUD_CONTAINER_UPDATE_FAILURE, containerUpdateFailure);
-}
-
-export function registerContainerUpdateFailure(handler) {
-    eventEmitter.on(WUD_CONTAINER_UPDATE_FAILURE, handler);
-}
-
-export function emitWatcherStart(watcher) {
-    eventEmitter.emit(WUD_WATCHER_START, watcher);
-}
-
-export function registerWatcherStart(handler) {
-    eventEmitter.on(WUD_WATCHER_START, handler);
-}
-
-export function emitWatcherStop(watcher) {
-    eventEmitter.emit(WUD_WATCHER_STOP, watcher);
-}
-
-export function registerWatcherStop(handler) {
-    eventEmitter.on(WUD_WATCHER_STOP, handler);
-}
-
-export function emitWatchStart(data) {
-    eventEmitter.emit(WUD_WATCH_START, data);
-}
-
-export function registerWatchStart(handler) {
-    eventEmitter.on(WUD_WATCH_START, handler);
-}
-
-export function emitWatchProgress(data) {
-    eventEmitter.emit(WUD_WATCH_PROGRESS, data);
-}
-
-export function registerWatchProgress(handler) {
-    eventEmitter.on(WUD_WATCH_PROGRESS, handler);
-}
-
-export function emitWatchStop(data) {
-    eventEmitter.emit(WUD_WATCH_STOP, data);
-}
-
-export function registerWatchStop(handler) {
-    eventEmitter.on(WUD_WATCH_STOP, handler);
-}
-
-export function unregisterContainerReports(handler) {
-    const wrapped = wrappedContainerReportsHandlers.get(handler) || handler;
-    eventEmitter.off(WUD_CONTAINER_REPORTS, wrapped);
-    wrappedContainerReportsHandlers.delete(handler);
-}
-export function unregisterContainerReport(handler) {
-    const wrapped = wrappedContainerReportHandlers.get(handler) || handler;
-    eventEmitter.off(WUD_CONTAINER_REPORT, wrapped);
-    wrappedContainerReportHandlers.delete(handler);
-}
-export function unregisterContainerAdded(handler) {
-    eventEmitter.off(WUD_CONTAINER_ADDED, handler);
-}
-export function unregisterContainerUpdated(handler) {
-    eventEmitter.off(WUD_CONTAINER_UPDATED, handler);
-}
-export function unregisterContainerRemoved(handler) {
-    eventEmitter.off(WUD_CONTAINER_REMOVED, handler);
-}
-export function unregisterContainerUpdatePre(handler) {
-    eventEmitter.off(WUD_CONTAINER_UPDATE_PRE, handler);
-}
-export function unregisterContainerUpdateSuccess(handler) {
-    eventEmitter.off(WUD_CONTAINER_UPDATE_SUCCESS, handler);
-}
-export function unregisterContainerUpdateFailure(handler) {
-    eventEmitter.off(WUD_CONTAINER_UPDATE_FAILURE, handler);
-}
-export function unregisterWatcherStart(handler) {
-    eventEmitter.off(WUD_WATCHER_START, handler);
-}
-export function unregisterWatcherStop(handler) {
-    eventEmitter.off(WUD_WATCHER_STOP, handler);
-}
-export function unregisterWatchStart(handler) {
-    eventEmitter.off(WUD_WATCH_START, handler);
-}
-export function unregisterWatchProgress(handler) {
-    eventEmitter.off(WUD_WATCH_PROGRESS, handler);
-}
-export function unregisterWatchStop(handler) {
-    eventEmitter.off(WUD_WATCH_STOP, handler);
-}
+export const {
+    emit: emitWatchStop,
+    register: registerWatchStop,
+    unregister: unregisterWatchStop,
+} = createEventChannel<[data: WatchStopEvent]>(WUD_WATCH_STOP);
 
 /**
  * Set max listeners for the event emitter (0 for unlimited).
