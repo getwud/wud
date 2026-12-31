@@ -18,6 +18,8 @@ import {
 import { requireRole } from './rbac';
 import { rotateSession, SessionUser } from './auth';
 
+const VALID_TOKEN_SCOPES: readonly ApiTokenScope[] = ['read', 'write'];
+
 const preferencesSchema = joi
     .object({
         theme: joi.string().valid('light', 'dark', 'system'),
@@ -253,9 +255,26 @@ export function init() {
                         .json({ error: 'Token name is required' });
                 }
 
-                const tokenScopes: ApiTokenScope[] = Array.isArray(scopes)
-                    ? scopes
-                    : ['read'];
+                let tokenScopes: ApiTokenScope[];
+                if (scopes === undefined) {
+                    tokenScopes = ['read'];
+                } else if (
+                    !Array.isArray(scopes) ||
+                    scopes.length === 0 ||
+                    !scopes.every(
+                        (scope): scope is ApiTokenScope =>
+                            typeof scope === 'string' &&
+                            (VALID_TOKEN_SCOPES as readonly string[]).includes(
+                                scope,
+                            ),
+                    )
+                ) {
+                    return res.status(400).json({
+                        error: "Token scopes must be a non-empty array containing only 'read' or 'write'",
+                    });
+                } else {
+                    tokenScopes = Array.from(new Set(scopes));
+                }
 
                 // Scope restriction: Read-Only users cannot create write tokens
                 if (user.role === 'ro' && tokenScopes.includes('write')) {
@@ -276,7 +295,28 @@ export function init() {
                     }
                 }
 
-                const parsedExpiresAt = expiresAt ? new Date(expiresAt) : null;
+                let parsedExpiresAt: Date | null = null;
+                if (
+                    expiresAt !== undefined &&
+                    expiresAt !== null &&
+                    expiresAt !== ''
+                ) {
+                    if (
+                        typeof expiresAt !== 'string' &&
+                        typeof expiresAt !== 'number'
+                    ) {
+                        return res.status(400).json({
+                            error: 'Invalid expiresAt date',
+                        });
+                    }
+                    const candidate = new Date(expiresAt);
+                    if (Number.isNaN(candidate.getTime())) {
+                        return res.status(400).json({
+                            error: 'Invalid expiresAt date',
+                        });
+                    }
+                    parsedExpiresAt = candidate;
+                }
 
                 const result = await createToken({
                     userId: user.id,

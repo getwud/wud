@@ -273,6 +273,111 @@ describe('Profile API Router', () => {
         expect(tokenStore.createToken).toHaveBeenCalled();
     });
 
+    test('POST /profile/tokens should default scopes to ["read"] when omitted and deduplicate valid scopes', async () => {
+        (tokenStore.createToken as jest.Mock).mockResolvedValue({
+            token: { id: 't2', name: 'token2', scopes: ['read'] },
+            rawSecret: 'wud_12345678',
+        });
+
+        const omittedRes = await request(app)
+            .post('/profile/tokens')
+            .send({ name: 'default-scope-token' });
+        expect(omittedRes.status).toBe(201);
+        expect(tokenStore.createToken).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'default-scope-token',
+                scopes: ['read'],
+                expiresAt: null,
+            }),
+        );
+
+        const dupRes = await request(app)
+            .post('/profile/tokens')
+            .send({ name: 'dup-scope-token', scopes: ['read', 'read'] });
+        expect(dupRes.status).toBe(201);
+        expect(tokenStore.createToken).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                name: 'dup-scope-token',
+                scopes: ['read'],
+            }),
+        );
+    });
+
+    test('POST /profile/tokens should reject empty, invalid, or non-array scopes with 400', async () => {
+        const invalidScopePayloads = [
+            [],
+            ['admin'],
+            ['read', 'admin'],
+            [123],
+            'read',
+            null,
+            123,
+            { read: true },
+        ];
+
+        for (const scopes of invalidScopePayloads) {
+            const res = await request(app)
+                .post('/profile/tokens')
+                .send({ name: 'bad-scope-token', scopes });
+
+            expect(res.status).toBe(400);
+            expect(res.body.error).toMatch(
+                /Token scopes must be a non-empty array/,
+            );
+        }
+        expect(tokenStore.createToken).not.toHaveBeenCalled();
+    });
+
+    test('POST /profile/tokens should reject invalid expiresAt dates with 400', async () => {
+        const invalidDates = ['not-a-date', '2026-99-99', true, {}, []];
+
+        for (const expiresAt of invalidDates) {
+            const res = await request(app)
+                .post('/profile/tokens')
+                .send({ name: 'bad-date-token', scopes: ['read'], expiresAt });
+
+            expect(res.status).toBe(400);
+            expect(res.body.error).toMatch(/Invalid expiresAt date/);
+        }
+        expect(tokenStore.createToken).not.toHaveBeenCalled();
+    });
+
+    test('POST /profile/tokens should accept valid expiresAt ISO date and null/empty string', async () => {
+        (tokenStore.createToken as jest.Mock).mockResolvedValue({
+            token: { id: 't3', name: 'valid-date-token', scopes: ['read'] },
+            rawSecret: 'wud_valid',
+        });
+
+        const isoDate = '2030-01-01T00:00:00.000Z';
+        const validRes = await request(app)
+            .post('/profile/tokens')
+            .send({
+                name: 'valid-date-token',
+                scopes: ['read'],
+                expiresAt: isoDate,
+            });
+        expect(validRes.status).toBe(201);
+        expect(tokenStore.createToken).toHaveBeenCalledWith(
+            expect.objectContaining({
+                expiresAt: new Date(isoDate),
+            }),
+        );
+
+        const emptyRes = await request(app)
+            .post('/profile/tokens')
+            .send({
+                name: 'empty-date-token',
+                scopes: ['read'],
+                expiresAt: '',
+            });
+        expect(emptyRes.status).toBe(201);
+        expect(tokenStore.createToken).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                expiresAt: null,
+            }),
+        );
+    });
+
     test('POST /profile/tokens should prevent RO user from requesting write scope', async () => {
         // App with RO user
         const roApp = express();

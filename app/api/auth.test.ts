@@ -206,6 +206,50 @@ describe('API Auth', () => {
         expect(res.body).toEqual({ username: 'testuser' });
     });
 
+    test('GET /auth/user should enforce API token read scope', async () => {
+        const passport = require('passport');
+
+        (passport.initialize as jest.Mock).mockImplementationOnce(
+            () => (req: any, _res: any, next: any) => {
+                req.isAuthenticated = () => true;
+                req.user = {
+                    username: 'testuser',
+                    role: 'ro',
+                    token: { scopes: [] },
+                };
+                next();
+            },
+        );
+        const unscopedApp = express();
+        unscopedApp.use(express.json());
+        auth.init(unscopedApp);
+
+        const forbiddenRes = await request(unscopedApp).get('/auth/user');
+        expect(forbiddenRes.status).toBe(403);
+        expect(forbiddenRes.body.error).toMatch(/missing read scope/);
+
+        (passport.initialize as jest.Mock).mockImplementationOnce(
+            () => (req: any, _res: any, next: any) => {
+                req.isAuthenticated = () => true;
+                req.user = {
+                    username: 'testuser',
+                    role: 'ro',
+                    token: { scopes: ['read'] },
+                };
+                next();
+            },
+        );
+        const readApp = express();
+        readApp.use(express.json());
+        auth.init(readApp);
+
+        const allowedRes = await request(readApp).get('/auth/user');
+        expect(allowedRes.status).toBe(200);
+        expect(allowedRes.body).toEqual(
+            expect.objectContaining({ username: 'testuser', role: 'ro' }),
+        );
+    });
+
     test('POST /auth/logout should clear session', async () => {
         // We override the passport mock to mock req.logout
         const tempApp = express();

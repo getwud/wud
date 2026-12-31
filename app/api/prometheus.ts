@@ -3,6 +3,7 @@ import express from 'express';
 import nocache from './nocache';
 import { output } from '../prometheus';
 import { requireAuthentication } from './auth';
+import { requireTokenScope } from './rbac';
 import { getPrometheusConfiguration } from '../configuration';
 
 /**
@@ -29,6 +30,7 @@ export function init() {
     // Routes to protect after this line
     if (prometheusConfiguration.auth === true) {
         router.use(requireAuthentication);
+        router.use(requireTokenScope('read'));
     }
 
     router.get('/', outputMetrics);

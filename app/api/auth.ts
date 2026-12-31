@@ -19,6 +19,7 @@ import {
     UserPreferences,
 } from '../store/user';
 import { verifyToken } from '../store/token';
+import { requireTokenScope } from './rbac';
 
 export type BearerVerifyDone = (
     err: unknown,
@@ -561,6 +562,7 @@ export function init(app) {
     // Routes to protect after this line
     router.use(requireAuthentication);
     router.use(requireCsrfProtection);
+    router.use(requireTokenScope());
 
     // Add login/logout routes
     router.post('/login', login);

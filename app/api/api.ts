@@ -17,6 +17,7 @@ import * as userRouter from './user';
 import * as profileRouter from './profile';
 import * as eventRouter from './event';
 import { requireAuthentication, requireCsrfProtection } from './auth';
+import { requireTokenScope } from './rbac';
 
 /**
  * Init the API router.
@@ -54,6 +55,7 @@ export function init() {
     // Routes to protect after this line
     router.use(requireAuthentication);
     router.use(requireCsrfProtection);
+    router.use(requireTokenScope());
 
     // Mount events router
     router.use('/events', eventRouter.init());
