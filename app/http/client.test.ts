@@ -876,6 +876,24 @@ describe('HTTP Client (undici)', () => {
             ).toBeUndefined();
         });
 
+        test('NO_PROXY honors *.domain entries, with and without a port', () => {
+            process.env.HTTP_PROXY = 'http://corp-proxy:3128';
+            process.env.NO_PROXY = 'ghcr.io, *.Corp.lan,*.ports.lan:5000';
+
+            expect(
+                resolveProxyUrl('https://registry.corp.lan/v2/'),
+            ).toBeUndefined();
+            expect(
+                resolveProxyUrl('http://a.ports.lan:5000/v2/'),
+            ).toBeUndefined();
+            expect(resolveProxyUrl('http://a.ports.lan/v2/')).toBe(
+                'http://corp-proxy:3128',
+            );
+            expect(resolveProxyUrl('https://notcorp.lan/v2/')).toBe(
+                'http://corp-proxy:3128',
+            );
+        });
+
         test('getDispatcher creates and caches ProxyAgent, Socks5ProxyAgent, Agent and rejects unsupported protocols', async () => {
             expect(getDispatcher('https://example.com')).toBeUndefined();
 

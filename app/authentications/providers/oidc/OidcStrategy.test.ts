@@ -1,52 +1,63 @@
-// @ts-nocheck
-import * as client from 'openid-client';
+import { Request } from 'express';
 import OidcStrategy from './OidcStrategy';
 import log from '../../../log';
 
-// Mock the openid-client module
-jest.mock('openid-client');
-
-const mockClient = {
-    client_id: '123456789',
+let oidcStrategy: OidcStrategy & {
+    success: jest.Mock;
+    fail: jest.Mock;
 };
 
-const mockConfig = {
-    serverMetadata: jest.fn().mockReturnValue({
-        supportsPKCE: jest.fn().mockReturnValue(true),
-    }),
-};
-
-let oidcStrategy: any;
-
-beforeEach(async () => {
+beforeEach(() => {
     jest.resetAllMocks();
-    oidcStrategy = new OidcStrategy(
-        { config: mockConfig, client: mockClient },
-        () => {},
-        log,
-    );
+    oidcStrategy = new OidcStrategy(log) as OidcStrategy & {
+        success: jest.Mock;
+        fail: jest.Mock;
+    };
     oidcStrategy.success = jest.fn();
     oidcStrategy.fail = jest.fn();
 });
 
-test('authenticate should return user from session if so', async () => {
-    oidcStrategy.authenticate({ isAuthenticated: () => true });
-    expect(oidcStrategy.success).toHaveBeenCalled();
+test('authenticate should return user from session if authenticated', () => {
+    const user = { id: 'u1', username: 'alice', role: 'admin' };
+    oidcStrategy.authenticate({
+        isAuthenticated: () => true,
+        user,
+        headers: {},
+    } as unknown as Request);
+    expect(oidcStrategy.success).toHaveBeenCalledWith(user);
+    expect(oidcStrategy.fail).not.toHaveBeenCalled();
 });
 
-test('authenticate should call super.authenticate when no existing session', async () => {
-    const fail = jest.spyOn(oidcStrategy, 'fail');
-    oidcStrategy.authenticate({ isAuthenticated: () => false, headers: {} });
-    expect(fail).toHaveBeenCalled();
+test('authenticate should fail with 401 when no existing session', () => {
+    oidcStrategy.authenticate({
+        isAuthenticated: () => false,
+        headers: {},
+        originalUrl: '/api/containers',
+    } as unknown as Request);
+    expect(oidcStrategy.fail).toHaveBeenCalledWith(401);
+    expect(oidcStrategy.success).not.toHaveBeenCalled();
 });
 
-test('authenticate should get & validate Bearer token', async () => {
-    const verify = jest.spyOn(oidcStrategy, 'verify');
+test('authenticate should reject Bearer access tokens with 401', () => {
     oidcStrategy.authenticate({
         isAuthenticated: () => false,
         headers: {
-            authorization: 'Bearer XXXXX',
+            authorization: 'Bearer eyJhbGciOiJSUzI1NiJ9.oidc-access-token',
         },
-    });
-    expect(verify).toHaveBeenCalledWith('XXXXX', expect.any(Function));
+        originalUrl: '/api/containers',
+    } as unknown as Request);
+    expect(oidcStrategy.fail).toHaveBeenCalledWith(401);
+    expect(oidcStrategy.success).not.toHaveBeenCalled();
+});
+
+test('authenticate should reject malformed Authorization headers containing Bearer with 401', () => {
+    oidcStrategy.authenticate({
+        isAuthenticated: () => false,
+        headers: {
+            authorization: 'X Bearer eyJhbGciOiJSUzI1NiJ9.oidc-access-token',
+        },
+        originalUrl: '/api/containers',
+    } as unknown as Request);
+    expect(oidcStrategy.fail).toHaveBeenCalledWith(401);
+    expect(oidcStrategy.success).not.toHaveBeenCalled();
 });
