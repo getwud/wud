@@ -298,7 +298,9 @@ After the usual manifest lookup, an uncached candidate needs one configuration r
 ### Label and environment variable rules
 
 - The selector is case-sensitive and at most 128 characters, including the prefix. Use `env:<key>` with a key matching `[A-Za-z_][A-Za-z0-9_]*` or `label:<key>` with a key matching `[A-Za-z0-9_][A-Za-z0-9_.-]*`.
-- The value must be a single version of up to 64 characters with two to four numeric parts, optionally prefixed by `v`. Prerelease and build suffixes can contain letters and digits separated by dots or hyphens, as in `v2.4.1-rc.1+build.7`.
+- The full value can contain up to 64 characters. Each version has two to four numeric parts separated by dots and an optional `v` prefix.
+- A single version can include prerelease and build suffixes containing letters and digits separated by dots or hyphens, as in `v2.4.1-rc.1+build.7`.
+- A compound version joins two versions with one underscore, as in `5.1.4_v2.0.11`. Neither part can include a prerelease or build suffix.
 - A missing key, duplicate environment entry, invalid value or unverified image leaves the affected version unset.
 
 ---

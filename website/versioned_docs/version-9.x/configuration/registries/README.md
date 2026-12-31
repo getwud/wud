@@ -39,7 +39,7 @@ By default, WUD automatically registers built-in anonymous `*.public` instances 
   </ConfigOption>
 </ConfigList>
 
-Supported built-in default provider names: `alibaba`, `codeberg`, `docr`, `ecr`, `elastic`, `forgejo`, `gcr`, `ghcr`, `gitlab`, `harbor`, `hub`, `icr`, `jfrog`, `linode`, `lscr`, `nexus`, `ocir`, `proget`, `quay`, `scaleway`, `trueforge`.
+Supported built-in default provider names: `alibaba`, `codeberg`, `docr`, `ecr`, `elastic`, `forgejo`, `gcr`, `ghcr`, `gitea`, `gitlab`, `harbor`, `hub`, `icr`, `jfrog`, `linode`, `lscr`, `nexus`, `ocir`, `proget`, `quay`, `scaleway`, `trueforge`.
 
 `WUD_REGISTRY_DEFAULTS` only controls auto-registration of built-in `*.public` defaults. Any explicitly configured `WUD_REGISTRY_{REGISTRY_TYPE}_{REGISTRY_NAME}_*` instance (including `WUD_REGISTRY_HUB_PUBLIC_*` when `WUD_REGISTRY_DEFAULTS=false`) is still registered.
 
@@ -231,6 +231,13 @@ You only need to configure environment variables if you want to:
   />
 
   <RegistryCard
+    title="Gitea"
+    href="/docs/configuration/registries/gitea"
+    defaultSupport={true}
+    description="Public images on docker.gitea.com supported anonymously. Configure instance URL and tokens for private packages or self-hosted Gitea."
+  />
+
+  <RegistryCard
     title="GitHub Container Registry (GHCR)"
     href="/docs/configuration/registries/ghcr"
     defaultSupport={true}
@@ -334,13 +341,6 @@ These registries host private images or custom infrastructure and **require expl
     href="/docs/configuration/registries/dhi"
     defaultSupport={false}
     description="Requires Docker Hub credentials (username and Personal Access Token) to authenticate with dhi.io."
-  />
-
-  <RegistryCard
-    title="Gitea"
-    href="/docs/configuration/registries/gitea"
-    defaultSupport={false}
-    description="Requires your Gitea instance URL and an access token to inspect private or self-hosted Gitea package registries."
   />
 
   <RegistryCard
