@@ -1,14 +1,62 @@
-// @ts-nocheck
 import amqp from 'amqplib';
-import Trigger from '../Trigger';
+import { type Container } from '../../../model/container';
+import { type RollbackReport } from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationMode,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface AmqpConfiguration extends NotificationConfiguration {
+    url?: string;
+    exchange?: string;
+    routingkey?: string;
+    exchangetype?: 'direct' | 'topic' | 'fanout' | 'headers';
+    persistent?: boolean;
+}
+
+export interface AmqpMessagePayload {
+    title: string;
+    message: string;
+    mode: NotificationMode;
+    container?: Container;
+    count?: number;
+    containers?: Container[];
+    rollbackReport?: RollbackReport;
+}
+
+interface AmqpChannel {
+    assertExchange(
+        exchange: string,
+        type: string,
+        options?: { durable?: boolean },
+    ): Promise<unknown>;
+    publish(
+        exchange: string,
+        routingKey: string,
+        content: Buffer,
+        options?: { persistent?: boolean; contentType?: string },
+    ): boolean;
+    close(): Promise<void>;
+}
+
+interface AmqpConnection {
+    on(event: 'error', listener: (err: Error) => void): void;
+    on(event: 'close', listener: () => void): void;
+    createChannel(): Promise<AmqpChannel>;
+    close(): Promise<void>;
+}
 
 /**
  * AMQP / RabbitMQ Trigger implementation
  */
-class Amqp extends Trigger {
+class Amqp extends NotificationTrigger {
+    public configuration: AmqpConfiguration = {};
+    public connection: AmqpConnection | null = null;
+    public channel: AmqpChannel | null = null;
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -29,9 +77,8 @@ class Amqp extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): AmqpConfiguration {
         return {
             ...this.configuration,
             url: Amqp.mask(this.configuration.url),
@@ -40,12 +87,13 @@ class Amqp extends Trigger {
 
     /**
      * Get or create AMQP channel.
-     * @returns {Promise<amqp.Channel>}
      */
-    async getChannel() {
+    async getChannel(): Promise<AmqpChannel> {
         if (!this.connection) {
-            this.connection = await amqp.connect(this.configuration.url);
-            this.connection.on('error', (err) => {
+            this.connection = (await amqp.connect(
+                this.configuration.url!,
+            )) as unknown as AmqpConnection;
+            this.connection.on('error', (err: Error) => {
                 this.log.warn(`AMQP connection error: ${err.message}`);
             });
             this.connection.on('close', () => {
@@ -58,7 +106,7 @@ class Amqp extends Trigger {
             if (this.configuration.exchange) {
                 await this.channel.assertExchange(
                     this.configuration.exchange,
-                    this.configuration.exchangetype,
+                    this.configuration.exchangetype!,
                     { durable: true },
                 );
             }
@@ -66,52 +114,32 @@ class Amqp extends Trigger {
         return this.channel;
     }
 
-    /**
-     * Publish single container update to AMQP broker.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const payload = {
-            title: this.configuration.disabletitle
-                ? ''
-                : this.renderSimpleTitle(container),
-            message: this.renderSimpleBody(container),
-            mode: 'simple',
-            container,
+    protected sendNotification(payload: NotificationPayload): Promise<boolean> {
+        const message: AmqpMessagePayload = {
+            title: payload.title,
+            message: payload.body,
+            mode: payload.mode,
         };
-        return this.publishMessage(payload);
-    }
-
-    /**
-     * Publish batch container updates to AMQP broker.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const payload = {
-            title: this.configuration.disabletitle
-                ? ''
-                : this.renderBatchTitle(containers),
-            message: this.renderBatchBody(containers),
-            mode: 'batch',
-            count: containers.length,
-            containers,
-        };
-        return this.publishMessage(payload);
+        if (payload.mode === 'simple') {
+            message.container = payload.container;
+        } else if (payload.mode === 'batch') {
+            message.count = payload.containers?.length ?? 0;
+            message.containers = payload.containers;
+        } else if (payload.mode === 'rollback') {
+            message.rollbackReport = payload.rollbackReport;
+        }
+        return this.publishMessage(message);
     }
 
     /**
      * Publish payload to exchange and routing key.
-     * @param {Object} message
-     * @returns {Promise<void>}
      */
-    async publishMessage(message) {
+    async publishMessage(message: AmqpMessagePayload): Promise<boolean> {
         const channel = await this.getChannel();
         const content = Buffer.from(JSON.stringify(message));
         return channel.publish(
-            this.configuration.exchange,
-            this.configuration.routingkey,
+            this.configuration.exchange ?? '',
+            this.configuration.routingkey!,
             content,
             {
                 persistent: this.configuration.persistent,
@@ -121,33 +149,9 @@ class Amqp extends Trigger {
     }
 
     /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Publish a rollback report to the AMQP broker.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const payload = {
-            title: this.configuration.disabletitle
-                ? ''
-                : this.renderRollbackTitle(rollbackReport),
-            message: this.renderRollbackBody(rollbackReport),
-            mode: 'rollback',
-            rollbackReport,
-        };
-        return this.publishMessage(payload);
-    }
-
-    /**
      * Cleanup AMQP connection on deregistration.
      */
-    async deregisterComponent() {
+    async deregisterComponent(): Promise<void> {
         try {
             if (this.channel) {
                 await this.channel.close();
@@ -155,8 +159,9 @@ class Amqp extends Trigger {
             if (this.connection) {
                 await this.connection.close();
             }
-        } catch (e) {
-            this.log.debug(`Error closing AMQP connection: ${e.message}`);
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.debug(`Error closing AMQP connection: ${message}`);
         }
     }
 }
