@@ -76,12 +76,24 @@ test.describe('Role-Based Access Control (RBAC)', () => {
     await page.getByRole('button', { name: 'Login' }).click();
     await expect(page).toHaveURL('/');
 
-    // 2. Navigation: Users menu link is NOT visible
+    // 2. Navigation: Admin-only configuration & logs links are NOT visible
     await expect(page.locator('a[href="/configuration/users"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/configuration/triggers"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/configuration/watchers"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/configuration/registries"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/logs"]')).toHaveCount(0);
 
-    // 3. Route Guard: Accessing /configuration/users redirects to /
-    await page.goto('/configuration/users');
-    await expect(page).toHaveURL('http://127.0.0.1:3000/');
+    // 3. Route Guard: Accessing admin-only configuration & logs routes redirects to /
+    for (const restrictedPath of [
+      '/configuration/users',
+      '/configuration/triggers',
+      '/configuration/watchers',
+      '/configuration/registries',
+      '/logs',
+    ]) {
+      await page.goto(restrictedPath);
+      await expect(page).toHaveURL('http://127.0.0.1:3000/');
+    }
 
     // 4. Containers view: "Watch now" button is hidden
     await page.goto('/containers');
@@ -99,17 +111,22 @@ test.describe('Role-Based Access Control (RBAC)', () => {
       }
     }
 
-    // 5. Triggers view: Test buttons are hidden even on a simulatable notification trigger
-    await page.goto('/configuration/triggers');
-    const mockTriggerRow = page.locator('table tbody tr', { hasText: 'mock' }).first();
-    await expect(mockTriggerRow).toBeVisible();
-    await mockTriggerRow.click();
-    const activeDrawer = page.locator('.v-navigation-drawer--temporary.v-navigation-drawer--active');
-    await expect(activeDrawer).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Test', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Test this trigger' })).toHaveCount(0);
+    // 5. Backend API enforcement: Component details, logs, and mutations return 403; trigger list is sanitized
+    const triggerDetailRes = await page.request.get('/api/triggers/mock/example');
+    expect(triggerDetailRes.status()).toBe(403);
 
-    // 6. Backend API enforcement: Direct mutation requests return 403 Forbidden
+    const logStreamRes = await page.request.get('/api/log/stream');
+    expect(logStreamRes.status()).toBe(403);
+
+    const triggersListRes = await page.request.get('/api/triggers');
+    expect(triggersListRes.status()).toBe(200);
+    const triggersList = await triggersListRes.json();
+    expect(Array.isArray(triggersList)).toBe(true);
+    for (const item of triggersList) {
+      const configKeys = Object.keys(item.configuration || {});
+      expect(configKeys.every((key) => key === 'icon')).toBe(true);
+    }
+
     const watchRes = await page.request.post('/api/containers/watch');
     expect(watchRes.status()).toBe(403);
 
@@ -138,40 +155,34 @@ test.describe('Role-Based Access Control (RBAC)', () => {
     await page.getByRole('button', { name: 'Login' }).click();
     await expect(page).toHaveURL('/');
 
-    // 2. Navigation: Users menu link is NOT visible for rw
+    // 2. Navigation: Admin-only configuration & logs links are NOT visible for rw
     await expect(page.locator('a[href="/configuration/users"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/configuration/triggers"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/configuration/watchers"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/configuration/registries"]')).toHaveCount(0);
+    await expect(page.locator('a[href="/logs"]')).toHaveCount(0);
 
-    // 3. Route Guard: Accessing /configuration/users redirects to /
-    await page.goto('/configuration/users');
-    await expect(page).toHaveURL('http://127.0.0.1:3000/');
+    // 3. Route Guard: Accessing admin-only configuration & logs routes redirects to /
+    for (const restrictedPath of [
+      '/configuration/users',
+      '/configuration/triggers',
+      '/logs',
+    ]) {
+      await page.goto(restrictedPath);
+      await expect(page).toHaveURL('http://127.0.0.1:3000/');
+    }
 
     // 4. Containers view: "Watch now" button IS visible
     await page.goto('/containers');
     await expect(page.getByRole('button', { name: 'Watch now' })).toBeVisible();
 
-    // 5. Triggers view: Test trigger buttons ARE visible for notification triggers, hidden for action triggers
-    await page.goto('/configuration/triggers');
-    const activeDrawer = page.locator('.v-navigation-drawer--temporary.v-navigation-drawer--active');
+    // 5. Backend API enforcement: RW cannot inspect component details/logs (403), manage users (403), or simulate action triggers (403), but CAN watch containers (not 403)
+    const triggerDetailRes = await page.request.get('/api/triggers/mock/example');
+    expect(triggerDetailRes.status()).toBe(403);
 
-    const mockTriggerRow = page.locator('table tbody tr', { hasText: 'mock' }).first();
-    await expect(mockTriggerRow).toBeVisible();
-    await mockTriggerRow.click();
-    await expect(activeDrawer).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Test', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Test this trigger' })).toBeVisible();
-    await activeDrawer.locator('button[title="Close details"]').click();
-    await expect(activeDrawer).toHaveCount(0);
+    const logStreamRes = await page.request.get('/api/log/stream');
+    expect(logStreamRes.status()).toBe(403);
 
-    const dockerTriggerRow = page.locator('table tbody tr', { hasText: 'docker' }).first();
-    await expect(dockerTriggerRow).toBeVisible();
-    await dockerTriggerRow.click();
-    await expect(activeDrawer).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Test', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Test this trigger' })).toHaveCount(0);
-    await activeDrawer.locator('button[title="Close details"]').click();
-    await expect(activeDrawer).toHaveCount(0);
-
-    // 6. Backend API enforcement: RW cannot manage users (403) or simulate action triggers (403), but CAN watch containers (not 403)
     const userRes = await page.request.post('/api/users', {
       headers: { 'Content-Type': 'application/json' },
       data: {
