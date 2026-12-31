@@ -1,6 +1,6 @@
 import Command from './command/Command';
 import Docker from './docker/Docker';
-import DockerCompose from './dockercompose/DockerCompose';
+import Dockercompose from './dockercompose/Dockercompose';
 import Http from './http/Http';
 import Apprise from './apprise/Apprise';
 import Gotify from './gotify/Gotify';
@@ -63,8 +63,8 @@ describe('Trigger & Watcher Secret/URL Masking', () => {
         });
     });
 
-    test('DockerCompose inherits hook command masking from Docker', () => {
-        const trigger = new DockerCompose();
+    test('Dockercompose inherits hook command masking from Docker', () => {
+        const trigger = new Dockercompose();
         trigger.configuration = {
             hooks: [
                 {
@@ -77,7 +77,7 @@ describe('Trigger & Watcher Secret/URL Masking', () => {
         const masked = trigger.maskConfiguration();
         expect(masked.hooks[0].command).not.toContain('topsecret');
         expect(masked.hooks[0].command).toBe(
-            DockerCompose.mask('backup.sh --pass=topsecret'),
+            Dockercompose.mask('backup.sh --pass=topsecret'),
         );
     });
 
