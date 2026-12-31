@@ -52,6 +52,7 @@ import {
     hasSensitiveLabels,
     resolveSanitizedLabels,
 } from './labelSanitizer';
+import { startOperation } from '../../../triggers/providers/docker/inFlight';
 export { getTagCandidates } from './tagFilters';
 export { getLookupContainer } from './upstream';
 import * as storeContainer from '../../../store/container';
@@ -2206,6 +2207,8 @@ export class Docker extends Watcher {
         // Dispatch event to notify start watching
         event.emitWatcherStart(this);
 
+        const scan = startOperation();
+
         // List images to watch
         try {
             containers = await this.getContainers();
@@ -2247,6 +2250,7 @@ export class Docker extends Watcher {
         } finally {
             // Dispatch event to notify stop watching
             event.emitWatcherStop(this);
+            scan.done();
         }
     }
 

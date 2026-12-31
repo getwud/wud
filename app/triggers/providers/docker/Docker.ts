@@ -28,6 +28,7 @@ import {
     getSelfContainerId,
     isSelfContainer,
 } from './self';
+import { InFlightOperation, startOperation } from './inFlight';
 import {
     buildHelperNetworkAndHostConfig,
     buildMultiNetworkFallbackPlan,
@@ -1716,6 +1717,28 @@ class Docker extends Trigger {
         container: Container,
         opts: PerformUpdateOptions = {},
     ): Promise<SwapOutcome | undefined> {
+        const enclosing = this.getEnclosingOperation(container);
+        const operation = enclosing ?? startOperation();
+        try {
+            return await this.replaceContainer(container, opts, operation);
+        } finally {
+            if (!enclosing) {
+                operation.done();
+            }
+        }
+    }
+
+    protected getEnclosingOperation(
+        _container: Container,
+    ): InFlightOperation | undefined {
+        return undefined;
+    }
+
+    private async replaceContainer(
+        container: Container,
+        opts: PerformUpdateOptions,
+        operation: InFlightOperation,
+    ): Promise<SwapOutcome | undefined> {
         // Child logger for the container to process
         const logContainer = this.log.child({ container: fullName(container) });
         const recreateOnly = opts.recreateOnly === true;
@@ -1922,6 +1945,7 @@ class Docker extends Trigger {
             // Let Docker assign the replacement a fresh hostname rather than
             // inheriting this container's id.
             delete containerToCreateInspect.Hostname;
+            await operation.waitForOthers();
             await this.spawnSelfUpdateHelper(
                 dockerApi,
                 watcher,

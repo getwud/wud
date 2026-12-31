@@ -5422,3 +5422,116 @@ describe('Network mode service dependencies (#1650)', () => {
         });
     });
 });
+
+describe('self-update ordering', () => {
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    const setup = (order: string[]) => {
+        const trigger = new Dockercompose();
+        trigger.log = log;
+        trigger.configuration = { selfupdate: true } as any;
+        jest.spyOn(fs, 'access').mockResolvedValue(undefined);
+        jest.spyOn(trigger, 'getWatcher').mockReturnValue({
+            dockerApi: { modem: { socketPath: '/var/run/docker.sock' } },
+        } as any);
+        jest.spyOn(trigger, 'verifyContainerLabels').mockImplementation(
+            async (container: any) => ({ container }) as any,
+        );
+        jest.spyOn(trigger, 'getComposeFileForContainer').mockImplementation(
+            (container: any) => `/${container.name}.yml`,
+        );
+        jest.spyOn(
+            trigger,
+            'resolveComposeFileWithIncludes',
+        ).mockImplementation(async (file: any) => file);
+        jest.spyOn(
+            Docker.prototype as any,
+            'replaceContainer',
+        ).mockImplementation(async function (
+            container: any,
+            _opts: any,
+            operation: any,
+        ) {
+            if (container.name === 'wud') {
+                await operation.waitForOthers();
+            }
+            order.push(container.name);
+        });
+        return trigger;
+    };
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    test('should replace WUD after the later compose files', async () => {
+        const order: string[] = [];
+        const trigger = setup(order);
+        jest.spyOn(trigger, 'getComposeFileAsObject').mockImplementation(
+            async (file: any) => {
+                const name = file.slice(1, -4);
+                return { services: { [name]: { image: `${name}:1.0.0` } } };
+            },
+        );
+        jest.spyOn(trigger, 'resolveSelfContainerIdFor').mockImplementation(
+            async () => 'wud-id',
+        );
+        jest.spyOn(
+            trigger,
+            'mapCurrentVersionToUpdateVersion',
+        ).mockImplementation(
+            (_compose: any, container: any) =>
+                ({
+                    service: container.name,
+                    current: `${container.name}:1.0.0`,
+                    update: `${container.name}:2.0.0`,
+                }) as any,
+        );
+        jest.spyOn(trigger, 'getComposeFile').mockResolvedValue('' as any);
+        jest.spyOn(trigger, 'writeComposeFile').mockResolvedValue(undefined);
+
+        await trigger.triggerBatch(
+            ['wud', 'sibling'].map((name) => ({
+                id: `${name}-id`,
+                name,
+                watcher: 'test',
+                updateAvailable: true,
+                updateKind: { kind: 'tag', remoteValue: '2.0.0' },
+                image: {
+                    name,
+                    registry: { name: 'hub' },
+                    tag: { value: '1.0.0' },
+                },
+                labels: { 'com.docker.compose.service': name },
+            })),
+        );
+
+        expect(order).toEqual(['sibling', 'wud']);
+    });
+
+    test('should hold another self-update while a stack is being processed', async () => {
+        const order: string[] = [];
+        const trigger = setup(order);
+        let finishStack: () => void = () => {};
+        jest.spyOn(trigger, 'processComposeFile').mockImplementation(
+            () =>
+                new Promise<void>((resolve) => {
+                    finishStack = () => {
+                        order.push('stack');
+                        resolve();
+                    };
+                }),
+        );
+
+        const batch = trigger.triggerBatch([
+            { name: 'sibling', updateAvailable: true },
+        ] as any);
+        const selfUpdate = trigger.performUpdate({ name: 'wud' } as any);
+        await settle();
+        expect(order).toEqual([]);
+
+        finishStack();
+        await Promise.all([batch, selfUpdate]);
+        expect(order).toEqual(['stack', 'wud']);
+    });
+});
