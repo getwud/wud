@@ -149,6 +149,21 @@ describe('ContainerUpdate', () => {
       expect(available.text()).not.toContain('Built');
       available.unmount();
     });
+
+    it('places the copy buttons in the row titles, not in the truncated values', () => {
+      const available = mountAvailable(mockResult);
+      const titles = available
+        .findAll('.v-list-item-title')
+        .map((title) => title.text())
+        .filter((text) => text.includes('Copy to clipboard'));
+      expect(titles).toHaveLength(2);
+      expect(titles[0]).toContain('Tag');
+      expect(titles[1]).toContain('Digest');
+      available.findAll('.v-list-item-subtitle').forEach((value) => {
+        expect(value.text()).not.toContain('Copy to clipboard');
+      });
+      available.unmount();
+    });
   });
 
   it('computes correct update type', () => {
