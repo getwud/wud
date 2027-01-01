@@ -67,6 +67,12 @@ interface HassNamedSensor {
     options?: HassDiscoveryOptions;
 }
 
+interface HassCountSensorGroup {
+    totalCount: HassNamedSensor;
+    updateCount: HassNamedSensor;
+    updateStatus: HassNamedSensor;
+}
+
 interface HassSensorUpdate {
     sensor: HassSensor;
     value: HassSensorValue;
@@ -450,75 +456,100 @@ class Hass {
         }
     }
 
-    async updateContainerSensors(container: Container) {
-        const sensors: Record<
-            | 'totalCount'
-            | 'totalUpdateCount'
-            | 'totalUpdateStatus'
-            | 'updatesSummary'
-            | 'watcherTotalCount'
-            | 'watcherUpdateCount'
-            | 'watcherUpdateStatus',
-            HassNamedSensor
-        > = {
+    private buildCountSensorGroup(
+        baseTopic: string,
+        namePrefix: string,
+    ): HassCountSensorGroup {
+        return {
             totalCount: {
                 sensor: {
                     kind: 'sensor',
-                    topic: `${this.configuration.topic}/total_count`,
+                    topic: `${baseTopic}/total_count`,
                 },
-                name: 'Total container count',
+                name: `${namePrefix} container count`,
             },
-            totalUpdateCount: {
+            updateCount: {
                 sensor: {
                     kind: 'sensor',
-                    topic: `${this.configuration.topic}/update_count`,
+                    topic: `${baseTopic}/update_count`,
                 },
-                name: 'Total container update count',
+                name: `${namePrefix} container update count`,
             },
-            totalUpdateStatus: {
+            updateStatus: {
                 sensor: {
                     kind: 'binary_sensor',
-                    topic: `${this.configuration.topic}/update_status`,
+                    topic: `${baseTopic}/update_status`,
                 },
-                name: 'Total container update status',
+                name: `${namePrefix} container update status`,
                 options: HASS_BOOLEAN_OPTIONS,
             },
-            updatesSummary: {
-                sensor: {
-                    kind: 'sensor',
-                    topic: `${this.configuration.topic}/updates`,
-                },
-                name: 'updates',
-                icon: sanitizeIcon('mdi:package-up'),
-                options: {
-                    default_entity_id: `sensor.${this.configuration.hass.deviceid}_updates`,
-                    state_topic: `${this.configuration.topic}/update_count`,
-                    json_attributes_topic: `${this.configuration.topic}/updates`,
-                    json_attributes_template:
-                        "{{ {'updates': value_json} | tojson }}",
-                },
+        };
+    }
+
+    private getCountSensorGroupList(
+        group: HassCountSensorGroup,
+    ): HassNamedSensor[] {
+        return [group.totalCount, group.updateCount, group.updateStatus];
+    }
+
+    private async publishCountSensorGroupDiscovery(
+        group: HassCountSensorGroup,
+        watcherName?: string,
+    ) {
+        await this.publishDiscoveryMessages(
+            this.getCountSensorGroupList(group).map(
+                ({ sensor, name, options }) => ({
+                    ...sensor,
+                    name,
+                    options,
+                    ...(watcherName ? { watcherName } : {}),
+                }),
+            ),
+        );
+    }
+
+    private async removeCountSensorGroup(group: HassCountSensorGroup) {
+        for (const { sensor } of this.getCountSensorGroupList(group)) {
+            await this.removeSensor({
+                discoveryTopic: this.getDiscoveryTopic(sensor),
+            });
+        }
+    }
+
+    private buildCountSensorUpdates(
+        group: HassCountSensorGroup,
+        totalCount: number,
+        updateCount: number,
+    ): HassSensorUpdate[] {
+        return [
+            { sensor: group.totalCount.sensor, value: totalCount },
+            { sensor: group.updateCount.sensor, value: updateCount },
+            { sensor: group.updateStatus.sensor, value: updateCount > 0 },
+        ];
+    }
+
+    async updateContainerSensors(container: Container) {
+        const globalGroup = this.buildCountSensorGroup(
+            this.configuration.topic,
+            'Total',
+        );
+        const watcherGroup = this.buildCountSensorGroup(
+            `${this.configuration.topic}/${container.watcher}`,
+            `Watcher ${container.watcher}`,
+        );
+        const updatesSummary: HassNamedSensor = {
+            sensor: {
+                kind: 'sensor',
+                topic: `${this.configuration.topic}/updates`,
             },
-            watcherTotalCount: {
-                sensor: {
-                    kind: 'sensor',
-                    topic: `${this.configuration.topic}/${container.watcher}/total_count`,
-                },
-                name: `Watcher ${container.watcher} container count`,
-            },
-            watcherUpdateCount: {
-                sensor: {
-                    kind: 'sensor',
-                    topic: `${this.configuration.topic}/${container.watcher}/update_count`,
-                },
-                name: `Watcher ${container.watcher} container update count`,
-            },
-            watcherUpdateStatus: {
-                sensor: {
-                    kind: 'binary_sensor',
-                    topic: `${this.configuration.topic}/${container.watcher}/update_status`,
-                },
-                name: `Watcher ${container.watcher} container update status`,
-                options: HASS_BOOLEAN_OPTIONS,
+            name: 'updates',
+            icon: sanitizeIcon('mdi:package-up'),
+            options: {
+                default_entity_id: `sensor.${this.configuration.hass.deviceid}_updates`,
+                state_topic: `${this.configuration.topic}/update_count`,
+                json_attributes_topic: `${this.configuration.topic}/updates`,
+                json_attributes_template:
+                    "{{ {'updates': value_json} | tojson }}",
             },
         };
 
@@ -526,58 +557,26 @@ class Hass {
 
         // Publish discovery messages
         if (this.configuration.hass.discovery) {
-            const globalSensors = [
-                sensors.totalCount,
-                sensors.totalUpdateCount,
-                sensors.totalUpdateStatus,
-            ].map(({ sensor, name, options }) => ({
-                ...sensor,
-                name,
-                options,
-            }));
-
-            await this.publishDiscoveryMessages(globalSensors);
+            await this.publishCountSensorGroupDiscovery(globalGroup);
 
             if (isSummary) {
-                await this.publishDiscoveryMessage({
-                    discoveryTopic: this.getDiscoveryTopic(
-                        sensors.updatesSummary.sensor,
-                    ),
-                    stateTopic: sensors.updatesSummary.sensor.topic,
-                    kind: sensors.updatesSummary.sensor.kind,
-                    name: sensors.updatesSummary.name,
-                    icon: sensors.updatesSummary.icon,
-                    options: sensors.updatesSummary.options,
-                });
+                await this.publishDiscoveryMessages([
+                    {
+                        ...updatesSummary.sensor,
+                        name: updatesSummary.name,
+                        icon: updatesSummary.icon,
+                        options: updatesSummary.options,
+                    },
+                ]);
 
                 if (container?.watcher) {
-                    for (const sensor of [
-                        sensors.watcherTotalCount,
-                        sensors.watcherUpdateCount,
-                        sensors.watcherUpdateStatus,
-                    ]) {
-                        await this.removeSensor({
-                            discoveryTopic: this.getDiscoveryTopic(
-                                sensor.sensor,
-                            ),
-                        });
-                    }
+                    await this.removeCountSensorGroup(watcherGroup);
                 }
-            } else {
-                if (container?.watcher) {
-                    const watcherSensors = [
-                        sensors.watcherTotalCount,
-                        sensors.watcherUpdateCount,
-                        sensors.watcherUpdateStatus,
-                    ].map(({ sensor, name, options }) => ({
-                        ...sensor,
-                        name,
-                        options,
-                        watcherName: container.watcher,
-                    }));
-
-                    await this.publishDiscoveryMessages(watcherSensors);
-                }
+            } else if (container?.watcher) {
+                await this.publishCountSensorGroupDiscovery(
+                    watcherGroup,
+                    container.watcher,
+                );
             }
         }
 
@@ -588,19 +587,14 @@ class Hass {
                 updateAvailable: true,
             }) || []
         ).length;
+        const globalUpdates = this.buildCountSensorUpdates(
+            globalGroup,
+            totalCount,
+            updateCount,
+        );
 
         if (isSummary) {
-            await this.updateSensors([
-                { sensor: sensors.totalCount.sensor, value: totalCount },
-                {
-                    sensor: sensors.totalUpdateCount.sensor,
-                    value: updateCount,
-                },
-                {
-                    sensor: sensors.totalUpdateStatus.sensor,
-                    value: updateCount > 0,
-                },
-            ]);
+            await this.updateSensors(globalUpdates);
             await this.publishSummaryUpdates();
         } else {
             const watcherTotalCount = (
@@ -616,40 +610,17 @@ class Hass {
             ).length;
 
             await this.updateSensors([
-                { sensor: sensors.totalCount.sensor, value: totalCount },
-                {
-                    sensor: sensors.totalUpdateCount.sensor,
-                    value: updateCount,
-                },
-                {
-                    sensor: sensors.totalUpdateStatus.sensor,
-                    value: updateCount > 0,
-                },
-                {
-                    sensor: sensors.watcherTotalCount.sensor,
-                    value: watcherTotalCount,
-                },
-                {
-                    sensor: sensors.watcherUpdateCount.sensor,
-                    value: watcherUpdateCount,
-                },
-                {
-                    sensor: sensors.watcherUpdateStatus.sensor,
-                    value: watcherUpdateCount > 0,
-                },
+                ...globalUpdates,
+                ...this.buildCountSensorUpdates(
+                    watcherGroup,
+                    watcherTotalCount,
+                    watcherUpdateCount,
+                ),
             ]);
 
             // Delete watcher sensors when watcher does not exist anymore
             if (watcherTotalCount === 0 && this.configuration.hass.discovery) {
-                for (const sensor of [
-                    sensors.watcherTotalCount,
-                    sensors.watcherUpdateCount,
-                    sensors.watcherUpdateStatus,
-                ]) {
-                    await this.removeSensor({
-                        discoveryTopic: this.getDiscoveryTopic(sensor.sensor),
-                    });
-                }
+                await this.removeCountSensorGroup(watcherGroup);
             }
         }
     }

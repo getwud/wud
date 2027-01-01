@@ -471,6 +471,56 @@ export function createPullProgressLogger(
     };
 }
 
+export interface SettledContainerFailure {
+    container: Container;
+    result: PromiseRejectedResult;
+}
+
+/**
+ * Collect rejected entries from a `Promise.allSettled` batch result alongside
+ * their corresponding containers.
+ */
+export function collectSettledFailures(
+    containers: Container[],
+    results: PromiseSettledResult<unknown>[],
+): SettledContainerFailure[] {
+    const failures: SettledContainerFailure[] = [];
+    for (let index = 0; index < results.length; index++) {
+        const result = results[index];
+        if (result.status === 'rejected') {
+            failures.push({ result, container: containers[index] });
+        }
+    }
+    return failures;
+}
+
+/**
+ * Throw when a multi-container batch/wave has failures.
+ *
+ * - 0 failures: returns without throwing.
+ * - 1 failure: rethrows the original rejection reason as-is.
+ * - 2+ failures: throws an Error formatted as
+ *   `<count> <summary> (<name>: <message>; ...)`.
+ */
+export function throwAggregatedFailures(
+    failures: SettledContainerFailure[],
+    summary: string,
+): void {
+    if (failures.length === 0) {
+        return;
+    }
+    if (failures.length === 1) {
+        throw failures[0].result.reason;
+    }
+    const details = failures
+        .map(
+            ({ container, result }) =>
+                `${container.name}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+        )
+        .join('; ');
+    throw new Error(`${failures.length} ${summary} (${details})`);
+}
+
 export interface DockerConfiguration extends TriggerConfiguration {
     prune?: boolean;
     dryrun?: boolean;
@@ -2809,10 +2859,7 @@ class Docker extends Trigger {
                 .map((container) => container.id),
         );
         const replacedIds = new Map<string, string>();
-        const failures: Array<{
-            result: PromiseRejectedResult;
-            container: Container;
-        }> = [];
+        const failures: SettledContainerFailure[] = [];
 
         // Let every sibling in a wave finish (success or failure) before
         // reporting, so a partial failure never leaves other updates orphaned.
@@ -2848,28 +2895,10 @@ class Docker extends Trigger {
                     });
                 }),
             );
-            for (let index = 0; index < results.length; index++) {
-                const result = results[index];
-                if (result.status === 'rejected') {
-                    failures.push({ result, container: wave[index] });
-                }
-            }
+            failures.push(...collectSettledFailures(wave, results));
         }
 
-        if (failures.length === 1) {
-            throw failures[0].result.reason;
-        }
-        if (failures.length > 1) {
-            const details = failures
-                .map(
-                    ({ container, result }) =>
-                        `${container.name}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
-                )
-                .join('; ');
-            throw new Error(
-                `${failures.length} container updates failed (${details})`,
-            );
-        }
+        throwAggregatedFailures(failures, 'container updates failed');
     }
 }
 

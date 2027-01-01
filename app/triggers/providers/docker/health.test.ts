@@ -2,6 +2,7 @@
 import {
     HealthVerdict,
     buildSampleSchedule,
+    evaluateHealthGate,
     smokeTest,
     waitForHealthy,
 } from './health';
@@ -198,6 +199,61 @@ describe('smokeTest', () => {
         };
         expect(
             await smokeTest(container, { grace: 20, interval: 20 }, log),
+        ).toEqual('crashed');
+    });
+});
+
+describe('evaluateHealthGate', () => {
+    test('should return waitForHealthy verdict directly when HEALTHCHECK is present', async () => {
+        const container = {
+            inspect: () =>
+                Promise.resolve({
+                    State: { Running: true, Health: { Status: 'unhealthy' } },
+                }),
+        };
+        expect(
+            await evaluateHealthGate(
+                container,
+                { window: 5000, interval: 10, grace: 20 },
+                log,
+            ),
+        ).toEqual('unhealthy');
+    });
+
+    test('should fall back to smokeTest when container has no HEALTHCHECK', async () => {
+        let call = 0;
+        const container = {
+            inspect: () => {
+                call += 1;
+                return Promise.resolve({ State: { Running: true } });
+            },
+        };
+        expect(
+            await evaluateHealthGate(
+                container,
+                { window: 5000, interval: 10, grace: 20 },
+                log,
+            ),
+        ).toEqual('healthy');
+        expect(call).toBeGreaterThanOrEqual(3);
+    });
+
+    test('should return crashed when smokeTest fallback observes exit', async () => {
+        let call = 0;
+        const container = {
+            inspect: () => {
+                call += 1;
+                // First call (waitForHealthy): running without health -> no-healthcheck
+                // Second call (smokeTest): exited -> crashed
+                return Promise.resolve({ State: { Running: call === 1 } });
+            },
+        };
+        expect(
+            await evaluateHealthGate(
+                container,
+                { window: 5000, interval: 10, grace: 20 },
+                log,
+            ),
         ).toEqual('crashed');
     });
 });
