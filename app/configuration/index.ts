@@ -38,6 +38,14 @@ function setNestedValue(
 
 const VAR_FILE_SUFFIX = '__FILE';
 
+function validateConfigSchema<T>(schema: joi.Schema<T>, raw: unknown): T {
+    const validation = schema.validate(raw);
+    if (validation.error) {
+        throw validation.error;
+    }
+    return validation.value;
+}
+
 /*
  * Get a prop by path from environment variables.
  * @param prop
@@ -207,11 +215,7 @@ export function getRegistryDefaults(): boolean | string[] {
         .default(true)
         .label('WUD_REGISTRY_DEFAULTS');
 
-    const validation = defaultsSchema.validate(defaults);
-    if (validation.error) {
-        throw validation.error;
-    }
-    return validation.value;
+    return validateConfigSchema(defaultsSchema, defaults);
 }
 
 /**
@@ -287,17 +291,14 @@ export function getServerConfiguration() {
             }),
     });
 
-    // Validate Configuration
-    const configurationToValidate = configurationSchema.validate(
+    const validated = validateConfigSchema(
+        configurationSchema,
         configurationFromEnv || {},
     );
-    if (configurationToValidate.error) {
-        throw configurationToValidate.error;
+    if (validated.ui?.itemsperpage === 'all') {
+        validated.ui.itemsperpage = -1;
     }
-    if (configurationToValidate.value.ui?.itemsperpage === 'all') {
-        configurationToValidate.value.ui.itemsperpage = -1;
-    }
-    return configurationToValidate.value;
+    return validated;
 }
 
 /**
@@ -310,14 +311,10 @@ export function getPrometheusConfiguration() {
         auth: joi.boolean().default(true),
     });
 
-    // Validate Configuration
-    const configurationToValidate = configurationSchema.validate(
+    return validateConfigSchema(
+        configurationSchema,
         configurationFromEnv || {},
     );
-    if (configurationToValidate.error) {
-        throw configurationToValidate.error;
-    }
-    return configurationToValidate.value;
 }
 
 export type McpMode = 'readonly' | 'manage' | 'full';
@@ -351,15 +348,13 @@ export function getMcpConfiguration(): McpConfiguration {
         allowedorigins: joi.string().allow('').optional(),
     });
 
-    const validation = configurationSchema.validate(configurationFromEnv || {});
-    if (validation.error) {
-        throw validation.error;
-    }
+    const validated = validateConfigSchema(
+        configurationSchema,
+        configurationFromEnv || {},
+    );
 
     const rawOrigins =
-        validation.value.allowed?.origins ??
-        validation.value.allowedorigins ??
-        '';
+        validated.allowed?.origins ?? validated.allowedorigins ?? '';
     const allowedOrigins =
         typeof rawOrigins === 'string' && rawOrigins.trim() !== ''
             ? [
@@ -373,9 +368,9 @@ export function getMcpConfiguration(): McpConfiguration {
             : [];
 
     return {
-        enabled: validation.value.enabled,
-        mode: validation.value.mode,
-        ratelimit: validation.value.ratelimit,
+        enabled: validated.enabled,
+        mode: validated.mode,
+        ratelimit: validated.ratelimit,
         allowedOrigins,
     };
 }
