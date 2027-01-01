@@ -155,11 +155,49 @@ describe('MCP auth', () => {
             expect(next).toHaveBeenCalledTimes(1);
         });
 
+        test('allows mixed-case Origin header matching lowercase allowlist entry', () => {
+            const next = jest.fn();
+            const res = createMockRes();
+            validateOrigin(['https://app.example.com'])(
+                createOriginReq('HTTPS://App.Example.COM/'),
+                res,
+                next,
+            );
+            expect(next).toHaveBeenCalledTimes(1);
+        });
+
+        test('allows lowercase Origin header matching mixed-case allowlist entry', () => {
+            const next = jest.fn();
+            const res = createMockRes();
+            validateOrigin(['HTTPS://App.Example.COM/'])(
+                createOriginReq('https://app.example.com'),
+                res,
+                next,
+            );
+            expect(next).toHaveBeenCalledTimes(1);
+        });
+
         test('rejects disallowed cross-origin request with 403', () => {
             const next = jest.fn();
             const res = createMockRes();
             validateOrigin(['https://app.example.com'])(
                 createOriginReq('https://other.example.com'),
+                res,
+                next,
+            );
+            expect(next).not.toHaveBeenCalled();
+            expect(res.statusCode).toBe(403);
+            expect(JSON.parse(res.body)).toEqual({
+                error: 'Forbidden',
+                message: 'Origin not allowed',
+            });
+        });
+
+        test('rejects non-matching mixed-case origin with 403', () => {
+            const next = jest.fn();
+            const res = createMockRes();
+            validateOrigin(['HTTPS://App.Example.COM'])(
+                createOriginReq('HTTPS://Other.Example.COM'),
                 res,
                 next,
             );
