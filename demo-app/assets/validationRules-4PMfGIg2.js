@@ -1,0 +1,1 @@
+function e(e=`Required field`){return t=>!!t||e}function t(e=6,t=`Minimum ${e} characters`){return n=>!n||n.length>=e||t}export{e as n,t};
