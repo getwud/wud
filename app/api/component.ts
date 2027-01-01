@@ -1,15 +1,50 @@
-// @ts-nocheck
-import express from 'express';
+import express, { Request, Response, Router } from 'express';
 import nocache from './nocache';
 import { isAdminRequest, requireRole } from './rbac';
 import * as registry from '../registry';
+import Component, { ComponentConfiguration } from '../registry/Component';
+import { Container } from '../model/container';
+import { UserRole } from '../store/user';
 import { getAssociatedTriggerIds } from '../triggers/associatedTriggers';
+
+export type ComponentKind = keyof registry.RegistryState;
+
+export interface ComponentItemOptions {
+    omitConfigurationWhenExcluded?: boolean;
+    includeMutating?: boolean;
+    kind?: ComponentKind;
+}
+
+export interface ComponentInitOptions {
+    adminOnlyList?: boolean;
+}
+
+export interface ComponentItem {
+    id: string;
+    type: string;
+    name: string;
+    configuration?: ComponentConfiguration;
+    supportsSimulation?: boolean;
+    supportsBatch?: boolean;
+    isMutating?: boolean;
+}
+
+export type ComponentLike = Pick<
+    Component,
+    'type' | 'name' | 'configuration' | 'maskConfiguration'
+> & {
+    supportsSimulation?: () => boolean;
+    supportsBatch?: () => boolean;
+    isMutating?: () => boolean;
+};
 
 /**
  * Extract only safe non-secret display fields from a component configuration
  * for non-admin callers.
  */
-function getSanitizedConfiguration(component) {
+function getSanitizedConfiguration(
+    component: ComponentLike,
+): ComponentConfiguration {
     const rawConfig = component.configuration;
     if (rawConfig && typeof rawConfig.icon === 'string' && rawConfig.icon) {
         return { icon: rawConfig.icon };
@@ -19,20 +54,14 @@ function getSanitizedConfiguration(component) {
 
 /**
  * Map a Component to a displayable (api/ui) item.
- * @param key
- * @param component
- * @param includeConfiguration
- * @param kind
- * @param options
- * @returns {{id: *}}
  */
 function mapComponentToItem(
-    key,
-    component,
+    key: string,
+    component: ComponentLike,
     includeConfiguration = true,
-    kind = undefined,
-    options = {},
-) {
+    kind?: ComponentKind,
+    options: ComponentItemOptions = {},
+): ComponentItem {
     const isTrigger = kind === 'trigger';
     const configurationEntry = includeConfiguration
         ? { configuration: component.maskConfiguration() }
@@ -68,23 +97,18 @@ function mapComponentToItem(
 
 /**
  * Return a list instead of a map.
- * @param components
- * @param includeConfiguration
- * @param kind
- * @param options
- * @returns {{id: string}[]}
  */
 export function mapComponentsToList(
-    components,
+    components: Record<string, ComponentLike> | undefined,
     includeConfiguration = true,
-    kind = undefined,
-    options = {},
-) {
+    kind?: ComponentKind,
+    options: ComponentItemOptions = {},
+): ComponentItem[] {
     return Object.keys(components || {})
         .map((key) =>
             mapComponentToItem(
                 key,
-                components[key],
+                (components || {})[key],
                 includeConfiguration,
                 kind,
                 options,
@@ -99,15 +123,12 @@ export function mapComponentsToList(
 /**
  * Return formatted triggers associated with a container, applying any
  * per-container threshold override from `wud.trigger.include`.
- * @param container
- * @param includeConfiguration
- * @param options
  */
 export function getAssociatedTriggersForContainer(
-    container,
+    container: Container,
     includeConfiguration = true,
-    options = {},
-) {
+    options: ComponentItemOptions = {},
+): ComponentItem[] {
     const associatedTriggerIds = getAssociatedTriggerIds(container);
     return mapComponentsToList(
         registry.getState().trigger || {},
@@ -133,11 +154,8 @@ export function getAssociatedTriggersForContainer(
 
 /**
  * Get all components.
- * @param req
- * @param res
- * @param kind
  */
-export function getAll(req, res, kind) {
+export function getAll(req: Request, res: Response, kind: ComponentKind): void {
     const includeConfiguration = isAdminRequest(req);
     res.status(200).json(
         mapComponentsToList(
@@ -150,14 +168,16 @@ export function getAll(req, res, kind) {
 
 /**
  * Get a component by id.
- * @param req
- * @param res
- * @param kind
  */
-export function getById(req, res, kind) {
+export function getById(
+    req: Request,
+    res: Response,
+    kind: ComponentKind,
+): void {
     const { type, name } = req.params;
     const id = `${type}.${name}`;
-    const components = registry.getState()[kind] || {};
+    const components: Record<string, ComponentLike> =
+        registry.getState()[kind] || {};
     const component = components[id];
     if (component) {
         res.status(200).json(mapComponentToItem(id, component, true, kind));
@@ -168,19 +188,25 @@ export function getById(req, res, kind) {
 
 /**
  * Init the component router.
- * @param kind
- * @param options
- * @returns {*|Router}
  */
-export function init(kind, options = {}) {
+export function init(
+    kind: ComponentKind,
+    options: ComponentInitOptions = {},
+): Router {
     const router = express.Router();
     router.use(nocache());
-    const listRoles = options.adminOnlyList ? ['admin'] : ['admin', 'rw', 'ro'];
-    router.get('/', requireRole(listRoles, 'read'), (req, res) =>
-        getAll(req, res, kind),
+    const listRoles: UserRole[] = options.adminOnlyList
+        ? ['admin']
+        : ['admin', 'rw', 'ro'];
+    router.get(
+        '/',
+        requireRole(listRoles, 'read'),
+        (req: Request, res: Response) => getAll(req, res, kind),
     );
-    router.get('/:type/:name', requireRole(['admin'], 'read'), (req, res) =>
-        getById(req, res, kind),
+    router.get(
+        '/:type/:name',
+        requireRole(['admin'], 'read'),
+        (req: Request, res: Response) => getById(req, res, kind),
     );
     return router;
 }

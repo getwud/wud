@@ -1,12 +1,11 @@
-// @ts-nocheck
 import fs from 'fs';
 import path from 'path';
-import express from 'express';
+import express, { Request, Response, Router } from 'express';
 import { getServerConfiguration } from '../configuration';
 
 const indexHtmlPath = path.join(__dirname, '..', '..', 'ui', 'index.html');
 
-function serveIndex(res) {
+function serveIndex(res: Response): void {
     const basePath = getServerConfiguration().basepath;
     const baseHref = basePath.endsWith('/') ? basePath : `${basePath}/`;
     const html = fs.readFileSync(indexHtmlPath, 'utf-8');
@@ -21,9 +20,8 @@ function serveIndex(res) {
 
 /**
  * Init the UI router.
- * @returns {*|Router}
  */
-export function init() {
+export function init(): Router {
     const router = express.Router();
     const uiDir = path.join(__dirname, '..', '..', 'ui');
     router.use(express.static(uiDir, { index: false }));
@@ -34,7 +32,7 @@ export function init() {
     router.use('/{*splat}/fonts', express.static(path.join(uiDir, 'fonts')));
 
     // Redirect all 404 to index.html (for vue history mode)
-    router.get('/{*splat}', (req, res) => {
+    router.get('/{*splat}', (_req: Request, res: Response) => {
         serveIndex(res);
     });
     return router;

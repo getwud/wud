@@ -1,18 +1,17 @@
-// @ts-nocheck
+import { Request, Response, Router } from 'express';
 import * as component from './component';
 
-export function getAuthentications(req, res) {
-    return component.getAll(req, res, 'authentication');
+export function getAuthentications(req: Request, res: Response): void {
+    component.getAll(req, res, 'authentication');
 }
 
-export function getAuthentication(req, res) {
-    return component.getById(req, res, 'authentication');
+export function getAuthentication(req: Request, res: Response): void {
+    component.getById(req, res, 'authentication');
 }
 
 /**
  * Init Router.
- * @returns {*}
  */
-export function init() {
+export function init(): Router {
     return component.init('authentication', { adminOnlyList: true });
 }

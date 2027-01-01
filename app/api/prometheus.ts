@@ -1,5 +1,4 @@
-// @ts-nocheck
-import express from 'express';
+import express, { Request, Response, Router } from 'express';
 import nocache from './nocache';
 import { output } from '../prometheus';
 import { requireAuthentication } from './auth';
@@ -8,10 +7,8 @@ import { getPrometheusConfiguration } from '../configuration';
 
 /**
  * Return Prometheus Metrics as String.
- * @param req
- * @param res
  */
-async function outputMetrics(req, res) {
+async function outputMetrics(_req: Request, res: Response): Promise<void> {
     res.status(200)
         .type('text')
         .send(await output());
@@ -19,9 +16,8 @@ async function outputMetrics(req, res) {
 
 /**
  * Init Router.
- * @returns {*}
  */
-export function init() {
+export function init(): Router {
     const router = express.Router();
     router.use(nocache());
 

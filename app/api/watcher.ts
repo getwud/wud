@@ -1,18 +1,17 @@
-// @ts-nocheck
+import { Request, Response, Router } from 'express';
 import * as component from './component';
 
-export function getWatchers(req, res) {
-    return component.getAll(req, res, 'watcher');
+export function getWatchers(req: Request, res: Response): void {
+    component.getAll(req, res, 'watcher');
 }
 
-export function getWatcher(req, res) {
-    return component.getById(req, res, 'watcher');
+export function getWatcher(req: Request, res: Response): void {
+    component.getById(req, res, 'watcher');
 }
 
 /**
  * Init Router.
- * @returns {*}
  */
-export function init() {
+export function init(): Router {
     return component.init('watcher');
 }

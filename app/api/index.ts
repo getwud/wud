@@ -1,10 +1,9 @@
-// @ts-nocheck
 import fs from 'fs';
+import http from 'http';
 import https from 'https';
 import express from 'express';
 import cors from 'cors';
 import logger from '../log';
-const log = logger.child({ component: 'api' });
 import * as auth from './auth';
 import * as apiRouter from './api';
 import * as uiRouter from './ui';
@@ -13,15 +12,20 @@ import * as healthRouter from './health';
 import * as mcpRouter from '../mcp/router';
 import { getMcpConfiguration, getServerConfiguration } from '../configuration';
 
+const log = logger.child({ component: 'api' });
+
 const configuration = getServerConfiguration();
 
-let server;
+let server: http.Server | https.Server | undefined;
+
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * Init Http API.
- * @returns {Promise<void>}
  */
-export async function init() {
+export async function init(): Promise<void> {
     // Start API if enabled
     if (configuration.enabled) {
         log.debug(
@@ -35,7 +39,7 @@ export async function init() {
         app.set('trust proxy', true);
 
         // Replace undefined values by null to prevent them from being removed from json responses
-        app.set('json replacer', (key, value) =>
+        app.set('json replacer', (_key: string, value: unknown) =>
             value === undefined ? null : value,
         );
 
@@ -70,8 +74,8 @@ export async function init() {
         const mcpConfiguration =
             typeof getMcpConfiguration === 'function'
                 ? getMcpConfiguration()
-                : { enabled: false };
-        if (mcpConfiguration.enabled) {
+                : undefined;
+        if (mcpConfiguration?.enabled) {
             log.info(
                 `Embedded MCP server enabled at /mcp (mode=${mcpConfiguration.mode}, ratelimit=${mcpConfiguration.ratelimit}/min)`,
             );
@@ -82,21 +86,21 @@ export async function init() {
         app.use('/', uiRouter.init());
 
         if (configuration.tls.enabled) {
-            let serverKey;
-            let serverCert;
+            let serverKey: Buffer;
+            let serverCert: Buffer;
             try {
                 serverKey = fs.readFileSync(configuration.tls.key);
-            } catch (e) {
+            } catch (e: unknown) {
                 log.error(
-                    `Unable to read the key file under ${configuration.tls.key} (${e.message})`,
+                    `Unable to read the key file under ${configuration.tls.key} (${getErrorMessage(e)})`,
                 );
                 throw e;
             }
             try {
                 serverCert = fs.readFileSync(configuration.tls.cert);
-            } catch (e) {
+            } catch (e: unknown) {
                 log.error(
-                    `Unable to read the cert file under ${configuration.tls.cert} (${e.message})`,
+                    `Unable to read the cert file under ${configuration.tls.cert} (${getErrorMessage(e)})`,
                 );
                 throw e;
             }
@@ -153,6 +157,6 @@ export async function close(): Promise<void> {
 
 export const stop = close;
 
-export function getServer() {
+export function getServer(): http.Server | https.Server | undefined {
     return server;
 }
