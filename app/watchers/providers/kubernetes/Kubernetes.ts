@@ -10,19 +10,14 @@ import { getAnnotationValue, KEY_WATCH, KEY_WATCH_DIGEST } from './annotation';
 import { extractCommonWudMetadata } from '../../metadata';
 import * as storeContainer from '../../../store/container';
 import { Container } from '../../../model/container';
-import { getRegistries, getRegistry, hasRegistry } from '../../../registry';
+import { getRegistries, hasRegistry } from '../../../registry';
 import { findRegistryProvider } from '../../../registries/registryProvider';
-import { isNonContainerArtifactError } from '../../../registries/Registry';
 import { isOneshot } from '../../../runtime/mode';
 import Watcher, {
     CommonWatcherConfiguration,
     createCommonWatcherSchema,
     pruneOldContainers,
 } from '../../Watcher';
-import { resolveCandidateUpdate } from '../../candidateResolution';
-import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
-import { resolveLocalManifestDigest } from '../../localManifestDigest';
-import { getTagCandidates, type TagCandidateLogger } from '../../tagCandidates';
 import {
     wudVersionSource,
     workloadVersion,
@@ -333,130 +328,107 @@ export class Kubernetes extends Watcher {
         return workloads;
     }
 
-    private async listDeployments(namespace: string): Promise<K8sWorkload[]> {
-        let response: any;
-        if (namespace) {
-            response = await this.appsV1Api.listNamespacedDeployment({
-                namespace,
-            });
-        } else {
-            response = await this.appsV1Api.listDeploymentForAllNamespaces();
-        }
-        return this.mapDeploymentItems(response?.items ?? []);
-    }
-
-    private async mapDeploymentItems(items: any[]): Promise<K8sWorkload[]> {
+    private async listWorkloadKind<
+        TItem extends {
+            metadata?: {
+                namespace?: string;
+                name?: string;
+                annotations?: Record<string, string>;
+            };
+        },
+    >(options: {
+        kind: WorkloadKind;
+        namespace: string;
+        listNamespaced: (
+            namespace: string,
+        ) => Promise<{ items?: TItem[] } | undefined>;
+        listAllNamespaces: () => Promise<{ items?: TItem[] } | undefined>;
+        getPodSpec: (
+            item: TItem,
+        ) =>
+            | { containers?: Array<{ name: string; image?: string }> }
+            | undefined;
+        getMatchLabels?: (item: TItem) => Record<string, string> | undefined;
+    }): Promise<K8sWorkload[]> {
+        const response = options.namespace
+            ? await options.listNamespaced(options.namespace)
+            : await options.listAllNamespaces();
         const workloads: K8sWorkload[] = [];
-        for (const d of items) {
-            if (!d.spec?.template?.spec) continue;
-            const ns = d.metadata?.namespace ?? 'default';
-            const statusMap = await this.getImageIDsFromPods(
-                ns,
-                d.spec?.selector?.matchLabels ?? {},
-            );
+        for (const item of response?.items ?? []) {
+            const podSpec = options.getPodSpec(item);
+            if (!podSpec) continue;
+            const ns = item.metadata?.namespace ?? 'default';
+            const statusMap = options.getMatchLabels
+                ? await this.getImageIDsFromPods(
+                      ns,
+                      options.getMatchLabels(item) ?? {},
+                  )
+                : undefined;
             workloads.push({
-                kind: 'Deployment',
+                kind: options.kind,
                 namespace: ns,
-                name: d.metadata?.name ?? '',
-                annotations: d.metadata?.annotations ?? {},
-                containers: (d.spec.template.spec.containers ?? []).map(
-                    (c: any) => ({
-                        name: c.name,
-                        image: c.image ?? '',
-                        imageID: statusMap.get(c.name),
-                    }),
-                ),
+                name: item.metadata?.name ?? '',
+                annotations: item.metadata?.annotations ?? {},
+                containers: (podSpec.containers ?? []).map((c) => ({
+                    name: c.name,
+                    image: c.image ?? '',
+                    imageID: statusMap?.get(c.name),
+                })),
             });
         }
         return workloads;
+    }
+
+    private async listDeployments(namespace: string): Promise<K8sWorkload[]> {
+        return this.listWorkloadKind({
+            kind: 'Deployment',
+            namespace,
+            listNamespaced: (ns) =>
+                this.appsV1Api.listNamespacedDeployment({ namespace: ns }),
+            listAllNamespaces: () =>
+                this.appsV1Api.listDeploymentForAllNamespaces(),
+            getPodSpec: (d) => d.spec?.template?.spec,
+            getMatchLabels: (d) => d.spec?.selector?.matchLabels,
+        });
     }
 
     private async listStatefulSets(namespace: string): Promise<K8sWorkload[]> {
-        let response: any;
-        if (namespace) {
-            response = await this.appsV1Api.listNamespacedStatefulSet({
-                namespace,
-            });
-        } else {
-            response = await this.appsV1Api.listStatefulSetForAllNamespaces();
-        }
-        const workloads: K8sWorkload[] = [];
-        for (const s of response?.items ?? []) {
-            if (!s.spec?.template?.spec) continue;
-            const ns = s.metadata?.namespace ?? 'default';
-            const statusMap = await this.getImageIDsFromPods(
-                ns,
-                s.spec?.selector?.matchLabels ?? {},
-            );
-            workloads.push({
-                kind: 'StatefulSet',
-                namespace: ns,
-                name: s.metadata?.name ?? '',
-                annotations: s.metadata?.annotations ?? {},
-                containers: (s.spec.template.spec.containers ?? []).map(
-                    (c: any) => ({
-                        name: c.name,
-                        image: c.image ?? '',
-                        imageID: statusMap.get(c.name),
-                    }),
-                ),
-            });
-        }
-        return workloads;
+        return this.listWorkloadKind({
+            kind: 'StatefulSet',
+            namespace,
+            listNamespaced: (ns) =>
+                this.appsV1Api.listNamespacedStatefulSet({ namespace: ns }),
+            listAllNamespaces: () =>
+                this.appsV1Api.listStatefulSetForAllNamespaces(),
+            getPodSpec: (s) => s.spec?.template?.spec,
+            getMatchLabels: (s) => s.spec?.selector?.matchLabels,
+        });
     }
 
     private async listDaemonSets(namespace: string): Promise<K8sWorkload[]> {
-        let response: any;
-        if (namespace) {
-            response = await this.appsV1Api.listNamespacedDaemonSet({
-                namespace,
-            });
-        } else {
-            response = await this.appsV1Api.listDaemonSetForAllNamespaces();
-        }
-        return (response?.items ?? [])
-            .filter((ds: any) => ds.spec?.template?.spec)
-            .map((ds: any) => ({
-                kind: 'DaemonSet' as WorkloadKind,
-                namespace: ds.metadata?.namespace ?? 'default',
-                name: ds.metadata?.name ?? '',
-                annotations: ds.metadata?.annotations ?? {},
-                // DaemonSet: no single Pod to query imageID from -> imageID undefined
-                containers: (ds.spec.template.spec.containers ?? []).map(
-                    (c: any) => ({
-                        name: c.name,
-                        image: c.image ?? '',
-                        imageID: undefined,
-                    }),
-                ),
-            }));
+        return this.listWorkloadKind({
+            kind: 'DaemonSet',
+            namespace,
+            listNamespaced: (ns) =>
+                this.appsV1Api.listNamespacedDaemonSet({ namespace: ns }),
+            listAllNamespaces: () =>
+                this.appsV1Api.listDaemonSetForAllNamespaces(),
+            // DaemonSet: no single Pod to query imageID from -> imageID undefined
+            getPodSpec: (ds) => ds.spec?.template?.spec,
+        });
     }
 
     private async listCronJobs(namespace: string): Promise<K8sWorkload[]> {
-        let response: any;
-        if (namespace) {
-            response = await this.batchV1Api.listNamespacedCronJob({
-                namespace,
-            });
-        } else {
-            response = await this.batchV1Api.listCronJobForAllNamespaces();
-        }
-        return (response?.items ?? [])
-            .filter((cj: any) => cj.spec?.jobTemplate?.spec?.template?.spec)
-            .map((cj: any) => ({
-                kind: 'CronJob' as WorkloadKind,
-                namespace: cj.metadata?.namespace ?? 'default',
-                name: cj.metadata?.name ?? '',
-                annotations: cj.metadata?.annotations ?? {},
-                // CronJob: containers are not running -> no imageID
-                containers: (
-                    cj.spec.jobTemplate.spec.template.spec.containers ?? []
-                ).map((c: any) => ({
-                    name: c.name,
-                    image: c.image ?? '',
-                    imageID: undefined,
-                })),
-            }));
+        return this.listWorkloadKind({
+            kind: 'CronJob',
+            namespace,
+            listNamespaced: (ns) =>
+                this.batchV1Api.listNamespacedCronJob({ namespace: ns }),
+            listAllNamespaces: () =>
+                this.batchV1Api.listCronJobForAllNamespaces(),
+            // CronJob: containers are not running -> no imageID
+            getPodSpec: (cj) => cj.spec?.jobTemplate?.spec?.template?.spec,
+        });
     }
 
     /**
@@ -584,24 +556,6 @@ export class Kubernetes extends Watcher {
                 }
             } else {
                 this.log.debug(`Container ${containerId} already in store`);
-                let isUpdated = false;
-                if (containerInStore.watcher !== this.name) {
-                    containerInStore.watcher = this.name;
-                    isUpdated = true;
-                }
-                if (storeRegistryName) {
-                    const resolvedRegistry = getRegistry(storeRegistryName);
-                    if (
-                        resolvedRegistry?.getId &&
-                        typeof resolvedRegistry.getId === 'function' &&
-                        containerInStore.image.registry.name !==
-                            resolvedRegistry.getId()
-                    ) {
-                        containerInStore.image.registry.name =
-                            resolvedRegistry.getId();
-                        isUpdated = true;
-                    }
-                }
                 const watchDigest = this.resolveWatchDigest({
                     watchDigestLabel: getAnnotationValue(
                         annotations,
@@ -612,37 +566,20 @@ export class Kubernetes extends Watcher {
                     registryUrl: containerInStore.image?.registry?.url,
                     imageName: containerInStore.image?.name,
                 });
-                if (
-                    containerInStore.image?.digest &&
-                    containerInStore.image.digest.watch !== watchDigest
-                ) {
-                    containerInStore.image.digest.watch = watchDigest;
-                    isUpdated = true;
-                }
-                if (containerInStore.delay !== delay) {
-                    containerInStore.delay = delay;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayPatch !== delayPatch) {
-                    containerInStore.delayPatch = delayPatch;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayMinor !== delayMinor) {
-                    containerInStore.delayMinor = delayMinor;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayMajor !== delayMajor) {
-                    containerInStore.delayMajor = delayMajor;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayFrom !== delayFrom) {
-                    containerInStore.delayFrom = delayFrom;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayStrategy !== delayStrategy) {
-                    containerInStore.delayStrategy = delayStrategy;
-                    isUpdated = true;
-                }
+                const isUpdated = this.syncStoredContainerFields(
+                    containerInStore,
+                    {
+                        watcher: this.name,
+                        resolveRegistryAlias: true,
+                        watchDigest,
+                        delay,
+                        delayPatch,
+                        delayMinor,
+                        delayMajor,
+                        delayFrom,
+                        delayStrategy,
+                    },
+                );
 
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
@@ -747,164 +684,27 @@ export class Kubernetes extends Watcher {
         } as Container);
     }
 
-    // ─── Version lookup ───────────────────────────────────────────────────────
+    // ─── Version lookup hooks ─────────────────────────────────────────────────
 
-    /**
-     * Find a new version for a container using the WUD registry pipeline.
-     * Mirrors Docker.findNewVersion().
-     */
-    async findNewVersion(container: Container, logContainer: any) {
-        const selectVersion =
-            prepareVersionSource(container) !== undefined
-                ? 'single-platform'
-                : false;
-        let registryProvider;
-        try {
-            registryProvider = getRegistry(container.image.registry.name);
-        } catch {
-            throw new Error(
-                `Unsupported registry (${container.image.registry.name})`,
-            );
-        }
-        const result: any = { tag: container.image.tag.value };
-
-        const watchDigestAnnotation = getAnnotationValue(
+    protected getWatchDigestLabel(container: Container): string | undefined {
+        return getAnnotationValue(
             container.labels,
             KEY_WATCH_DIGEST,
             container.name,
         );
-        let watchDigest = false;
-        if (
-            watchDigestAnnotation !== undefined &&
-            watchDigestAnnotation !== ''
-        ) {
-            watchDigest = watchDigestAnnotation.toLowerCase() === 'true';
-        } else if (!container.image.tag.semver) {
-            watchDigest = registryProvider.shouldWatchDigest(
-                undefined,
-                container.image.name,
-                this.configuration.watchdigestdefault,
-            );
-        }
-        if (container.image.digest) {
-            container.image.digest.watch = watchDigest;
-        } else {
-            container.image.digest = { watch: watchDigest };
-        }
-
-        if (!container.image.tag.semver && !watchDigest) {
-            this.log.warn(
-                `Image ${container.image.name} is not semver and digest watching is disabled. ` +
-                    `Configure getwud.app/watch.digest=true on the workload or set watchdigestdefault.`,
-            );
-        }
-
-        const tags =
-            container.image.tag.semver || container.includeTags
-                ? await registryProvider.getTags(container.image)
-                : [];
-
-        const tagsCandidates = this.getTagCandidates(
-            container,
-            tags,
-            logContainer,
-        );
-
-        const currentImage =
-            !selectVersion ||
-            (container.image.id?.endsWith('@' + container.image.digest.repo) &&
-                matchesRepository(container.image, container.image.id));
-        if (!currentImage) delete container.image.version;
-        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
-            await resolveCandidateUpdate({
-                registryProvider,
-                container,
-                tagsCandidates,
-                result,
-                logContainer,
-                selectVersion,
-                maxCandidates: this.configuration.delaymaxcandidates,
-            });
-
-        if (watchDigest && container.image.digest.repo) {
-            const imageToGetDigestFrom = JSON.parse(
-                JSON.stringify(container.image),
-            );
-            if (candidateTag) {
-                imageToGetDigestFrom.tag.value = candidateTag;
-            }
-            let remoteDigest = candidateRemoteDigest;
-            if (!remoteDigest) {
-                try {
-                    remoteDigest =
-                        await registryProvider.getImageManifestDigest(
-                            imageToGetDigestFrom,
-                            undefined,
-                            selectVersion,
-                            { compareInstalled: !candidateTag },
-                        );
-                } catch (e: any) {
-                    if (isNonContainerArtifactError(e)) {
-                        logContainer.warn(
-                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
-                        );
-                        return result;
-                    }
-                    throw e;
-                }
-            }
-            result.digest = remoteDigest.digest;
-            result.created = remoteDigest.created ?? result.created;
-            if (remoteDigest.indexDigest) {
-                result.indexDigest = remoteDigest.indexDigest;
-            }
-
-            let installedDigest = remoteDigest;
-            if (remoteDigest.version === 2) {
-                const localResolution = await resolveLocalManifestDigest(
-                    registryProvider,
-                    container,
-                    imageToGetDigestFrom,
-                    remoteDigest,
-                    result,
-                    candidateTag,
-                    logContainer,
-                    selectVersion,
-                );
-                if (!localResolution.resolved) {
-                    return result;
-                }
-                installedDigest =
-                    localResolution.installedDigest ?? remoteDigest;
-            } else {
-                container.image.digest.value = container.image.digest.repo;
-            }
-
-            await resolveDigestConfig({
-                registryProvider,
-                container,
-                imageToGetDigestFrom,
-                remoteDigest,
-                installedDigest: currentImage ? installedDigest : undefined,
-                result,
-                logContainer,
-            });
-        }
-
-        return result;
     }
 
-    // ─── Tag candidate filtering ──────────────────────────────────────────────
-
-    /**
-     * Filter and sort tag candidates for a container.
-     */
-    private getTagCandidates(
+    protected isInstalledImageCurrent(
         container: Container,
-        tags: string[],
-        logContainer: TagCandidateLogger,
-    ): string[] {
-        return getTagCandidates(container, tags, logContainer);
+        selectVersion: boolean | 'single-platform',
+    ): boolean {
+        return (
+            !selectVersion ||
+            (Boolean(
+                container.image.id?.endsWith('@' + container.image.digest.repo),
+            ) &&
+                matchesRepository(container.image, container.image.id))
+        );
     }
 
     // ─── Infrastructure helpers ───────────────────────────────────────────────

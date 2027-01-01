@@ -11,8 +11,7 @@ import {
     watchSingleContainer,
 } from '../watchers/watchOperations';
 import { getServerConfiguration } from '../configuration';
-import { mapComponentsToList } from './component';
-import { getAssociatedTriggerIds } from '../triggers/associatedTriggers';
+import { getAssociatedTriggersForContainer } from './component';
 import { isAdminRequest, requireRole } from './rbac';
 import logger from '../log';
 import joi from 'joi';
@@ -165,22 +164,10 @@ export async function getContainerTriggers(req, res) {
     const container = storeContainer.getContainer(id);
     if (container) {
         const includeConfiguration = isAdminRequest(req);
-        const associatedTriggerIds = getAssociatedTriggerIds(container);
-        const associatedTriggers = mapComponentsToList(
-            getTriggers(),
+        const associatedTriggers = getAssociatedTriggersForContainer(
+            container,
             includeConfiguration,
-        )
-            .filter((trigger) => associatedTriggerIds.has(trigger.id))
-            .map((trigger) => {
-                const threshold = associatedTriggerIds.get(trigger.id);
-                if (threshold === undefined) {
-                    return trigger;
-                }
-                return {
-                    ...trigger,
-                    configuration: { ...trigger.configuration, threshold },
-                };
-            });
+        );
         res.status(200).json(associatedTriggers);
     } else {
         res.sendStatus(404);

@@ -50,7 +50,7 @@ export function hasMcpScope(
  */
 export function validateOrigin(allowedOrigins: string[]): RequestHandler {
     const normalizedAllowed = allowedOrigins.map((origin) =>
-        origin.trim().replace(/\/+$/, ''),
+        origin.trim().replace(/\/+$/, '').toLowerCase(),
     );
     const allowAll = normalizedAllowed.includes('*');
 
@@ -66,11 +66,14 @@ export function validateOrigin(allowedOrigins: string[]): RequestHandler {
             return;
         }
 
-        const normalizedOrigin = rawOrigin.trim().replace(/\/+$/, '');
+        const normalizedOrigin = rawOrigin
+            .trim()
+            .replace(/\/+$/, '')
+            .toLowerCase();
         const host = req.get('host');
         if (host) {
             const sameOrigin = `${req.protocol}://${host}`.replace(/\/+$/, '');
-            if (normalizedOrigin.toLowerCase() === sameOrigin.toLowerCase()) {
+            if (normalizedOrigin === sameOrigin.toLowerCase()) {
                 next();
                 return;
             }

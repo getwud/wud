@@ -186,6 +186,398 @@ describe('MCP tools (manage & full tiers)', () => {
             expect(listToolsForMode('full', roUser)).toHaveLength(7);
         });
 
+        test('listToolsForContext preserves exact MCP tools/list contract for all 12 tools', () => {
+            const readOnlyAnnotations = {
+                readOnlyHint: true,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false,
+            };
+
+            expect(
+                listToolsForContext(makeContext('full', adminWriteUser)),
+            ).toEqual([
+                {
+                    name: 'get_update_summary',
+                    description:
+                        'Get an aggregated summary of monitored containers, pending updates by SemVer kind, snoozed/cooling-down counts, errors, and breakdowns by watcher and stack.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            watcher: {
+                                type: 'string',
+                                description: 'Optional watcher name filter.',
+                            },
+                            stack: {
+                                type: 'string',
+                                description:
+                                    'Optional Compose stack name filter.',
+                            },
+                        },
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'list_containers',
+                    description:
+                        'List monitored containers with optional filtering, search, and pagination. Omits raw labels by default to keep responses compact.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            updateAvailable: {
+                                type: 'boolean',
+                                description:
+                                    'Filter by whether an update is available.',
+                            },
+                            watcher: {
+                                type: 'string',
+                                description: 'Filter by watcher name.',
+                            },
+                            stack: {
+                                type: 'string',
+                                description: 'Filter by Compose stack name.',
+                            },
+                            status: {
+                                type: 'string',
+                                description: 'Filter by container status.',
+                            },
+                            semverDiff: {
+                                type: 'string',
+                                enum: [
+                                    'major',
+                                    'minor',
+                                    'patch',
+                                    'prerelease',
+                                    'rebuild',
+                                    'same',
+                                    'unknown',
+                                ],
+                                description: 'Filter by updateKind.semverDiff.',
+                            },
+                            isSnoozed: {
+                                type: 'boolean',
+                                description: 'Filter by snoozed state.',
+                            },
+                            isCoolingDown: {
+                                type: 'boolean',
+                                description: 'Filter by cool-down state.',
+                            },
+                            hasError: {
+                                type: 'boolean',
+                                description:
+                                    'Filter by whether the container has a check error.',
+                            },
+                            search: {
+                                type: 'string',
+                                description:
+                                    'Case-insensitive substring match against name, displayName, image name, or stack.',
+                            },
+                            includeLabels: {
+                                type: 'boolean',
+                                default: false,
+                                description:
+                                    'Include raw container labels in results.',
+                            },
+                            limit: {
+                                type: 'integer',
+                                minimum: 1,
+                                maximum: 500,
+                                default: 100,
+                                description:
+                                    'Maximum number of containers to return.',
+                            },
+                            offset: {
+                                type: 'integer',
+                                minimum: 0,
+                                default: 0,
+                                description: 'Pagination offset.',
+                            },
+                        },
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'get_container',
+                    description:
+                        'Get detailed information for a single container by id or name (optionally scoped by watcher), including compareUrl, associated triggers, and recent check history.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            id: {
+                                type: 'string',
+                                description: 'Exact container ID.',
+                            },
+                            name: {
+                                type: 'string',
+                                description: 'Exact container name.',
+                            },
+                            watcher: {
+                                type: 'string',
+                                description:
+                                    'Optional watcher name to disambiguate duplicate container names.',
+                            },
+                            historyLimit: {
+                                type: 'integer',
+                                minimum: 0,
+                                maximum: 200,
+                                default: 10,
+                                description:
+                                    'Number of recent history entries to include (0 to omit).',
+                            },
+                        },
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'get_container_history',
+                    description:
+                        'Get the normalized check and update history for a specific container.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            id: {
+                                type: 'string',
+                                description: 'Container ID.',
+                            },
+                            limit: {
+                                type: 'integer',
+                                minimum: 1,
+                                maximum: 200,
+                                default: 20,
+                                description:
+                                    'Maximum number of history entries to return.',
+                            },
+                        },
+                        required: ['id'],
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'list_watchers',
+                    description:
+                        'List all configured WUD watchers with secrets masked.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {},
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'list_triggers',
+                    description:
+                        'List all configured WUD triggers with secrets masked, including batch, simulation, and mutation capabilities.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {},
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'list_registries',
+                    description:
+                        'List all configured WUD container registries with secrets masked.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {},
+                        additionalProperties: false,
+                    },
+                    annotations: readOnlyAnnotations,
+                },
+                {
+                    name: 'run_watch',
+                    description:
+                        'Trigger a fresh container update check across all watchers, a specific watcher, or a single container. Supports synchronous (default) and asynchronous execution with deduplication.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            watcher: {
+                                type: 'string',
+                                description:
+                                    'Optional watcher ID (e.g. "docker.local", "kubernetes.prod") or shorthand watcher name. Cannot be combined with containerId.',
+                            },
+                            containerId: {
+                                type: 'string',
+                                description:
+                                    'Optional single container ID to check. Cannot be combined with watcher.',
+                            },
+                            async: {
+                                type: 'boolean',
+                                default: false,
+                                description:
+                                    'Run the watch asynchronously in the background and return immediately with a jobId.',
+                            },
+                        },
+                        additionalProperties: false,
+                    },
+                    annotations: {
+                        readOnlyHint: false,
+                        destructiveHint: false,
+                        idempotentHint: true,
+                        openWorldHint: true,
+                    },
+                },
+                {
+                    name: 'snooze_container',
+                    description:
+                        'Snooze update notifications and triggers for a container until a future timestamp, for a relative duration, or until a newer version is released.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            id: {
+                                type: 'string',
+                                description: 'Container ID to snooze.',
+                            },
+                            duration: {
+                                type: 'string',
+                                description:
+                                    'Optional positive duration string (e.g. "24h", "7d", "1w"). Cannot be combined with until.',
+                            },
+                            until: {
+                                type: 'integer',
+                                description:
+                                    'Optional future epoch timestamp in milliseconds. Cannot be combined with duration.',
+                            },
+                            version: {
+                                type: 'string',
+                                description:
+                                    'Optional candidate version/tag/digest to snooze. Defaults to the container result tag or digest.',
+                            },
+                        },
+                        required: ['id'],
+                        additionalProperties: false,
+                    },
+                    annotations: {
+                        readOnlyHint: false,
+                        destructiveHint: false,
+                        idempotentHint: true,
+                        openWorldHint: false,
+                    },
+                },
+                {
+                    name: 'unsnooze_container',
+                    description:
+                        'Clear an active snooze on a container so pending updates surface again.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            id: {
+                                type: 'string',
+                                description: 'Container ID to unsnooze.',
+                            },
+                        },
+                        required: ['id'],
+                        additionalProperties: false,
+                    },
+                    annotations: {
+                        readOnlyHint: false,
+                        destructiveHint: false,
+                        idempotentHint: true,
+                        openWorldHint: false,
+                    },
+                },
+                {
+                    name: 'run_container_trigger',
+                    description:
+                        'Preview (dryRun: true, default) or execute (dryRun: false) an associated trigger for a single container. Enforces trigger association, snooze, cool-down, upstream-tracking refusal, and concurrency locking.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            containerId: {
+                                type: 'string',
+                                description: 'Target container ID.',
+                            },
+                            triggerType: {
+                                type: 'string',
+                                description:
+                                    'Trigger type (e.g. "docker", "dockercompose", "discord").',
+                            },
+                            triggerName: {
+                                type: 'string',
+                                description: 'Configured trigger name.',
+                            },
+                            dryRun: {
+                                type: 'boolean',
+                                default: true,
+                                description:
+                                    'When true (default), returns an execution preview with zero side effects. Set false to execute.',
+                            },
+                            overrideCooldown: {
+                                type: 'boolean',
+                                default: false,
+                                description:
+                                    'When true, bypasses an active update cool-down window.',
+                            },
+                        },
+                        required: ['containerId', 'triggerType', 'triggerName'],
+                        additionalProperties: false,
+                    },
+                    annotations: {
+                        readOnlyHint: false,
+                        destructiveHint: true,
+                        idempotentHint: false,
+                        openWorldHint: true,
+                    },
+                },
+                {
+                    name: 'run_batch_trigger',
+                    description:
+                        'Preview (dryRun: true, default) or execute (dryRun: false) a batch-capable trigger across multiple containers in a single atomic batch.',
+                    inputSchema: {
+                        type: 'object',
+                        properties: {
+                            containerIds: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                minItems: 1,
+                                maxItems: 100,
+                                description:
+                                    'List of target container IDs (1-100, automatically deduplicated).',
+                            },
+                            triggerType: {
+                                type: 'string',
+                                description:
+                                    'Batch-capable trigger type (e.g. "dockercompose", "discord").',
+                            },
+                            triggerName: {
+                                type: 'string',
+                                description: 'Configured trigger name.',
+                            },
+                            dryRun: {
+                                type: 'boolean',
+                                default: true,
+                                description:
+                                    'When true (default), previews eligible and skipped containers with zero side effects. Set false to execute.',
+                            },
+                            overrideCooldown: {
+                                type: 'boolean',
+                                default: false,
+                                description:
+                                    'When true, bypasses active update cool-down windows.',
+                            },
+                        },
+                        required: [
+                            'containerIds',
+                            'triggerType',
+                            'triggerName',
+                        ],
+                        additionalProperties: false,
+                    },
+                    annotations: {
+                        readOnlyHint: false,
+                        destructiveHint: true,
+                        idempotentHint: false,
+                        openWorldHint: true,
+                    },
+                },
+            ]);
+        });
+
         test('callTool enforces mode gate (-32602) before caller scope gate (isError)', async () => {
             await expect(
                 callTool(

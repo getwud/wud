@@ -454,6 +454,33 @@ export function resolveNextPageUrl(
 }
 
 /**
+ * Lightweight FIFO async semaphore for bounding concurrent operations.
+ */
+class AsyncSemaphore {
+    private active = 0;
+    private readonly pending: (() => void)[] = [];
+
+    async run<T>(limit: number, task: () => Promise<T>): Promise<T> {
+        if (this.active >= limit) {
+            await new Promise<void>((resolve) => this.pending.push(resolve));
+        } else {
+            this.active += 1;
+        }
+
+        try {
+            return await task();
+        } finally {
+            const next = this.pending.shift();
+            if (next) {
+                next();
+            } else {
+                this.active -= 1;
+            }
+        }
+    }
+}
+
+/**
  * Docker Registry Abstract class.
  */
 export class Registry extends Component {
@@ -461,11 +488,8 @@ export class Registry extends Component {
         return getUserAgent();
     }
 
-    private activeRequests = 0;
-    private readonly pendingRequests: (() => void)[] = [];
-
-    private activePulls = 0;
-    private readonly pendingPulls: (() => void)[] = [];
+    private readonly requestSemaphore = new AsyncSemaphore();
+    private readonly pullSemaphore = new AsyncSemaphore();
     private pullsDeferredUntil = 0;
 
     protected readonly tagCache: Map<string, RegistryTagCacheEntry> = new Map();
@@ -1752,28 +1776,11 @@ export class Registry extends Component {
         }
     }
 
-    private async withRequestPermit<T>(request: () => Promise<T>): Promise<T> {
-        if (
-            this.activeRequests >=
-            (this.configuration.concurrency ?? DEFAULT_CONCURRENCY)
-        ) {
-            await new Promise<void>((resolve) =>
-                this.pendingRequests.push(resolve),
-            );
-        } else {
-            this.activeRequests += 1;
-        }
-
-        try {
-            return await request();
-        } finally {
-            const next = this.pendingRequests.shift();
-            if (next) {
-                next();
-            } else {
-                this.activeRequests -= 1;
-            }
-        }
+    private withRequestPermit<T>(request: () => Promise<T>): Promise<T> {
+        return this.requestSemaphore.run(
+            this.configuration.concurrency ?? DEFAULT_CONCURRENCY,
+            request,
+        );
     }
 
     /**
@@ -1785,31 +1792,16 @@ export class Registry extends Component {
      * slot for the whole download, which would starve the watcher's manifest checks.
      */
     async withPullPermit<T>(pull: () => Promise<T>): Promise<T> {
-        if (
-            this.activePulls >=
-            (this.configuration.pullconcurrency ?? DEFAULT_PULL_CONCURRENCY)
-        ) {
-            await new Promise<void>((resolve) =>
-                this.pendingPulls.push(resolve),
-            );
-        } else {
-            this.activePulls += 1;
-        }
-
-        try {
-            const wait = this.pullsDeferredUntil - Date.now();
-            if (wait > 0) {
-                await new Promise((resolve) => setTimeout(resolve, wait));
-            }
-            return await pull();
-        } finally {
-            const next = this.pendingPulls.shift();
-            if (next) {
-                next();
-            } else {
-                this.activePulls -= 1;
-            }
-        }
+        return this.pullSemaphore.run(
+            this.configuration.pullconcurrency ?? DEFAULT_PULL_CONCURRENCY,
+            async () => {
+                const wait = this.pullsDeferredUntil - Date.now();
+                if (wait > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, wait));
+                }
+                return pull();
+            },
+        );
     }
 
     /**

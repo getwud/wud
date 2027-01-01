@@ -8,6 +8,7 @@ import {
     Container,
     ContainerDelayFrom,
     ContainerDelayStrategy,
+    ContainerResult,
     CONTAINER_DELAY_FROM,
     CONTAINER_DELAY_STRATEGIES,
     fullName,
@@ -20,10 +21,18 @@ import {
 import { isOneshot } from '../runtime/mode';
 import * as event from '../event';
 import * as storeContainer from '../store/container';
-import { getRegistries } from '../registry';
+import { getRegistries, getRegistry } from '../registry';
 import { findRegistryProvider } from '../registries/registryProvider';
 import type Registry from '../registries/Registry';
+import {
+    isNonContainerArtifactError,
+    type RegistryManifest,
+} from '../registries/Registry';
 import { getWatchContainerGauge } from '../prometheus/watcher';
+import { resolveCandidateUpdate } from './candidateResolution';
+import { prepareVersionSource, resolveDigestConfig } from './imageConfig';
+import { resolveLocalManifestDigest } from './localManifestDigest';
+import { getTagCandidates, type TagCandidateLogger } from './tagCandidates';
 
 export const DEFAULT_DELAY_MAX_CANDIDATES = 20;
 export const MAX_DELAY_MAX_CANDIDATES = 100;
@@ -184,6 +193,29 @@ export interface ReconcileOptions {
 export interface ContainerReport {
     container: Container;
     changed: boolean;
+}
+
+export interface StoredContainerFieldUpdates {
+    watcher?: string;
+    resolveRegistryAlias?: boolean;
+    includeTags?: string;
+    excludeTags?: string;
+    transformTags?: string;
+    linkTemplate?: string;
+    displayName?: string;
+    displayIcon?: string;
+    triggerInclude?: string;
+    triggerExclude?: string;
+    stack?: string;
+    delay?: string;
+    delayPatch?: string;
+    delayMinor?: string;
+    delayMajor?: string;
+    delayFrom?: ContainerDelayFrom;
+    delayStrategy?: ContainerDelayStrategy;
+    watchDigest?: boolean;
+    isSemver?: boolean;
+    imageVersion?: string;
 }
 
 /**
@@ -348,10 +380,381 @@ abstract class Watcher extends Component {
 
     abstract getContainers(): Promise<Container[]>;
 
-    abstract findNewVersion(
+    protected getLookupContainer(container: Container): Container {
+        return container;
+    }
+
+    protected getVersionSelectionMode(
+        source: string | undefined,
+    ): boolean | 'single-platform' {
+        return source !== undefined ? 'single-platform' : false;
+    }
+
+    protected getLocalVersionSelectionMode(
+        _source: string | undefined,
+        selectVersion: boolean | 'single-platform',
+    ): boolean | 'single-platform' {
+        return selectVersion;
+    }
+
+    protected resolveRegistryForLookup(
+        registryName: string,
+    ): Registry | undefined {
+        try {
+            return getRegistry(registryName);
+        } catch {
+            throw new Error(`Unsupported registry (${registryName})`);
+        }
+    }
+
+    protected getWatchDigestLabel(_container: Container): string | undefined {
+        void _container;
+        return undefined;
+    }
+
+    protected resolveContainerWatchDigest(
         container: Container,
-        logContainer: Logger,
-    ): Promise<any>;
+        lookupImage: Container['image'],
+        registryProvider: Registry,
+    ): boolean {
+        return this.resolveWatchDigest({
+            watchDigestLabel: this.getWatchDigestLabel(container),
+            isSemver: container.image.tag.semver,
+            registryProvider,
+            imageName: lookupImage.name,
+        });
+    }
+
+    protected isInstalledImageCurrent(
+        _container: Container,
+        _selectVersion: boolean | 'single-platform',
+    ): boolean {
+        void _container;
+        void _selectVersion;
+        return true;
+    }
+
+    protected resolveInstalledDigestForConfig(
+        _container: Container,
+        installedDigest: RegistryManifest | undefined,
+        remoteDigest: RegistryManifest | undefined,
+        _source: string | undefined,
+        currentImage: boolean,
+    ): RegistryManifest | undefined {
+        return currentImage ? (installedDigest ?? remoteDigest) : undefined;
+    }
+
+    protected async resolveLegacyV1Digest(
+        container: Container,
+        _logContainer: Logger,
+    ): Promise<string | undefined> {
+        void _logContainer;
+        return container.image.digest.repo;
+    }
+
+    protected getTagCandidates(
+        container: Container,
+        tags: string[],
+        logContainer: TagCandidateLogger,
+    ): string[] {
+        return getTagCandidates(container, tags, logContainer);
+    }
+
+    /**
+     * Find a new version for a container using the shared WUD registry pipeline.
+     */
+    async findNewVersion(
+        container: Container,
+        logContainer: Logger = this.log.child({
+            container: fullName(container),
+        }) as Logger,
+    ): Promise<ContainerResult> {
+        const lookupContainer = this.getLookupContainer(container);
+        const lookupImage = lookupContainer.image;
+        const source = prepareVersionSource(container);
+        const selectVersion = this.getVersionSelectionMode(source);
+        const result: ContainerResult = { tag: lookupImage.tag.value };
+        const registryProvider = this.resolveRegistryForLookup(
+            lookupImage.registry.name,
+        );
+        if (!registryProvider) {
+            logContainer.error(
+                `Unsupported registry (${lookupImage.registry.name})`,
+            );
+            return result;
+        }
+
+        if (container.image.upstream) {
+            logContainer.debug(
+                `Looking up upstream image ${lookupImage.name}:${lookupImage.tag.value} on registry ${lookupImage.registry.name} (declared by ${container.image.upstream.source === 'oci' ? 'OCI base image annotation' : 'label'})`,
+            );
+        }
+
+        const watchDigest = this.resolveContainerWatchDigest(
+            container,
+            lookupImage,
+            registryProvider,
+        );
+        if (container.image.digest) {
+            container.image.digest.watch = watchDigest;
+        } else {
+            container.image.digest = { watch: watchDigest };
+        }
+
+        if (!container.image.tag.semver && !watchDigest) {
+            this.log.warn(
+                `Image ${lookupImage.name} is not a semver and digest watching is disabled so wud won't report any update. Please review the configuration to enable digest watching for this container or exclude this container from being watched`,
+            );
+        }
+
+        let tags: string[] = [];
+        if (container.image.tag.semver || container.includeTags) {
+            try {
+                tags = await registryProvider.getTags(lookupImage);
+            } catch (e: unknown) {
+                const errorDetail = this.formatWatchError(e);
+                logContainer.warn(
+                    `Failed to fetch tags for image ${lookupImage.name} from registry ${lookupImage.registry.name} (${errorDetail})`,
+                );
+                if (logContainer && typeof logContainer.debug === 'function') {
+                    logContainer.debug(e);
+                }
+                if (!watchDigest) {
+                    throw new Error(
+                        `Failed to fetch tags from registry (${errorDetail})`,
+                        { cause: e },
+                    );
+                }
+            }
+        }
+
+        const tagsCandidates = this.getTagCandidates(
+            lookupContainer,
+            tags,
+            logContainer,
+        );
+
+        const currentImage = this.isInstalledImageCurrent(
+            container,
+            selectVersion,
+        );
+        if (!currentImage) {
+            delete container.image.version;
+        }
+
+        let candidateTag: string | undefined;
+        let candidateRemoteDigest: RegistryManifest | undefined;
+        if (tagsCandidates.length > 0) {
+            try {
+                const resolution = await resolveCandidateUpdate({
+                    registryProvider,
+                    container: lookupContainer,
+                    tagsCandidates,
+                    result,
+                    logContainer,
+                    selectVersion,
+                    maxCandidates: this.configuration.delaymaxcandidates,
+                });
+                candidateTag = resolution.tag;
+                candidateRemoteDigest = resolution.remoteDigest;
+            } catch (e: unknown) {
+                const errorDetail = this.formatWatchError(e);
+                logContainer.warn(
+                    `Failed to resolve candidate tags for image ${lookupImage.name} (${errorDetail})`,
+                );
+                if (logContainer && typeof logContainer.debug === 'function') {
+                    logContainer.debug(this.errorForRegistryLog(e));
+                }
+                if (!watchDigest) {
+                    throw new Error(
+                        `Failed to resolve candidate tags (${errorDetail})`,
+                        { cause: e },
+                    );
+                }
+            }
+        }
+
+        if (watchDigest && container.image.digest?.repo) {
+            const imageToGetDigestFrom = JSON.parse(
+                JSON.stringify(container.image),
+            );
+            if (candidateTag) {
+                imageToGetDigestFrom.tag.value = candidateTag;
+            }
+
+            let remoteDigest = candidateRemoteDigest;
+            if (!remoteDigest) {
+                try {
+                    remoteDigest =
+                        await registryProvider.getImageManifestDigest(
+                            imageToGetDigestFrom,
+                            undefined,
+                            selectVersion,
+                            { compareInstalled: !candidateTag },
+                        );
+                } catch (e: unknown) {
+                    if (isNonContainerArtifactError(e)) {
+                        logContainer.warn(
+                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
+                        );
+                        return result;
+                    }
+                    const errorDetail = this.formatWatchError(e);
+                    logContainer.warn(
+                        `Failed to fetch remote image manifest for ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} (${errorDetail})`,
+                    );
+                    if (
+                        logContainer &&
+                        typeof logContainer.debug === 'function'
+                    ) {
+                        logContainer.debug(this.errorForRegistryLog(e));
+                    }
+                    throw new Error(
+                        `Failed to fetch remote image manifest (${errorDetail})`,
+                        { cause: e },
+                    );
+                }
+            }
+
+            if (remoteDigest?.digest) {
+                result.digest = remoteDigest.digest;
+                result.created = remoteDigest.created ?? result.created;
+                if (remoteDigest.indexDigest) {
+                    result.indexDigest = remoteDigest.indexDigest;
+                }
+            }
+
+            let installedDigest: RegistryManifest | undefined;
+            if (remoteDigest?.version !== 1) {
+                const localResolution = await resolveLocalManifestDigest(
+                    registryProvider,
+                    container,
+                    imageToGetDigestFrom,
+                    remoteDigest,
+                    result,
+                    candidateTag,
+                    logContainer,
+                    this.getLocalVersionSelectionMode(source, selectVersion),
+                );
+                if (!localResolution.resolved) {
+                    return result;
+                }
+                installedDigest = this.resolveInstalledDigestForConfig(
+                    container,
+                    localResolution.installedDigest,
+                    remoteDigest,
+                    source,
+                    currentImage,
+                );
+            } else {
+                container.image.digest.value = await this.resolveLegacyV1Digest(
+                    container,
+                    logContainer,
+                );
+            }
+
+            await resolveDigestConfig({
+                registryProvider,
+                container,
+                imageToGetDigestFrom,
+                remoteDigest,
+                installedDigest,
+                result,
+                logContainer,
+            });
+        }
+
+        return result;
+    }
+
+    /**
+     * Synchronize common metadata/delay/digest fields onto a stored container.
+     * Returns true when at least one field changed.
+     */
+    protected syncStoredContainerFields(
+        containerInStore: Container,
+        updates: StoredContainerFieldUpdates,
+    ): boolean {
+        let isUpdated = false;
+        const syncField = <
+            K extends keyof Container & keyof StoredContainerFieldUpdates,
+        >(
+            key: K,
+        ) => {
+            if (
+                Object.prototype.hasOwnProperty.call(updates, key) &&
+                containerInStore[key] !== updates[key]
+            ) {
+                (containerInStore as Record<K, Container[K]>)[key] = updates[
+                    key
+                ] as Container[K];
+                isUpdated = true;
+            }
+        };
+
+        syncField('watcher');
+        if (updates.resolveRegistryAlias) {
+            const storeRegistryName = containerInStore.image?.registry?.name;
+            if (storeRegistryName) {
+                const resolvedRegistry = getRegistry(storeRegistryName);
+                if (
+                    resolvedRegistry?.getId &&
+                    typeof resolvedRegistry.getId === 'function' &&
+                    containerInStore.image.registry.name !==
+                        resolvedRegistry.getId()
+                ) {
+                    containerInStore.image.registry.name =
+                        resolvedRegistry.getId();
+                    isUpdated = true;
+                }
+            }
+        }
+
+        syncField('includeTags');
+        syncField('excludeTags');
+        syncField('transformTags');
+        syncField('linkTemplate');
+        syncField('displayName');
+        syncField('displayIcon');
+        syncField('triggerInclude');
+        syncField('triggerExclude');
+        syncField('stack');
+        syncField('delay');
+        syncField('delayPatch');
+        syncField('delayMinor');
+        syncField('delayMajor');
+        syncField('delayFrom');
+        syncField('delayStrategy');
+
+        if (
+            Object.prototype.hasOwnProperty.call(updates, 'isSemver') &&
+            updates.isSemver !== undefined &&
+            containerInStore.image?.tag &&
+            containerInStore.image.tag.semver !== updates.isSemver
+        ) {
+            containerInStore.image.tag.semver = updates.isSemver;
+            isUpdated = true;
+        }
+        if (
+            Object.prototype.hasOwnProperty.call(updates, 'imageVersion') &&
+            containerInStore.image &&
+            containerInStore.image.version !== updates.imageVersion
+        ) {
+            containerInStore.image.version = updates.imageVersion;
+            isUpdated = true;
+        }
+        if (
+            Object.prototype.hasOwnProperty.call(updates, 'watchDigest') &&
+            updates.watchDigest !== undefined &&
+            containerInStore.image?.digest &&
+            containerInStore.image.digest.watch !== updates.watchDigest
+        ) {
+            containerInStore.image.digest.watch = updates.watchDigest;
+            isUpdated = true;
+        }
+
+        return isUpdated;
+    }
 
     /**
      * Reconcile a single container by ID without triggering a full engine sweep.

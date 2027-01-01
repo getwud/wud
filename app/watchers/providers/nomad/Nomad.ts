@@ -1,5 +1,5 @@
-import fs from 'fs';
 import { HttpResponse, HttpTlsOptions, httpGet } from '../../../http/client';
+import { readTlsCertificates } from '../../../http/tls';
 import parse from '../../../model/imageRef';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import {
@@ -13,18 +13,13 @@ import {
 import { extractCommonWudMetadata, getPrefixedMetaValue } from '../../metadata';
 import * as storeContainer from '../../../store/container';
 import { Container } from '../../../model/container';
-import { getRegistry, hasRegistry } from '../../../registry';
-import { isNonContainerArtifactError } from '../../../registries/Registry';
+import { hasRegistry } from '../../../registry';
 import { isOneshot } from '../../../runtime/mode';
 import Watcher, {
     CommonWatcherConfiguration,
     createCommonWatcherSchema,
     pruneOldContainers,
 } from '../../Watcher';
-import { resolveCandidateUpdate } from '../../candidateResolution';
-import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
-import { resolveLocalManifestDigest } from '../../localManifestDigest';
-import { getTagCandidates, type TagCandidateLogger } from '../../tagCandidates';
 import {
     wudVersionSource,
     workloadVersion,
@@ -225,25 +220,14 @@ export class Nomad extends Watcher {
     }
 
     initApiClient() {
-        let tls: HttpTlsOptions | undefined;
-        if (
-            this.configuration.cafile ||
-            this.configuration.certfile ||
-            this.configuration.keyfile
-        ) {
-            tls = {
-                ca: this.configuration.cafile
-                    ? fs.readFileSync(this.configuration.cafile)
-                    : undefined,
-                cert: this.configuration.certfile
-                    ? fs.readFileSync(this.configuration.certfile)
-                    : undefined,
-                key: this.configuration.keyfile
-                    ? fs.readFileSync(this.configuration.keyfile)
-                    : undefined,
-                rejectUnauthorized: true,
-            };
-        }
+        const tlsCerts = readTlsCertificates(this.configuration);
+        const tls: HttpTlsOptions | undefined =
+            Object.keys(tlsCerts).length > 0
+                ? {
+                      ...tlsCerts,
+                      rejectUnauthorized: true,
+                  }
+                : undefined;
 
         const headers: Record<string, string> = {};
         if (this.configuration.token) {
@@ -486,24 +470,6 @@ export class Nomad extends Watcher {
                 }
             } else {
                 this.log.debug(`Container ${containerId} already in store`);
-                let isUpdated = false;
-                if (containerInStore.watcher !== this.name) {
-                    containerInStore.watcher = this.name;
-                    isUpdated = true;
-                }
-                if (storeRegistryName) {
-                    const resolvedRegistry = getRegistry(storeRegistryName);
-                    if (
-                        resolvedRegistry?.getId &&
-                        typeof resolvedRegistry.getId === 'function' &&
-                        containerInStore.image.registry.name !==
-                            resolvedRegistry.getId()
-                    ) {
-                        containerInStore.image.registry.name =
-                            resolvedRegistry.getId();
-                        isUpdated = true;
-                    }
-                }
                 const watchDigest = this.resolveWatchDigest({
                     watchDigestLabel: getMeta(
                         wudWatchDigest,
@@ -513,37 +479,20 @@ export class Nomad extends Watcher {
                     registryUrl: containerInStore.image?.registry?.url,
                     imageName: containerInStore.image?.name,
                 });
-                if (
-                    containerInStore.image?.digest &&
-                    containerInStore.image.digest.watch !== watchDigest
-                ) {
-                    containerInStore.image.digest.watch = watchDigest;
-                    isUpdated = true;
-                }
-                if (containerInStore.delay !== delay) {
-                    containerInStore.delay = delay;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayPatch !== delayPatch) {
-                    containerInStore.delayPatch = delayPatch;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayMinor !== delayMinor) {
-                    containerInStore.delayMinor = delayMinor;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayMajor !== delayMajor) {
-                    containerInStore.delayMajor = delayMajor;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayFrom !== delayFrom) {
-                    containerInStore.delayFrom = delayFrom;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayStrategy !== delayStrategy) {
-                    containerInStore.delayStrategy = delayStrategy;
-                    isUpdated = true;
-                }
+                const isUpdated = this.syncStoredContainerFields(
+                    containerInStore,
+                    {
+                        watcher: this.name,
+                        resolveRegistryAlias: true,
+                        watchDigest,
+                        delay,
+                        delayPatch,
+                        delayMinor,
+                        delayMajor,
+                        delayFrom,
+                        delayStrategy,
+                    },
+                );
 
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
@@ -637,145 +586,13 @@ export class Nomad extends Watcher {
         } as Container);
     }
 
-    // ─── Version lookup & Tag filtering ───────────────────────────────────────
+    // ─── Version lookup hooks ─────────────────────────────────────────────────
 
-    async findNewVersion(container: Container, logContainer: any) {
-        const selectVersion =
-            prepareVersionSource(container) !== undefined
-                ? 'single-platform'
-                : false;
-        let registryProvider;
-        try {
-            registryProvider = getRegistry(container.image.registry.name);
-        } catch {
-            throw new Error(
-                `Unsupported registry (${container.image.registry.name})`,
-            );
-        }
-        const result: any = { tag: container.image.tag.value };
-
-        const watchDigestMeta =
+    protected getWatchDigestLabel(container: Container): string | undefined {
+        return (
             container.labels?.[wudWatchDigest] ??
-            container.labels?.[wudWatchDigestCanonical];
-        let watchDigest = false;
-        if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
-            watchDigest = watchDigestMeta.toLowerCase() === 'true';
-        } else if (!container.image.tag.semver) {
-            watchDigest = registryProvider.shouldWatchDigest(
-                undefined,
-                container.image.name,
-                this.configuration.watchdigestdefault,
-            );
-        }
-        if (container.image.digest) {
-            container.image.digest.watch = watchDigest;
-        } else {
-            container.image.digest = { watch: watchDigest };
-        }
-
-        if (!container.image.tag.semver && !watchDigest) {
-            this.log.warn(
-                `Image ${container.image.name} is not semver and digest watching is disabled. ` +
-                    `Configure wud.watch.digest=true on the task/job or set watchdigestdefault.`,
-            );
-        }
-
-        const tags =
-            container.image.tag.semver || container.includeTags
-                ? await registryProvider.getTags(container.image)
-                : [];
-
-        const tagsCandidates = this.getTagCandidates(
-            container,
-            tags,
-            logContainer,
+            container.labels?.[wudWatchDigestCanonical]
         );
-
-        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
-            await resolveCandidateUpdate({
-                registryProvider,
-                container,
-                tagsCandidates,
-                result,
-                logContainer,
-                selectVersion,
-                maxCandidates: this.configuration.delaymaxcandidates,
-            });
-
-        if (watchDigest && container.image.digest.repo) {
-            const imageToGetDigestFrom = JSON.parse(
-                JSON.stringify(container.image),
-            );
-            if (candidateTag) {
-                imageToGetDigestFrom.tag.value = candidateTag;
-            }
-            let remoteDigest = candidateRemoteDigest;
-            if (!remoteDigest) {
-                try {
-                    remoteDigest =
-                        await registryProvider.getImageManifestDigest(
-                            imageToGetDigestFrom,
-                            undefined,
-                            selectVersion,
-                            { compareInstalled: !candidateTag },
-                        );
-                } catch (e: any) {
-                    if (isNonContainerArtifactError(e)) {
-                        logContainer.warn(
-                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
-                        );
-                        return result;
-                    }
-                    throw e;
-                }
-            }
-            result.digest = remoteDigest.digest;
-            result.created = remoteDigest.created ?? result.created;
-            if (remoteDigest.indexDigest) {
-                result.indexDigest = remoteDigest.indexDigest;
-            }
-
-            let installedDigest = remoteDigest;
-            if (remoteDigest.version === 2) {
-                const localResolution = await resolveLocalManifestDigest(
-                    registryProvider,
-                    container,
-                    imageToGetDigestFrom,
-                    remoteDigest,
-                    result,
-                    candidateTag,
-                    logContainer,
-                    selectVersion,
-                );
-                if (!localResolution.resolved) {
-                    return result;
-                }
-                installedDigest =
-                    localResolution.installedDigest ?? remoteDigest;
-            } else {
-                container.image.digest.value = container.image.digest.repo;
-            }
-
-            await resolveDigestConfig({
-                registryProvider,
-                container,
-                imageToGetDigestFrom,
-                remoteDigest,
-                installedDigest,
-                result,
-                logContainer,
-            });
-        }
-
-        return result;
-    }
-
-    private getTagCandidates(
-        container: Container,
-        tags: string[],
-        logContainer: TagCandidateLogger,
-    ): string[] {
-        return getTagCandidates(container, tags, logContainer);
     }
 
     async getClusterArchitecture(): Promise<string> {
