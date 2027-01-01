@@ -1,35 +1,44 @@
 import { mount } from "@vue/test-utils";
 import ConfigurationTriggersView from "@/views/ConfigurationTriggersView.vue";
+import ConfigurationResourceView from "@/components/ConfigurationResourceView.vue";
 import * as triggerService from "@/services/trigger";
+import * as authService from "@/services/auth";
 
 vi.mock("@/services/trigger", () => ({
   getAllTriggers: vi.fn(),
   getTriggerIcon: vi.fn(() => "mdi-bell-ring"),
   getTriggerProviderIcon: vi.fn((provider: string) =>
-    provider === "slack" ? "logos:slack-icon" : "mdi-bell-ring"
+    provider === "slack" ? "logos:slack-icon" : "mdi-bell-ring",
   ),
   runTrigger: vi.fn(),
 }));
 
+vi.mock("@/services/auth", () => ({
+  getUser: vi.fn(),
+}));
+
 const mockTriggers = [
-  {
-    id: "slack.team",
-    type: "slack",
-    name: "team",
-    supportsSimulation: true,
-    configuration: { channel: "#general" },
-  },
   {
     id: "smtp.mail",
     type: "smtp",
     name: "mail",
+    icon: "mdi:email-fast-outline",
     supportsSimulation: true,
     configuration: { host: "smtp.example.com" },
+  },
+  {
+    id: "slack.team",
+    type: "slack",
+    name: "team",
+    icon: "logos:slack-icon",
+    supportsSimulation: true,
+    configuration: { channel: "#general" },
   },
   {
     id: "docker.local",
     type: "docker",
     name: "local",
+    icon: "logos:docker-icon",
     supportsSimulation: false,
     configuration: { prune: false },
   },
@@ -37,102 +46,101 @@ const mockTriggers = [
 
 describe("ConfigurationTriggersView.vue", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     (triggerService.getAllTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(mockTriggers);
+    (authService.getUser as ReturnType<typeof vi.fn>).mockResolvedValue({
+      username: "admin",
+      role: "admin",
+    });
   });
 
-  it("renders table and handles search filtering", async () => {
+  it("passes triggers to ConfigurationResourceView and opens drawer on row click", async () => {
     const wrapper = mount(ConfigurationTriggersView);
     await wrapper.setData({ triggers: mockTriggers });
 
-    const vm = wrapper.vm as any;
-    expect(vm.triggersFiltered).toHaveLength(3);
+    const resourceView = wrapper.findComponent(ConfigurationResourceView);
+    expect(resourceView.exists()).toBe(true);
+    expect(resourceView.props("title")).toBe("Triggers");
+    expect(resourceView.props("items")).toEqual(mockTriggers);
 
-    vm.search = "slack";
-    expect(vm.triggersFiltered).toHaveLength(1);
-    expect(vm.triggersFiltered[0].type).toBe("slack");
+    resourceView.vm.onRowClick({}, { item: mockTriggers[1] });
+    await wrapper.vm.$nextTick();
 
-    vm.search = "";
-    expect(vm.triggersFiltered).toHaveLength(3);
-  });
-
-  it("opens drawer on row click", async () => {
-    const wrapper = mount(ConfigurationTriggersView);
-    await wrapper.setData({ triggers: mockTriggers });
-
-    const vm = wrapper.vm as any;
-    expect(vm.drawerOpen).toBe(false);
-
-    vm.onRowClick({}, { item: mockTriggers[0] });
-    expect(vm.drawerOpen).toBe(true);
-    expect(vm.selectedTrigger).toEqual(mockTriggers[0]);
-    expect(vm.canTestSelectedTrigger).toBe(true);
+    expect(wrapper.vm.selectedTrigger).toEqual(mockTriggers[1]);
+    expect(wrapper.vm.canTestSelectedTrigger).toBe(true);
   });
 
   it("disables trigger testing for non-simulatable action triggers and read-only users", async () => {
     const wrapper = mount(ConfigurationTriggersView);
     await wrapper.setData({
       triggers: mockTriggers,
-      currentUser: { username: "admin", role: "admin" },
+      currentUser: { role: "admin" },
     });
 
-    const vm = wrapper.vm as any;
+    const resourceView = wrapper.findComponent(ConfigurationResourceView);
 
     // Action trigger (docker) cannot be tested even by admin
-    vm.onRowClick({}, { item: mockTriggers[2] });
+    resourceView.vm.onRowClick({}, { item: mockTriggers[2] });
     await wrapper.vm.$nextTick();
-    expect(vm.selectedTrigger.id).toBe("docker.local");
-    expect(vm.canTestSelectedTrigger).toBe(false);
+    expect(wrapper.vm.selectedTrigger?.id).toBe("docker.local");
+    expect(wrapper.vm.canTestSelectedTrigger).toBe(false);
     expect(wrapper.findComponent({ name: "TriggerTestDialog" }).exists()).toBe(false);
     expect(wrapper.text()).not.toContain("Test this trigger");
 
     // Notification trigger (slack) can be tested by admin
-    vm.onRowClick({}, { item: mockTriggers[0] });
+    resourceView.vm.onRowClick({}, { item: mockTriggers[1] });
     await wrapper.vm.$nextTick();
-    expect(vm.canTestSelectedTrigger).toBe(true);
+    expect(wrapper.vm.canTestSelectedTrigger).toBe(true);
     expect(wrapper.findComponent({ name: "TriggerTestDialog" }).exists()).toBe(true);
+    expect(wrapper.text()).toContain("Test this trigger");
 
     // Read-only user cannot test notification trigger
-    await wrapper.setData({ currentUser: { username: "viewer", role: "ro" } });
+    await wrapper.setData({ currentUser: { role: "ro" } });
     await wrapper.vm.$nextTick();
-    expect(vm.canTestSelectedTrigger).toBe(false);
+    expect(wrapper.vm.canTestSelectedTrigger).toBe(false);
     expect(wrapper.findComponent({ name: "TriggerTestDialog" }).exists()).toBe(false);
   });
 
-  it("refreshes triggers on refreshTriggers and enriches icons", async () => {
+  it("refreshes and sorts triggers on refreshTriggers without redundant icon remapping", async () => {
     const wrapper = mount(ConfigurationTriggersView);
-    const vm = wrapper.vm as any;
 
-    await vm.refreshTriggers();
-    expect(triggerService.getAllTriggers).toHaveBeenCalled();
-    expect(vm.triggers).toHaveLength(3);
+    await wrapper.vm.refreshTriggers();
+
+    expect(triggerService.getAllTriggers).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.triggers.map((t) => t.id)).toEqual([
+      "docker.local",
+      "slack.team",
+      "smtp.mail",
+    ]);
+    expect(wrapper.vm.triggers[1].icon).toBe("logos:slack-icon");
   });
 
-  it("maps custom icon from configuration.icon on refreshTriggers", async () => {
-    const customTriggers = [
-      {
-        id: "custom.mytrigger",
-        type: "custom",
-        name: "mytrigger",
-        configuration: { icon: "mdi:webhook" },
-      },
-      {
-        id: "slack.team",
-        type: "slack",
-        name: "team",
-        configuration: {},
-      },
-    ];
-    (triggerService.getAllTriggers as ReturnType<typeof vi.fn>).mockResolvedValue(customTriggers);
-
+  it("notifies on refresh failure", async () => {
+    (triggerService.getAllTriggers as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("triggers error"),
+    );
     const wrapper = mount(ConfigurationTriggersView);
-    const vm = wrapper.vm as any;
 
-    await vm.refreshTriggers();
+    await wrapper.vm.refreshTriggers();
 
-    expect(vm.triggers).toHaveLength(2);
-    const customTrig = vm.triggers.find((t: any) => t.id === "custom.mytrigger");
-    const slackTrig = vm.triggers.find((t: any) => t.id === "slack.team");
-    expect(customTrig.icon).toBe("mdi:webhook");
-    expect(slackTrig.icon).toBe("logos:slack-icon");
+    expect(wrapper.vm.$eventBus.emit).toHaveBeenCalledWith(
+      "notify",
+      "Error when trying to load the triggers (triggers error)",
+      "error",
+    );
+  });
+
+  it("loads and sorts triggers in beforeRouteEnter", async () => {
+    const next = vi.fn();
+    await ConfigurationTriggersView.beforeRouteEnter?.({} as never, {} as never, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    const vm: { triggers: Array<{ id?: string }> } = { triggers: [] };
+    next.mock.calls[0][0](vm);
+    expect(vm.triggers.map((t) => t.id)).toEqual([
+      "docker.local",
+      "slack.team",
+      "smtp.mail",
+    ]);
   });
 });
