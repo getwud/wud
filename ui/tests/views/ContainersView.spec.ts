@@ -64,7 +64,6 @@ describe('ContainersView', () => {
         stubs: {
           'container-filter': true,
           'v-navigation-drawer': { name: 'VNavigationDrawer', props: ['width'], template: '<div><slot /></div>' },
-          'container-item': true,
           'v-data-table': {
             name: 'VDataTable',
             props: ['items', 'mobile'],
@@ -348,7 +347,7 @@ describe('ContainersView', () => {
     const testWrapper = mount(ContainersView, {
       global: {
         provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
-        stubs: { 'container-filter': true, 'container-item': true },
+        stubs: { 'container-filter': true },
         mocks: { $router: { push } },
       },
     });
@@ -815,7 +814,6 @@ describe('ContainersView', () => {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
-            'container-item': true,
           },
         },
       });
@@ -830,7 +828,6 @@ describe('ContainersView', () => {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
-            'container-item': true,
           },
         },
       });
@@ -852,7 +849,6 @@ describe('ContainersView', () => {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
-            'container-item': true,
           },
         },
       });
@@ -1021,7 +1017,6 @@ describe('ContainersView', () => {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
-            'container-item': true,
           },
         },
       });
@@ -1124,7 +1119,6 @@ describe('ContainersView', () => {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
-            'container-item': true,
             'v-data-table': {
               template: `
                 <div class="v-data-table">
@@ -1696,7 +1690,6 @@ describe('ContainersView', () => {
           provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
           stubs: {
             'container-filter': true,
-            'container-item': true,
             'v-data-table': {
               template: `
                 <div class="v-data-table">
