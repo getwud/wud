@@ -147,6 +147,36 @@ function hasExplicitTag(imageRef: string): boolean {
 }
 
 /**
+ * Return true if `candidate` is the image reference `target`, optionally
+ * prefixed by a registry host (e.g. `docker.io/test/test:1.2.3` for
+ * `test/test:1.2.3`) and, when `allowTagSuffix` is set, optionally followed
+ * by a `:tag` suffix (used when `target` is a bare repository name).
+ *
+ * A plain substring check also matches a different tag that has the current
+ * tag as a prefix (`test/test:1.2.30`, `test/test:1.2.3-alpine`) or a
+ * different repository that has the current one as a suffix
+ * (`xtest/test:1.2.3`), which can select the wrong compose service.
+ */
+function matchesImageReference(
+    candidate: string,
+    target: string,
+    allowTagSuffix = false,
+): boolean {
+    if (!candidate || !target) {
+        return false;
+    }
+    if (candidate === target || candidate.endsWith(`/${target}`)) {
+        return true;
+    }
+    if (!allowTagSuffix) {
+        return false;
+    }
+    return (
+        candidate.startsWith(`${target}:`) || candidate.includes(`/${target}:`)
+    );
+}
+
+/**
  * Match a compose service image against a container image, supporting:
  * - standard images (repo:tag)
  * - digest-pinned images with tag (repo:tag@sha256:...)
@@ -169,7 +199,7 @@ function isMatchingServiceImage(
           )
         : undefined;
 
-    if (currentImage && serviceImage.includes(currentImage)) {
+    if (currentImage && matchesImageReference(serviceImage, currentImage)) {
         return true;
     }
 
@@ -179,7 +209,7 @@ function isMatchingServiceImage(
         return Boolean(
             currentImage &&
             !hasExplicitTag(serviceImage) &&
-            `${serviceImage}:latest`.includes(currentImage),
+            matchesImageReference(`${serviceImage}:latest`, currentImage),
         );
     }
 
@@ -189,7 +219,7 @@ function isMatchingServiceImage(
     if (
         currentImage &&
         imageWithoutDigest &&
-        imageWithoutDigest.includes(currentImage)
+        matchesImageReference(imageWithoutDigest, currentImage)
     ) {
         return true;
     }
@@ -197,7 +227,7 @@ function isMatchingServiceImage(
     if (
         currentImage &&
         !hasExplicitTag(imageWithoutDigest) &&
-        `${imageWithoutDigest}:latest`.includes(currentImage)
+        matchesImageReference(`${imageWithoutDigest}:latest`, currentImage)
     ) {
         return true;
     }
@@ -207,7 +237,10 @@ function isMatchingServiceImage(
         ? registry.getImageFullName(container.image, '').replace(/:$/, '')
         : container.image?.name;
 
-    if (repoFullName && imageWithoutDigest.includes(repoFullName)) {
+    if (
+        repoFullName &&
+        matchesImageReference(imageWithoutDigest, repoFullName, true)
+    ) {
         if (
             digest &&
             (digest === container.image?.digest?.repo ||
