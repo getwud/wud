@@ -69,7 +69,7 @@ export default defineComponent({
         }
       } catch (e: any) {
         this.loading = false;
-        (this as any).$eventBus?.emit(
+        this.$eventBus?.emit(
           "notify",
           `Unable to connect to OIDC provider (${e.message})`,
           "error",

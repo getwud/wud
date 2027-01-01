@@ -448,7 +448,7 @@ export default defineComponent({
           triggerName: this.selectedTrigger.name,
           ...(this.container.isCoolingDown ? { overrideCooldown: true } : {}),
         });
-        const bus = this.eventBus || (this as unknown as { $eventBus?: { emit: (e: string, ...a: unknown[]) => void } }).$eventBus;
+        const bus = this.eventBus || this.$eventBus;
         bus?.emit(
           "notify",
           `Update triggered successfully for ${this.containerDisplayName}`,
@@ -456,7 +456,7 @@ export default defineComponent({
         this.$emit("updated", this.selectedTrigger);
         this.close();
       } catch (err: unknown) {
-        const bus = this.eventBus || (this as unknown as { $eventBus?: { emit: (e: string, ...a: unknown[]) => void } }).$eventBus;
+        const bus = this.eventBus || this.$eventBus;
         const errorMessage = err instanceof Error ? err.message : String(err);
         bus?.emit(
           "notify",

@@ -315,10 +315,10 @@ export default defineComponent({
           triggerName: this.trigger.name,
           container: payload,
         });
-        (this as any).$eventBus?.emit("notify", "Trigger executed with success");
+        this.$eventBus?.emit("notify", "Trigger executed with success");
         this.close();
       } catch (err: any) {
-        (this as any).$eventBus?.emit(
+        this.$eventBus?.emit(
           "notify",
           `Trigger executed with error (${err.message})`,
           "error",

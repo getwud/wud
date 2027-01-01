@@ -136,7 +136,7 @@
 import { getServer, getServerIcon } from "@/services/server";
 import { getLog, getLogIcon } from "@/services/log";
 import { getStore, getStoreIcon } from "@/services/store";
-import { copyToClipboard } from "@/services/clipboard";
+import { copyAndNotify } from "@/services/clipboard";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -232,22 +232,7 @@ export default defineComponent({
     },
 
     async copyValue(key: string, value: any) {
-      const textToCopy =
-        value === null || value === undefined
-          ? ""
-          : typeof value === "object"
-          ? JSON.stringify(value, null, 2)
-          : String(value);
-      const copied = await copyToClipboard(textToCopy);
-      if (copied) {
-        (this as any).$eventBus?.emit("notify", `${key} copied to clipboard`);
-      } else {
-        (this as any).$eventBus?.emit(
-          "notify",
-          `Unable to copy ${key} to clipboard`,
-          "warning"
-        );
-      }
+      await copyAndNotify(this.$eventBus, key, value);
     },
 
     async refreshServer() {
@@ -262,7 +247,7 @@ export default defineComponent({
         this.store = store;
         this.log = log;
       } catch (e: any) {
-        (this as any).$eventBus?.emit(
+        this.$eventBus?.emit(
           "notify",
           `Error when trying to load the server configuration (${e.message})`,
           "error"

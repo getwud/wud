@@ -126,7 +126,7 @@
 
 <script lang="ts">
 import { getRegistryProviderIcon } from "@/services/registry";
-import { copyToClipboard } from "@/services/clipboard";
+import { copyAndNotify } from "@/services/clipboard";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -160,16 +160,7 @@ export default defineComponent({
 
   methods: {
     async copyToClipboard(kind: string, value: string) {
-      const copied = await copyToClipboard(value);
-      if (copied) {
-        (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
-      } else {
-        (this as any).$eventBus.emit(
-          "notify",
-          `Unable to copy ${kind} to clipboard`,
-          "warning"
-        );
-      }
+      await copyAndNotify(this.$eventBus, kind, value);
     },
   },
 });

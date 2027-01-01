@@ -256,28 +256,23 @@
                 <v-icon size="small" class="mr-1 text-primary">mdi-swap-horizontal-bold</v-icon>
                 Switch Demo Role:
               </div>
-              <v-list-item rounded="md" class="px-3" @click="switchDemoUser('homelab-admin')">
+              <v-list-item
+                v-for="demoUser in demoUsers"
+                :key="demoUser.username"
+                rounded="md"
+                class="px-3"
+                @click="switchDemoUser(demoUser.username)"
+              >
                 <template v-slot:prepend>
-                  <v-icon icon="mdi-shield-crown-outline" color="error" class="mr-2" size="18" />
+                  <v-icon
+                    :icon="demoUser.icon"
+                    :color="demoUser.iconColor"
+                    :class="['mr-2', { 'text-medium-emphasis': !demoUser.iconColor }]"
+                    size="18"
+                  />
                 </template>
                 <v-list-item-title class="text-body-small">
-                  Admin <span class="text-medium-emphasis font-weight-light">(homelab-admin)</span>
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item rounded="md" class="px-3" @click="switchDemoUser('developer')">
-                <template v-slot:prepend>
-                  <v-icon icon="mdi-pencil-outline" color="primary" class="mr-2" size="18" />
-                </template>
-                <v-list-item-title class="text-body-small">
-                  Read/Write <span class="text-medium-emphasis font-weight-light">(developer)</span>
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item rounded="md" class="px-3" @click="switchDemoUser('viewer-oidc')">
-                <template v-slot:prepend>
-                  <v-icon icon="mdi-eye-outline" class="mr-2 text-medium-emphasis" size="18" />
-                </template>
-                <v-list-item-title class="text-body-small">
-                  Read-Only <span class="text-medium-emphasis font-weight-light">(viewer-oidc)</span>
+                  {{ demoUser.label }} <span class="text-medium-emphasis font-weight-light">({{ demoUser.username }})</span>
                 </v-list-item-title>
               </v-list-item>
             </template>
@@ -328,6 +323,7 @@ import { getLogIcon } from "@/services/log";
 import { logout } from "@/services/auth";
 import { getAppInfos } from "@/services/app";
 import { isDemoMode, mockService } from "@/services/mock";
+import { DEMO_USERS, getRoleColor } from "@/utils/userDisplay";
 
 export default defineComponent({
   props: {
@@ -456,11 +452,7 @@ export default defineComponent({
       return "";
     });
 
-    const roleColor = computed(() => {
-      if (userRole.value === "admin") return "error";
-      if (userRole.value === "rw") return "primary";
-      return "grey-darken-2";
-    });
+    const roleColor = computed(() => getRoleColor(userRole.value));
 
     const userSubtitle = computed(() => {
       if (props.user && props.user.username && props.user.username !== "anonymous") {
@@ -502,6 +494,7 @@ export default defineComponent({
       userInitial,
       version,
       isDemo,
+      demoUsers: DEMO_USERS,
       switchDemoUser,
     };
   },

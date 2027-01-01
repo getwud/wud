@@ -446,7 +446,13 @@ import {
 } from '@/services/profile';
 import { UserItem } from '@/services/user';
 import { setCurrentUser } from '@/composables/useItemsPerPage';
-import { copyToClipboard } from '@/services/clipboard';
+import { copyAndNotify } from '@/services/clipboard';
+import {
+  formatLocaleDate,
+  formatRole,
+  getRoleColor,
+} from '@/utils/userDisplay';
+import { minLengthRule, requiredRule } from '@/utils/validationRules';
 import {
   applyThemePreference,
   getStoredThemePreference,
@@ -508,46 +514,13 @@ export default defineComponent({
     ];
 
     const rules = {
-      required: (v: string) => !!v || 'Required field',
-      minLength: (v: string) => !v || v.length >= 6 || 'Minimum 6 characters',
+      required: requiredRule(),
+      minLength: minLengthRule(6),
       matchesNew: (v: string) => v === newPassword.value || 'Passwords do not match',
     };
 
     const notify = (msg: string, level = 'info') => {
       eventBus?.emit('notify', msg, level);
-    };
-
-    const getRoleColor = (role?: string) => {
-      switch (role) {
-        case 'admin':
-          return 'error';
-        case 'rw':
-          return 'primary';
-        case 'ro':
-        default:
-          return 'grey-darken-2';
-      }
-    };
-
-    const formatRole = (role?: string) => {
-      switch (role) {
-        case 'admin':
-          return 'Admin';
-        case 'rw':
-          return 'Read/Write';
-        case 'ro':
-        default:
-          return 'Read-Only';
-      }
-    };
-
-    const formatDate = (dateStr?: string | null) => {
-      if (!dateStr) return 'N/A';
-      try {
-        return new Date(dateStr).toLocaleString();
-      } catch {
-        return dateStr;
-      }
     };
 
     const loadProfileData = async () => {
@@ -673,12 +646,13 @@ export default defineComponent({
 
     const copyTokenToClipboard = async () => {
       if (!generatedSecret.value) return;
-      const copied = await copyToClipboard(generatedSecret.value);
-      if (copied) {
-        notify('Token copied to clipboard', 'success');
-      } else {
-        notify('Unable to copy to clipboard', 'warning');
-      }
+      await copyAndNotify(
+        eventBus,
+        '',
+        generatedSecret.value,
+        'Token copied to clipboard',
+        'success',
+      );
     };
 
     const openDeleteTokenDialog = (tok: ApiTokenItem) => {
@@ -728,7 +702,7 @@ export default defineComponent({
       rules,
       getRoleColor,
       formatRole,
-      formatDate,
+      formatDate: formatLocaleDate,
       loadProfileData,
       onThemeChange,
       submitPasswordChange,

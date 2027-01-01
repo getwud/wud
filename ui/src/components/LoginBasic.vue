@@ -63,34 +63,16 @@
         </div>
         <div class="d-flex flex-column gap-2">
           <v-btn
+            v-for="demoUser in demoUsers"
+            :key="demoUser.username"
             size="small"
             variant="tonal"
-            color="error"
+            :color="demoUser.color"
             class="text-none justify-start mb-1"
-            prepend-icon="mdi-shield-crown-outline"
-            @click="quickLogin('homelab-admin')"
+            :prepend-icon="demoUser.icon"
+            @click="quickLogin(demoUser.username)"
           >
-            Admin <span class="text-medium-emphasis ml-1 font-weight-regular">(homelab-admin)</span>
-          </v-btn>
-          <v-btn
-            size="small"
-            variant="tonal"
-            color="primary"
-            class="text-none justify-start mb-1"
-            prepend-icon="mdi-pencil-outline"
-            @click="quickLogin('developer')"
-          >
-            Read / Write <span class="text-medium-emphasis ml-1 font-weight-regular">(developer)</span>
-          </v-btn>
-          <v-btn
-            size="small"
-            variant="tonal"
-            color="grey-darken-1"
-            class="text-none justify-start mb-1"
-            prepend-icon="mdi-eye-outline"
-            @click="quickLogin('viewer-oidc')"
-          >
-            Read-Only <span class="text-medium-emphasis ml-1 font-weight-regular">(viewer-oidc)</span>
+            {{ demoUser.label }} <span class="text-medium-emphasis ml-1 font-weight-regular">({{ demoUser.username }})</span>
           </v-btn>
         </div>
         <div class="text-body-small text-medium-emphasis mt-2 text-center">
@@ -104,6 +86,8 @@
 <script lang="ts">
 import { loginBasic } from "@/services/auth";
 import { isDemoMode } from "@/services/mock";
+import { DEMO_USERS } from "@/utils/userDisplay";
+import { requiredRule } from "@/utils/validationRules";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -115,8 +99,9 @@ export default defineComponent({
       loading: false,
       errorMessage: "",
       isDemo: isDemoMode(),
+      demoUsers: DEMO_USERS,
       rules: {
-        required: (value: any) => !!value || "Required",
+        required: requiredRule("Required"),
       },
     };
   },
@@ -161,7 +146,7 @@ export default defineComponent({
           this.$emit("authentication-success");
         } catch (e: any) {
           this.errorMessage = "Invalid username or password";
-          (this as any).$eventBus?.emit(
+          this.$eventBus?.emit(
             "notify",
             "Username or password error",
             "error",

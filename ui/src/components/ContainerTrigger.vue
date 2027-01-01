@@ -118,9 +118,9 @@ export default defineComponent({
             ? { overrideCooldown: true }
             : {}),
         });
-        (this as any).$eventBus?.emit("notify", "Trigger executed with success");
+        this.$eventBus?.emit("notify", "Trigger executed with success");
       } catch (err: any) {
-        (this as any).$eventBus?.emit(
+        this.$eventBus?.emit(
           "notify",
           `Trigger executed with error (${err.message})`,
           "error",

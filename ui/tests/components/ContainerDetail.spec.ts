@@ -127,8 +127,8 @@ describe('ContainerDetail', () => {
     expect(listTitles).not.toContain('Link template');
   });
 
-  it('calls copyToClipboard when copy button is clicked', async () => {
-    (clipboardService.copyToClipboard as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+  it('calls copyAndNotify when copy button is clicked', async () => {
+    (clipboardService.copyAndNotify as ReturnType<typeof vi.fn>).mockResolvedValue(true);
 
     wrapper = mount(ContainerDetail, {
       props: {
@@ -137,7 +137,11 @@ describe('ContainerDetail', () => {
     });
 
     await wrapper.vm.copyToClipboard('container id', 'c123456789');
-    expect(clipboardService.copyToClipboard).toHaveBeenCalledWith('c123456789');
+    expect(clipboardService.copyAndNotify).toHaveBeenCalledWith(
+      expect.anything(),
+      'container id',
+      'c123456789',
+    );
   });
 
   it('does not render unsafe javascript: URLs as href links', () => {
