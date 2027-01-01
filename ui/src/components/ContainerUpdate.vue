@@ -69,9 +69,6 @@
           <v-chip v-if="semver" size="x-small" variant="outlined" color="success" label
             >semver</v-chip
           >
-        </v-list-item-title>
-        <v-list-item-subtitle>
-          {{ result.tag }}
           <v-tooltip bottom>
             <template v-slot:activator="{ props }">
               <v-btn
@@ -86,6 +83,9 @@
             </template>
             <span class="text-body-small">Copy to clipboard</span>
           </v-tooltip>
+        </v-list-item-title>
+        <v-list-item-subtitle>
+          {{ result.tag }}
         </v-list-item-subtitle>
       </v-list-item>
       <v-list-item v-if="result.version">
@@ -119,9 +119,8 @@
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-function-variant</v-icon>
         </template>
-        <v-list-item-title> Digest </v-list-item-title>
-        <v-list-item-subtitle>
-          {{ result.digest }}
+        <v-list-item-title>
+          Digest
           <v-tooltip bottom>
             <template v-slot:activator="{ props }">
               <v-btn
@@ -136,6 +135,9 @@
             </template>
             <span class="text-body-small">Copy to clipboard</span>
           </v-tooltip>
+        </v-list-item-title>
+        <v-list-item-subtitle>
+          {{ result.digest }}
         </v-list-item-subtitle>
       </v-list-item>
       <v-list-item v-if="updateKind && updateKind.kind && updateKind.kind !== 'unknown'">

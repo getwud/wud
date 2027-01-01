@@ -449,18 +449,22 @@ class Trigger extends Component {
         return ['docker', 'dockercompose', 'nomad'].includes(this.type);
     }
 
-    async handleContainerUpdateSuccess(container: Container) {
+    async handleContainerUpdateEvent(
+        container: Container,
+        updateEvent: 'success' | 'failure',
+    ) {
         if (this.isMutating()) return;
         if (!this.mustTrigger(container)) return;
-        if (!this.getSubscribedEvents(container).includes('success')) return;
+        if (!this.getSubscribedEvents(container).includes(updateEvent)) return;
+        const eventLabel = updateEvent === 'success' ? 'successful' : 'failed';
         this.log.debug(
-            `Handling successful update event for ${container.name}`,
+            `Handling ${eventLabel} update event for ${container.name}`,
         );
         let status = 'error';
         try {
             const containerWithEvent: Container = {
                 ...container,
-                updateEvent: 'success',
+                updateEvent,
             };
             if (this.configuration.mode === 'batch') {
                 await this.triggerBatch([containerWithEvent]);
@@ -477,30 +481,12 @@ class Trigger extends Component {
         }
     }
 
+    async handleContainerUpdateSuccess(container: Container) {
+        await this.handleContainerUpdateEvent(container, 'success');
+    }
+
     async handleContainerUpdateFailure(container: Container) {
-        if (this.isMutating()) return;
-        if (!this.mustTrigger(container)) return;
-        if (!this.getSubscribedEvents(container).includes('failure')) return;
-        this.log.debug(`Handling failed update event for ${container.name}`);
-        let status = 'error';
-        try {
-            const containerWithEvent: Container = {
-                ...container,
-                updateEvent: 'failure',
-            };
-            if (this.configuration.mode === 'batch') {
-                await this.triggerBatch([containerWithEvent]);
-            } else {
-                await this.trigger(containerWithEvent);
-            }
-            status = 'success';
-        } catch (e: unknown) {
-            const message = e instanceof Error ? e.message : String(e);
-            this.log.warn(`Error (${message})`);
-            this.log.debug(e);
-        } finally {
-            this.increasePrometheusTriggerCounter(status);
-        }
+        await this.handleContainerUpdateEvent(container, 'failure');
     }
 
     isTriggerIncludedOrExcluded(containerResult: Container, trigger: string) {
@@ -1000,8 +986,9 @@ class Trigger extends Component {
      * Send a rollback notification. No-op by default; overridden by
      * notification triggers that support rollback alerts.
      */
-    async triggerRollback(_rollbackReport: RollbackReport): Promise<void> {
+    async triggerRollback(_rollbackReport: RollbackReport): Promise<unknown> {
         // do nothing by default
+        return undefined;
     }
 
     /**
@@ -1096,21 +1083,23 @@ class Trigger extends Component {
     /**
      * Trigger method. Must be overridden in trigger implementation class.
      */
-    async trigger(_containerWithResult: Container) {
+    async trigger(_containerWithResult: Container): Promise<unknown> {
         // do nothing by default
         this.log.warn(
             'Cannot trigger container result; this trigger does not implement "simple" mode',
         );
+        return undefined;
     }
 
     /**
      * Trigger batch method. Must be overridden in trigger implementation class.
      */
-    async triggerBatch(_containersWithResult: Container[]) {
+    async triggerBatch(_containersWithResult: Container[]): Promise<unknown> {
         // do nothing by default
         this.log.warn(
             'Cannot trigger container results; this trigger does not implement "batch" mode',
         );
+        return undefined;
     }
 
     /**

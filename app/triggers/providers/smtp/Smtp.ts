@@ -1,17 +1,43 @@
-// @ts-nocheck
-import nodemailer from 'nodemailer';
-import Trigger from '../Trigger';
+import type Joi from 'joi';
+import nodemailer, { type Transporter } from 'nodemailer';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface SmtpAddress {
+    address: string;
+    name?: string;
+}
+
+export interface SmtpTlsConfiguration {
+    enabled?: boolean;
+    verify?: boolean;
+}
+
+export interface SmtpConfiguration extends NotificationConfiguration {
+    host?: string;
+    allowcustomtld?: boolean;
+    port?: number;
+    user?: string;
+    pass?: string;
+    from?: SmtpAddress | string;
+    to?: string;
+    tls?: SmtpTlsConfiguration;
+}
 
 /**
  * SMTP Trigger implementation
  */
-class Smtp extends Trigger {
+class Smtp extends NotificationTrigger {
     static fromDeprecationWarningMessage =
         'WUD_TRIGGER_SMTP_[trigger_name]_FROM is deprecated, use WUD_TRIGGER_SMTP_[trigger_name]_FROM_ADDRESS instead';
 
+    public configuration: SmtpConfiguration = {};
+    public transporter?: Transporter;
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         const emailAddressSchema = this.joi
@@ -23,27 +49,30 @@ class Smtp extends Trigger {
                 otherwise: this.joi.string().email(),
             });
 
-        const nodemailerAddressSchema = this.joi
-            .extend({
-                type: 'withBackwardCompatibility',
-                base: this.joi
-                    .object({
-                        address: emailAddressSchema,
-                        name: this.joi.string().optional(),
-                    })
-                    .required(),
-                messages: {
-                    'from.deprecated': Smtp.fromDeprecationWarningMessage,
+        const extendedJoi = this.joi.extend({
+            type: 'withBackwardCompatibility',
+            base: this.joi
+                .object({
+                    address: emailAddressSchema,
+                    name: this.joi.string().optional(),
+                })
+                .required(),
+            messages: {
+                'from.deprecated': Smtp.fromDeprecationWarningMessage,
+            },
+            coerce: {
+                from: 'string',
+                method(value: string, helpers: Joi.CustomHelpers) {
+                    helpers.warn('from.deprecated');
+                    return { value: { address: value } };
                 },
-                coerce: {
-                    from: 'string',
-                    method(value, helpers) {
-                        helpers.warn('from.deprecated');
-                        return { value: { address: value } };
-                    },
-                },
-            })
-            .withBackwardCompatibility();
+            },
+        });
+        const nodemailerAddressSchema = (
+            extendedJoi as unknown as {
+                withBackwardCompatibility: () => Joi.ObjectSchema;
+            }
+        ).withBackwardCompatibility();
 
         return this.joi.object().keys({
             host: [
@@ -70,9 +99,8 @@ class Smtp extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): SmtpConfiguration {
         return {
             ...this.configuration,
             host: this.configuration.host,
@@ -88,8 +116,8 @@ class Smtp extends Trigger {
     /**
      * Init trigger.
      */
-    initTrigger() {
-        let auth;
+    async initTrigger(): Promise<void> {
+        let auth: { user?: string; pass?: string } | undefined;
         if (this.configuration.user || this.configuration.pass) {
             auth = {
                 user: this.configuration.user,
@@ -100,7 +128,7 @@ class Smtp extends Trigger {
             host: this.configuration.host,
             port: this.configuration.port,
             auth,
-            secure: this.configuration.tls && this.configuration.tls.enabled,
+            secure: Boolean(this.configuration.tls?.enabled),
             tls: {
                 rejectUnauthorized: this.configuration.tls
                     ? this.configuration.tls.verify
@@ -109,53 +137,12 @@ class Smtp extends Trigger {
         });
     }
 
-    /**
-     * Send a mail with new container version details.
-     *
-     * @param container the container
-     * @returns {Promise<void>}
-     */
-    async trigger(container) {
-        return this.transporter.sendMail({
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        return this.transporter!.sendMail({
             from: this.configuration.from,
             to: this.configuration.to,
-            subject: this.renderSimpleTitle(container),
-            text: this.renderSimpleBody(container),
-        });
-    }
-
-    /**
-     * Send a mail with new container versions details.
-     * @param containers
-     * @returns {Promise<void>}
-     */
-    async triggerBatch(containers) {
-        return this.transporter.sendMail({
-            from: this.configuration.from,
-            to: this.configuration.to,
-            subject: this.renderBatchTitle(containers),
-            text: this.renderBatchBody(containers),
-        });
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send a mail with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport) {
-        return this.transporter.sendMail({
-            from: this.configuration.from,
-            to: this.configuration.to,
-            subject: this.renderRollbackTitle(rollbackReport),
-            text: this.renderRollbackBody(rollbackReport),
+            subject: payload.title,
+            text: payload.body,
         });
     }
 }

@@ -1,14 +1,26 @@
-// @ts-nocheck
 import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface ZulipConfiguration extends NotificationConfiguration {
+    url?: string;
+    botemail?: string;
+    apikey?: string;
+    type?: 'stream' | 'direct';
+    to?: string;
+    topic?: string;
+}
 
 /**
  * Zulip Trigger implementation
  */
-class Zulip extends Trigger {
+class Zulip extends NotificationTrigger {
+    public configuration: ZulipConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -28,9 +40,8 @@ class Zulip extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): ZulipConfiguration {
         return {
             ...this.configuration,
             url: Zulip.maskUrl(this.configuration.url),
@@ -38,76 +49,23 @@ class Zulip extends Trigger {
         };
     }
 
-    /**
-     * Notify Zulip with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
-     */
-    async trigger(container) {
-        const message = this.composeMessage(container);
-        return this.sendMessage(message);
+    protected formatTitleAndBody(title: string, body: string): string {
+        return title ? `**${title}**\n\n${body}` : body;
     }
 
-    composeMessage(container) {
-        const body = this.renderSimpleBody(container);
-        if (this.configuration.disabletitle) {
-            return body;
-        }
-        const title = this.renderSimpleTitle(container);
-        return `**${title}**\n\n${body}`;
-    }
-
-    /**
-     * Notify Zulip with batch container update details.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        const message = this.composeBatchMessage(containers);
-        return this.sendMessage(message);
-    }
-
-    composeBatchMessage(containers) {
-        const body = this.renderBatchBody(containers);
-        if (this.configuration.disabletitle) {
-            return body;
-        }
-        const title = this.renderBatchTitle(containers);
-        return `**${title}**\n\n${body}`;
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Notify Zulip with rollback details.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        const body = this.renderRollbackBody(rollbackReport);
-        if (this.configuration.disabletitle) {
-            return this.sendMessage(body);
-        }
-        const title = this.renderRollbackTitle(rollbackReport);
-        return this.sendMessage(`**${title}**\n\n${body}`);
+    protected sendNotification(payload: NotificationPayload): Promise<unknown> {
+        return this.sendMessage(payload.text);
     }
 
     /**
      * Send message to Zulip Messages API.
-     * @param {string} text
-     * @returns {Promise<*>}
      */
-    async sendMessage(text) {
+    async sendMessage(text: string): Promise<unknown> {
         const params = new URLSearchParams();
-        params.append('type', this.configuration.type);
-        params.append('to', this.configuration.to);
+        params.append('type', this.configuration.type!);
+        params.append('to', this.configuration.to!);
         if (this.configuration.type === 'stream') {
-            params.append('topic', this.configuration.topic);
+            params.append('topic', this.configuration.topic!);
         }
         params.append('content', text);
 

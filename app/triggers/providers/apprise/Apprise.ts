@@ -1,15 +1,33 @@
-// @ts-nocheck
 import { httpRequest } from '../../../http/client';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 
-import Trigger from '../Trigger';
+export interface AppriseConfiguration extends NotificationConfiguration {
+    url?: string;
+    urls?: string;
+    config?: string;
+    tag?: string;
+}
+
+interface AppriseMessageBody {
+    title: string;
+    body: string;
+    format: 'text';
+    type: 'info' | 'warning';
+    tag?: string;
+    urls?: string;
+}
 
 /**
  * Apprise Trigger implementation
  */
-class Apprise extends Trigger {
+class Apprise extends NotificationTrigger {
+    public configuration: AppriseConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi
@@ -27,9 +45,8 @@ class Apprise extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): AppriseConfiguration {
         return {
             ...this.configuration,
             url: Apprise.maskUrl(this.configuration.url, { maskPath: true }),
@@ -39,18 +56,16 @@ class Apprise extends Trigger {
 
     /**
      * Send an HTTP Request to Apprise.
-     * @param title the title
-     * @param body the body
-     * @param type the notification type ('info' | 'warning' etc.)
-     * @returns {Promise<*>}
      */
-    async sendNotification(title, body, type = 'info') {
+    protected async sendNotification(
+        payload: NotificationPayload,
+    ): Promise<unknown> {
         let uri = `${this.configuration.url}/notify`;
-        const data = {
-            title,
-            body,
+        const data: AppriseMessageBody = {
+            title: payload.title,
+            body: payload.body,
             format: 'text',
-            type,
+            type: payload.mode === 'rollback' ? 'warning' : 'info',
         };
 
         // Persistent storage usage (target apprise yml config file and tags)
@@ -64,59 +79,12 @@ class Apprise extends Trigger {
         } else {
             data.urls = this.configuration.urls;
         }
-        const options = {
+        const response = await httpRequest({
             method: 'POST',
             url: uri,
             body: data,
-        };
-        const response = await httpRequest(options);
+        });
         return response.data;
-    }
-
-    /**
-     * Send an HTTP Request to Apprise.
-     * @param container the container
-     * @returns {Promise<void>}
-     */
-    async trigger(container) {
-        return this.sendNotification(
-            this.renderSimpleTitle(container),
-            this.renderSimpleBody(container),
-            'info',
-        );
-    }
-
-    /**
-     * Send an HTTP Request to Apprise.
-     * @param containers
-     * @returns {Promise<*>}
-     */
-    async triggerBatch(containers) {
-        return this.sendNotification(
-            this.renderBatchTitle(containers),
-            this.renderBatchBody(containers),
-            'info',
-        );
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send a rollback notification.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
-     */
-    async triggerRollback(rollbackReport) {
-        return this.sendNotification(
-            this.renderRollbackTitle(rollbackReport),
-            this.renderRollbackBody(rollbackReport),
-            'warning',
-        );
     }
 }
 

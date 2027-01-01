@@ -1,82 +1,25 @@
-import fs from 'fs';
-import cron from 'node-cron';
-import { cronExpressionSchema } from '../../cron';
 import { HttpResponse, HttpTlsOptions, httpGet } from '../../../http/client';
+import { readTlsCertificates } from '../../../http/tls';
 import parse from '../../../model/imageRef';
-import { Logger } from 'pino';
+import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import {
-    parse as parseSemver,
-    isGreater as isGreaterSemver,
-    transform as transformTag,
-    extractTagComponents,
-    isPrerelease,
-    interpolateTagFilter,
-} from '../../../tag';
-import * as event from '../../../event';
-import {
+    NOMAD_META_PREFIXES,
     wudWatch,
     wudWatchCanonical,
-    wudTagInclude,
-    wudTagIncludeCanonical,
-    wudTagExclude,
-    wudTagExcludeCanonical,
-    wudTagTransform,
-    wudTagTransformCanonical,
     wudWatchDigest,
     wudWatchDigestCanonical,
-    wudLinkTemplate,
-    wudLinkTemplateCanonical,
-    wudLinkChangelog,
-    wudLinkChangelogCanonical,
-    wudLinkUpstream,
-    wudLinkUpstreamCanonical,
-    wudLinkDoc,
-    wudLinkDocCanonical,
-    wudDisplayName,
-    wudDisplayNameCanonical,
-    wudDisplayIcon,
-    wudDisplayIconCanonical,
-    wudTriggerInclude,
-    wudTriggerIncludeCanonical,
-    wudTriggerExclude,
-    wudTriggerExcludeCanonical,
-    wudStack,
-    wudStackCanonical,
-    wudWatchDelay,
-    wudWatchDelayCanonical,
-    wudTagDelay,
-    wudTagDelayCanonical,
-    wudWatchDelayPatch,
-    wudWatchDelayPatchCanonical,
-    wudWatchDelayMinor,
-    wudWatchDelayMinorCanonical,
-    wudWatchDelayMajor,
-    wudWatchDelayMajorCanonical,
-    wudWatchDelayFrom,
-    wudWatchDelayFromCanonical,
-    wudWatchDelayStrategy,
-    wudWatchDelayStrategyCanonical,
     getMetaValue,
 } from './annotation';
+import { extractCommonWudMetadata, getPrefixedMetaValue } from '../../metadata';
 import * as storeContainer from '../../../store/container';
-import {
-    validate as validateContainer,
-    fullName,
-    Container,
-    hasTransitionedOutOfCooldown,
-} from '../../../model/container';
-import * as registry from '../../../registry';
-import {
-    findRegistryProvider,
-    resolveRegistry,
-    isRegistryRegistered,
-} from '../../../registries/registryProvider';
-import { isNonContainerArtifactError } from '../../../registries/Registry';
-import { getWatchContainerGauge } from '../../../prometheus/watcher';
-import Watcher, { createDelayConfigurationSchema } from '../../Watcher';
-import { resolveCandidateUpdate } from '../../candidateResolution';
-import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
-import { resolveLocalManifestDigest } from '../../localManifestDigest';
+import { Container } from '../../../model/container';
+import { hasRegistry } from '../../../registry';
+import { isOneshot } from '../../../runtime/mode';
+import Watcher, {
+    CommonWatcherConfiguration,
+    createCommonWatcherSchema,
+    pruneOldContainers,
+} from '../../Watcher';
 import {
     wudVersionSource,
     workloadVersion,
@@ -85,26 +28,14 @@ import Component, { ComponentConfiguration } from '../../../registry/Component';
 
 // ─── Types & constants ────────────────────────────────────────────────────────
 
-export interface NomadWatcherConfiguration extends ComponentConfiguration {
+export interface NomadWatcherConfiguration extends CommonWatcherConfiguration {
     url: string;
     token?: string;
     namespace: string;
-    cron: string;
-    jitter: number;
-    watchbydefault: boolean;
-    watchdigestdefault?: boolean;
-    watchatstart: boolean;
     cafile?: string;
     certfile?: string;
     keyfile?: string;
     drivers: string[];
-    delay?: string;
-    delaypatch?: string;
-    delayminor?: string;
-    delaymajor?: string;
-    delayfrom?: string;
-    delaystrategy?: string;
-    delaymaxcandidates?: number;
 }
 
 export interface NomadJobSummary {
@@ -144,24 +75,7 @@ export interface NomadTask {
     Meta?: Record<string, string> | null;
 }
 
-const START_WATCHER_DELAY_MS = 1000;
-
 // ─── Pure helper functions ───────────────────────────────────────────────────
-
-/**
- * Return all supported registries from the WUD registry state.
- */
-function getRegistries() {
-    return registry.getState().registry;
-}
-
-function getRegistry(registryName: string) {
-    return resolveRegistry(registryName, getRegistries());
-}
-
-function hasRegistry(registryName?: string) {
-    return isRegistryRegistered(registryName, getRegistries());
-}
 
 /**
  * Determine if a task should be watched based on the meta value and watchByDefault.
@@ -229,38 +143,6 @@ export function isTaskImageChanged(
     );
 }
 
-/**
- * Get old containers (present in store but no longer discovered) to prune.
- */
-function getOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-): Container[] {
-    if (!containersFromTheStore || !newContainers) return [];
-    return containersFromTheStore.filter((containerFromStore) => {
-        const isStillToWatch = newContainers.find(
-            (newContainer) => newContainer.id === containerFromStore.id,
-        );
-        return isStillToWatch === undefined;
-    });
-}
-
-/**
- * Prune containers that are no longer watched from the store.
- */
-function pruneOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-): void {
-    const containersToRemove = getOldContainers(
-        newContainers,
-        containersFromTheStore,
-    );
-    containersToRemove.forEach((containerToRemove) => {
-        storeContainer.deleteContainer(containerToRemove.id);
-    });
-}
-
 // ─── Main Class ──────────────────────────────────────────────────────────────
 
 /**
@@ -278,8 +160,6 @@ export class Nomad extends Watcher {
         {} as NomadWatcherConfiguration;
 
     public apiClient!: NomadApiClient;
-    public watchCron: any;
-    public watchCronTimeout: any;
 
     // ─── Configuration Schema ─────────────────────────────────────────────────
 
@@ -297,21 +177,6 @@ export class Nomad extends Watcher {
             /** Nomad namespace to watch ('*' for all namespaces, or a specific namespace). */
             namespace: this.joi.string().default('*'),
 
-            /** Cron schedule for periodic polling. */
-            cron: cronExpressionSchema().default('0 * * * *'),
-
-            /** Random jitter in ms applied to the cron schedule. */
-            jitter: this.joi.number().integer().min(0).default(60000),
-
-            /** If true, watch all tasks by default (unless wud.watch=false). */
-            watchbydefault: this.joi.boolean().default(true),
-
-            /** If true, watch image digest by default for non-semver images. */
-            watchdigestdefault: this.joi.boolean().optional(),
-
-            /** If true, run a watch cycle at start if the store is empty. */
-            watchatstart: this.joi.boolean().default(true),
-
             /** Optional CA certificate path for HTTPS. */
             cafile: this.joi.string().allow('').default(''),
 
@@ -327,7 +192,7 @@ export class Nomad extends Watcher {
                 .items(this.joi.string())
                 .default(['docker', 'podman']),
 
-            ...createDelayConfigurationSchema(this.joi),
+            ...createCommonWatcherSchema(this.joi),
         });
     }
 
@@ -351,46 +216,18 @@ export class Nomad extends Watcher {
 
     async init() {
         this.initApiClient();
-
-        this.log.info(`Cron scheduled (${this.configuration.cron})`);
-        this.watchCron = cron.schedule(
-            this.configuration.cron,
-            () => this.watchFromCron(),
-            { maxRandomDelay: this.configuration.jitter },
-        );
-
-        this.configuration.watchatstart =
-            this.configuration.watchatstart &&
-            storeContainer.getContainers().length === 0;
-
-        if (this.configuration.watchatstart) {
-            this.watchCronTimeout = setTimeout(
-                this.watchFromCron.bind(this),
-                START_WATCHER_DELAY_MS,
-            );
-        }
+        this.scheduleWatchCron();
     }
 
     initApiClient() {
-        let tls: HttpTlsOptions | undefined;
-        if (
-            this.configuration.cafile ||
-            this.configuration.certfile ||
-            this.configuration.keyfile
-        ) {
-            tls = {
-                ca: this.configuration.cafile
-                    ? fs.readFileSync(this.configuration.cafile)
-                    : undefined,
-                cert: this.configuration.certfile
-                    ? fs.readFileSync(this.configuration.certfile)
-                    : undefined,
-                key: this.configuration.keyfile
-                    ? fs.readFileSync(this.configuration.keyfile)
-                    : undefined,
-                rejectUnauthorized: true,
-            };
-        }
+        const tlsCerts = readTlsCertificates(this.configuration);
+        const tls: HttpTlsOptions | undefined =
+            Object.keys(tlsCerts).length > 0
+                ? {
+                      ...tlsCerts,
+                      rejectUnauthorized: true,
+                  }
+                : undefined;
 
         const headers: Record<string, string> = {};
         if (this.configuration.token) {
@@ -407,92 +244,6 @@ export class Nomad extends Watcher {
                     timeout: 10000,
                 }),
         };
-    }
-
-    async deregisterComponent() {
-        if (this.watchCron) {
-            this.watchCron.stop();
-            delete this.watchCron;
-        }
-        if (this.watchCronTimeout) {
-            clearTimeout(this.watchCronTimeout);
-        }
-    }
-
-    // ─── Watch execution ──────────────────────────────────────────────────────
-
-    async watchFromCron() {
-        if (!this.log || typeof this.log.info !== 'function') return [];
-
-        this.log.info(`Cron started (${this.configuration.cron})`);
-        const containerReports = await this.watch();
-
-        const total = containerReports.length;
-        const updates = containerReports.filter(
-            (r) => r.container.updateAvailable,
-        ).length;
-        const errors = containerReports.filter(
-            (r) => r.container.error !== undefined,
-        ).length;
-
-        this.log.info(
-            `Cron finished (${total} containers watched, ${errors} errors, ${updates} available updates)`,
-        );
-        return containerReports;
-    }
-
-    async watch() {
-        let containers: Container[] = [];
-
-        event.emitWatcherStart(this);
-
-        try {
-            containers = await this.getContainers();
-        } catch (e: any) {
-            this.log.warn(
-                `Error when trying to get the list of Nomad workloads to watch (${e.message})`,
-            );
-        }
-
-        try {
-            const containerReports =
-                await this.processWatchContainers(containers);
-            event.emitContainerReports(containerReports);
-            return containerReports;
-        } catch (e: any) {
-            this.log.warn(
-                `Error when processing some Nomad containers (${e.message})`,
-            );
-            return [];
-        } finally {
-            event.emitWatcherStop(this);
-        }
-    }
-
-    protected async checkContainer(container: Container) {
-        const logContainer = this.log.child({
-            container: fullName(container),
-        }) as Logger;
-        const containerWithResult = container;
-
-        delete containerWithResult.error;
-        logContainer.debug('Start watching');
-
-        try {
-            containerWithResult.result = await this.findNewVersion(
-                container,
-                logContainer,
-            );
-        } catch (e: any) {
-            logContainer.warn(`Error when processing (${e.message})`);
-            logContainer.debug(this.errorForRegistryLog(e));
-            containerWithResult.error = { message: e.message };
-        }
-
-        const containerReport =
-            this.mapContainerToContainerReport(containerWithResult);
-        event.emitContainerReport(containerReport);
-        return containerReport;
     }
 
     // ─── Discovery & Mapping ──────────────────────────────────────────────────
@@ -574,16 +325,18 @@ export class Nomad extends Watcher {
             (c): c is Container => c !== undefined && !(c instanceof Error),
         );
 
-        // Prune old containers from store
-        try {
-            const containersFromStore = storeContainer.getContainers({
-                watcher: this.name,
-            });
-            pruneOldContainers(resolvedContainers, containersFromStore);
-        } catch (e: any) {
-            this.log.warn(
-                `Error when trying to prune old containers (${e.message})`,
-            );
+        // Prune old containers from store (never in one-shot mode)
+        if (!isOneshot()) {
+            try {
+                const containersFromStore = storeContainer.getContainers({
+                    watcher: this.name,
+                });
+                pruneOldContainers(resolvedContainers, containersFromStore);
+            } catch (e: any) {
+                this.log.warn(
+                    `Error when trying to prune old containers (${e.message})`,
+                );
+            }
         }
 
         this.updatePrometheusGauge(resolvedContainers);
@@ -650,33 +403,31 @@ export class Nomad extends Watcher {
         const getMeta = (base: string, canonical: string) =>
             getMetaValue(mergedMeta, base, canonical, task.Name);
 
-        const includeTags = getMeta(wudTagInclude, wudTagIncludeCanonical);
+        const {
+            includeTags,
+            excludeTags,
+            transformTags,
+            linkTemplate,
+            changelogUrl,
+            upstreamUrl,
+            documentationUrl,
+            displayName,
+            displayIcon,
+            triggerInclude,
+            triggerExclude,
+            stack: stackMeta,
+            delayLabels,
+        } = extractCommonWudMetadata((key) =>
+            getPrefixedMetaValue(
+                mergedMeta,
+                key,
+                NOMAD_META_PREFIXES,
+                task.Name,
+            ),
+        );
         const source = getMeta(wudVersionSource, 'getwud.app/version.source');
-        const excludeTags = getMeta(wudTagExclude, wudTagExcludeCanonical);
-        const transformTags = getMeta(
-            wudTagTransform,
-            wudTagTransformCanonical,
-        );
-        const linkTemplate = getMeta(wudLinkTemplate, wudLinkTemplateCanonical);
-        const changelogUrl = getMeta(
-            wudLinkChangelog,
-            wudLinkChangelogCanonical,
-        );
-        const upstreamUrl = getMeta(wudLinkUpstream, wudLinkUpstreamCanonical);
-        const documentationUrl = getMeta(wudLinkDoc, wudLinkDocCanonical);
-        const displayName = getMeta(wudDisplayName, wudDisplayNameCanonical);
-        const displayIcon = getMeta(wudDisplayIcon, wudDisplayIconCanonical);
-        const triggerInclude = getMeta(
-            wudTriggerInclude,
-            wudTriggerIncludeCanonical,
-        );
-        const triggerExclude = getMeta(
-            wudTriggerExclude,
-            wudTriggerExcludeCanonical,
-        );
         const stack =
-            getMeta(wudStack, wudStackCanonical) ??
-            (namespace !== 'default' ? namespace : job.Name);
+            stackMeta ?? (namespace !== 'default' ? namespace : job.Name);
         const {
             delay,
             delayPatch,
@@ -684,34 +435,7 @@ export class Nomad extends Watcher {
             delayMajor,
             delayFrom,
             delayStrategy,
-        } = this.resolveContainerDelays(
-            {
-                delay:
-                    getMeta(wudWatchDelay, wudWatchDelayCanonical) ||
-                    getMeta(wudTagDelay, wudTagDelayCanonical),
-                delayPatch: getMeta(
-                    wudWatchDelayPatch,
-                    wudWatchDelayPatchCanonical,
-                ),
-                delayMinor: getMeta(
-                    wudWatchDelayMinor,
-                    wudWatchDelayMinorCanonical,
-                ),
-                delayMajor: getMeta(
-                    wudWatchDelayMajor,
-                    wudWatchDelayMajorCanonical,
-                ),
-                delayFrom: getMeta(
-                    wudWatchDelayFrom,
-                    wudWatchDelayFromCanonical,
-                ),
-                delayStrategy: getMeta(
-                    wudWatchDelayStrategy,
-                    wudWatchDelayStrategyCanonical,
-                ),
-            },
-            this.configuration,
-        );
+        } = this.resolveContainerDelays(delayLabels, this.configuration);
 
         const containerId = buildContainerId(
             namespace,
@@ -746,79 +470,29 @@ export class Nomad extends Watcher {
                 }
             } else {
                 this.log.debug(`Container ${containerId} already in store`);
-                let isUpdated = false;
-                if (containerInStore.watcher !== this.name) {
-                    containerInStore.watcher = this.name;
-                    isUpdated = true;
-                }
-                if (storeRegistryName) {
-                    const resolvedRegistry = getRegistry(storeRegistryName);
-                    if (
-                        resolvedRegistry?.getId &&
-                        typeof resolvedRegistry.getId === 'function' &&
-                        containerInStore.image.registry.name !==
-                            resolvedRegistry.getId()
-                    ) {
-                        containerInStore.image.registry.name =
-                            resolvedRegistry.getId();
-                        isUpdated = true;
-                    }
-                }
-                const watchDigestMeta = getMeta(
-                    wudWatchDigest,
-                    wudWatchDigestCanonical,
+                const watchDigest = this.resolveWatchDigest({
+                    watchDigestLabel: getMeta(
+                        wudWatchDigest,
+                        wudWatchDigestCanonical,
+                    ),
+                    isSemver: containerInStore.image?.tag?.semver,
+                    registryUrl: containerInStore.image?.registry?.url,
+                    imageName: containerInStore.image?.name,
+                });
+                const isUpdated = this.syncStoredContainerFields(
+                    containerInStore,
+                    {
+                        watcher: this.name,
+                        resolveRegistryAlias: true,
+                        watchDigest,
+                        delay,
+                        delayPatch,
+                        delayMinor,
+                        delayMajor,
+                        delayFrom,
+                        delayStrategy,
+                    },
                 );
-                let watchDigest = false;
-                if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
-                    watchDigest = watchDigestMeta.toLowerCase() === 'true';
-                } else if (!containerInStore.image?.tag?.semver) {
-                    const registryProvider = findRegistryProvider(
-                        containerInStore.image?.registry?.url,
-                        getRegistries(),
-                    );
-                    if (registryProvider) {
-                        watchDigest = registryProvider.shouldWatchDigest(
-                            undefined,
-                            containerInStore.image?.name,
-                            this.configuration.watchdigestdefault,
-                        );
-                    } else if (
-                        this.configuration.watchdigestdefault !== undefined
-                    ) {
-                        watchDigest = this.configuration.watchdigestdefault;
-                    }
-                }
-                if (
-                    containerInStore.image?.digest &&
-                    containerInStore.image.digest.watch !== watchDigest
-                ) {
-                    containerInStore.image.digest.watch = watchDigest;
-                    isUpdated = true;
-                }
-                if (containerInStore.delay !== delay) {
-                    containerInStore.delay = delay;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayPatch !== delayPatch) {
-                    containerInStore.delayPatch = delayPatch;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayMinor !== delayMinor) {
-                    containerInStore.delayMinor = delayMinor;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayMajor !== delayMajor) {
-                    containerInStore.delayMajor = delayMajor;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayFrom !== delayFrom) {
-                    containerInStore.delayFrom = delayFrom;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayStrategy !== delayStrategy) {
-                    containerInStore.delayStrategy = delayStrategy;
-                    isUpdated = true;
-                }
 
                 if (isUpdated) {
                     storeContainer.updateContainer(containerInStore);
@@ -845,29 +519,12 @@ export class Nomad extends Watcher {
         );
         const isSemver = parsedTag !== null && parsedTag !== undefined;
 
-        const watchDigestMeta = getMeta(
-            wudWatchDigest,
-            wudWatchDigestCanonical,
-        );
-        let watchDigest = false;
-        if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
-            watchDigest = watchDigestMeta.toLowerCase() === 'true';
-        } else if (!isSemver) {
-            const domain = parsedImage.domain || 'registry-1.docker.io';
-            const registryProvider = findRegistryProvider(
-                domain,
-                getRegistries(),
-            );
-            if (registryProvider) {
-                watchDigest = registryProvider.shouldWatchDigest(
-                    undefined,
-                    parsedImage.path,
-                    this.configuration.watchdigestdefault,
-                );
-            } else if (this.configuration.watchdigestdefault !== undefined) {
-                watchDigest = this.configuration.watchdigestdefault;
-            }
-        }
+        const watchDigest = this.resolveWatchDigest({
+            watchDigestLabel: getMeta(wudWatchDigest, wudWatchDigestCanonical),
+            isSemver,
+            registryUrl: parsedImage.domain || 'registry-1.docker.io',
+            imageName: parsedImage.path,
+        });
 
         const currentDigest = extractDigestFromImage(imageName);
 
@@ -929,339 +586,13 @@ export class Nomad extends Watcher {
         } as Container);
     }
 
-    // ─── Version lookup & Tag filtering ───────────────────────────────────────
+    // ─── Version lookup hooks ─────────────────────────────────────────────────
 
-    async findNewVersion(container: Container, logContainer: any) {
-        const selectVersion =
-            prepareVersionSource(container) !== undefined
-                ? 'single-platform'
-                : false;
-        let registryProvider;
-        try {
-            registryProvider = getRegistry(container.image.registry.name);
-        } catch {
-            throw new Error(
-                `Unsupported registry (${container.image.registry.name})`,
-            );
-        }
-        const result: any = { tag: container.image.tag.value };
-
-        const watchDigestMeta =
+    protected getWatchDigestLabel(container: Container): string | undefined {
+        return (
             container.labels?.[wudWatchDigest] ??
-            container.labels?.[wudWatchDigestCanonical];
-        let watchDigest = false;
-        if (watchDigestMeta !== undefined && watchDigestMeta !== '') {
-            watchDigest = watchDigestMeta.toLowerCase() === 'true';
-        } else if (!container.image.tag.semver) {
-            watchDigest = registryProvider.shouldWatchDigest(
-                undefined,
-                container.image.name,
-                this.configuration.watchdigestdefault,
-            );
-        }
-        if (container.image.digest) {
-            container.image.digest.watch = watchDigest;
-        } else {
-            container.image.digest = { watch: watchDigest };
-        }
-
-        if (!container.image.tag.semver && !watchDigest) {
-            this.log.warn(
-                `Image ${container.image.name} is not semver and digest watching is disabled. ` +
-                    `Configure wud.watch.digest=true on the task/job or set watchdigestdefault.`,
-            );
-        }
-
-        const tags =
-            container.image.tag.semver || container.includeTags
-                ? await registryProvider.getTags(container.image)
-                : [];
-
-        const tagsCandidates = this.getTagCandidates(
-            container,
-            tags,
-            logContainer,
+            container.labels?.[wudWatchDigestCanonical]
         );
-
-        const { tag: candidateTag, remoteDigest: candidateRemoteDigest } =
-            await resolveCandidateUpdate({
-                registryProvider,
-                container,
-                tagsCandidates,
-                result,
-                logContainer,
-                selectVersion,
-                maxCandidates: this.configuration.delaymaxcandidates,
-            });
-
-        if (watchDigest && container.image.digest.repo) {
-            const imageToGetDigestFrom = JSON.parse(
-                JSON.stringify(container.image),
-            );
-            if (candidateTag) {
-                imageToGetDigestFrom.tag.value = candidateTag;
-            }
-            let remoteDigest = candidateRemoteDigest;
-            if (!remoteDigest) {
-                try {
-                    remoteDigest =
-                        await registryProvider.getImageManifestDigest(
-                            imageToGetDigestFrom,
-                            undefined,
-                            selectVersion,
-                            { compareInstalled: !candidateTag },
-                        );
-                } catch (e: any) {
-                    if (isNonContainerArtifactError(e)) {
-                        logContainer.warn(
-                            `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
-                        );
-                        return result;
-                    }
-                    throw e;
-                }
-            }
-            result.digest = remoteDigest.digest;
-            result.created = remoteDigest.created ?? result.created;
-            if (remoteDigest.indexDigest) {
-                result.indexDigest = remoteDigest.indexDigest;
-            }
-
-            let installedDigest = remoteDigest;
-            if (remoteDigest.version === 2) {
-                const localResolution = await resolveLocalManifestDigest(
-                    registryProvider,
-                    container,
-                    imageToGetDigestFrom,
-                    remoteDigest,
-                    result,
-                    candidateTag,
-                    logContainer,
-                    selectVersion,
-                );
-                if (!localResolution.resolved) {
-                    return result;
-                }
-                installedDigest =
-                    localResolution.installedDigest ?? remoteDigest;
-            } else {
-                container.image.digest.value = container.image.digest.repo;
-            }
-
-            await resolveDigestConfig({
-                registryProvider,
-                container,
-                imageToGetDigestFrom,
-                remoteDigest,
-                installedDigest,
-                result,
-                logContainer,
-            });
-        }
-
-        return result;
-    }
-
-    private getTagCandidates(
-        container: Container,
-        tags: string[],
-        logContainer: any,
-    ): string[] {
-        let filteredTags = tags;
-
-        if (container.includeTags) {
-            const includePattern = interpolateTagFilter(
-                container.includeTags,
-                container,
-            );
-            const includeTagsRegex = new RegExp(includePattern);
-            filteredTags = filteredTags.filter((tag) =>
-                includeTagsRegex.test(tag),
-            );
-        }
-
-        if (container.excludeTags) {
-            const excludePattern = interpolateTagFilter(
-                container.excludeTags,
-                container,
-            );
-            const excludeTagsRegex = new RegExp(excludePattern);
-            filteredTags = filteredTags.filter(
-                (tag) => !excludeTagsRegex.test(tag),
-            );
-        }
-
-        if (container.image.tag.semver) {
-            if (filteredTags.length === 0) {
-                logContainer.warn(
-                    'No tags found on remote registry; check your regex filters',
-                );
-            }
-
-            const currentTag = container.image.tag.value;
-            const currentComponents = extractTagComponents(currentTag);
-
-            // If user has not specified custom include regex:
-            if (!container.includeTags) {
-                // Retain prefix consistency
-                if (currentComponents.prefix) {
-                    filteredTags = filteredTags.filter((tag) =>
-                        tag.startsWith(currentComponents.prefix),
-                    );
-                } else {
-                    // Retain only tags that start with a number (no prefix)
-                    filteredTags = filteredTags.filter((tag) =>
-                        /^\d/.test(tag),
-                    );
-                }
-
-                // Exclude pre-releases if current tag is a stable release
-                if (!currentComponents.isPrerelease) {
-                    filteredTags = filteredTags.filter(
-                        (tag) => !isPrerelease(tag),
-                    );
-                }
-
-                // Default flavor/suffix matching:
-                // if current tag has no flavor/distro suffix (e.g. 8, 18), only match candidate tags that also have no suffix (or matching suffix).
-                if (!currentComponents.flavor) {
-                    filteredTags = filteredTags.filter((tag) => {
-                        const tagComp = extractTagComponents(tag);
-                        return !tagComp.flavor;
-                    });
-                } else {
-                    filteredTags = filteredTags.filter((tag) => {
-                        const tagComp = extractTagComponents(tag);
-                        return tagComp.flavor === currentComponents.flavor;
-                    });
-                }
-
-                // Ensure we throw good errors when we've prefix-related issues
-                if (filteredTags.length === 0) {
-                    if (currentComponents.prefix) {
-                        logContainer.warn(
-                            "No tags found with existing prefix: '" +
-                                currentComponents.prefix +
-                                "'; check your regex filters",
-                        );
-                    } else {
-                        logContainer.warn(
-                            'No tags found matching current channel; check your regex filters',
-                        );
-                    }
-                }
-            }
-
-            filteredTags = filteredTags.filter(
-                (tag) =>
-                    parseSemver(
-                        transformTag(container.transformTags, tag, container),
-                    ) !== null,
-            );
-
-            // Keep only tags with the same number of numeric segments (when no custom includeTags regex is specified)
-            if (!container.includeTags && currentComponents.version) {
-                const referenceGroups =
-                    currentComponents.version.split('.').length;
-
-                filteredTags = filteredTags.filter((tag) => {
-                    const tagComp = extractTagComponents(tag);
-                    if (!tagComp.version) return false;
-                    const tagGroups = tagComp.version.split('.').length;
-                    return tagGroups === referenceGroups;
-                });
-            }
-
-            filteredTags = filteredTags.filter((tag) => {
-                const tagTransformed = transformTag(
-                    container.transformTags,
-                    tag,
-                    container,
-                );
-                const currentTransformed = transformTag(
-                    container.transformTags,
-                    container.image.tag.value,
-                    container,
-                );
-                return (
-                    tagTransformed !== currentTransformed &&
-                    isGreaterSemver(tagTransformed, currentTransformed)
-                );
-            });
-
-            filteredTags.sort((t1, t2) => {
-                const greater = isGreaterSemver(
-                    transformTag(container.transformTags, t2, container),
-                    transformTag(container.transformTags, t1, container),
-                );
-                return greater ? 1 : -1;
-            });
-        } else {
-            filteredTags = [];
-        }
-
-        return filteredTags;
-    }
-
-    private normalizeContainer(container: Container): Container {
-        const containerWithNormalizedImage = container;
-        const registryProvider = findRegistryProvider(
-            container.image.registry.url,
-            getRegistries(),
-        );
-        if (!registryProvider) {
-            this.log.warn(
-                `${fullName(container)} - No Registry Provider found`,
-            );
-            containerWithNormalizedImage.image.registry.name = 'unknown';
-        } else {
-            containerWithNormalizedImage.image =
-                registryProvider.normalizeImage(container.image);
-            containerWithNormalizedImage.image.registry.name =
-                registryProvider.getId();
-        }
-        return validateContainer(containerWithNormalizedImage);
-    }
-
-    mapContainerToContainerReport(containerWithResult: Container) {
-        const logContainer = this.log.child({
-            container: fullName(containerWithResult),
-        });
-        const containerReport = {
-            container: containerWithResult,
-            changed: false,
-        };
-
-        const containerInDb = storeContainer.getContainer(
-            containerWithResult.id,
-        );
-
-        if (!containerInDb) {
-            logContainer.debug('Container watched for the first time');
-            containerReport.container =
-                storeContainer.insertContainer(containerWithResult);
-            containerReport.changed = true;
-        } else {
-            containerReport.container =
-                storeContainer.updateContainer(containerWithResult);
-            // Evaluate the stored container: the store carries state the
-            // watcher does not compute, such as the first detection time.
-            const isUpdateAvailable = Boolean(
-                containerReport.container.updateAvailable,
-            );
-            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
-                containerInDb,
-                containerReport.container,
-            );
-            const resultChanged = Boolean(
-                containerInDb.resultChanged &&
-                containerInDb.resultChanged(containerReport.container),
-            );
-            containerReport.changed =
-                (resultChanged || transitionedOutOfCooldown) &&
-                isUpdateAvailable;
-        }
-        return containerReport;
     }
 
     async getClusterArchitecture(): Promise<string> {
@@ -1292,13 +623,6 @@ export class Nomad extends Watcher {
             );
         }
         return 'amd64';
-    }
-
-    private updatePrometheusGauge(containers: Container[]) {
-        const gauge = getWatchContainerGauge();
-        if (gauge) {
-            gauge.set({ type: this.type, name: this.name }, containers.length);
-        }
     }
 }
 

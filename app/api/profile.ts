@@ -16,7 +16,7 @@ import {
     ApiTokenScope,
 } from '../store/token';
 import { requireRole } from './rbac';
-import { rotateSession, SessionUser } from './auth';
+import { rotateAndRevokeOtherSessions } from './auth';
 
 const VALID_TOKEN_SCOPES: readonly ApiTokenScope[] = ['read', 'write'];
 
@@ -158,21 +158,13 @@ export function init() {
                     await deleteTokensByUserId(user.id);
                 }
 
-                const sessionUser: SessionUser = {
+                await rotateAndRevokeOtherSessions(req, {
                     id: fullUser.id,
                     username: fullUser.username,
                     role: fullUser.role,
                     provider: fullUser.provider,
                     preferences: fullUser.preferences,
-                };
-                let newSid: string | undefined;
-                try {
-                    newSid = await rotateSession(req, sessionUser);
-                } catch (err) {
-                    await deleteSessionsByUserId(user.id);
-                    throw err;
-                }
-                await deleteSessionsByUserId(user.id, newSid);
+                });
 
                 res.json({ message: 'Password updated successfully' });
             } catch (e: any) {
@@ -190,23 +182,16 @@ export function init() {
                 const user = (req as any).user;
                 if (!user.token && req.session) {
                     const fullUser = await getUserById(user.id);
-                    const sessionUser: SessionUser = {
-                        id: fullUser?.id ?? user.id,
-                        username: fullUser?.username ?? user.username,
-                        role: fullUser?.role ?? user.role,
-                        provider: fullUser?.provider ?? user.provider,
-                        preferences: fullUser?.preferences ?? user.preferences,
-                    };
-                    let newSid: string | undefined;
-                    try {
-                        newSid = await rotateSession(req, sessionUser);
-                    } catch (err) {
-                        await deleteSessionsByUserId(user.id);
-                        throw err;
-                    }
-                    const revokedCount = await deleteSessionsByUserId(
-                        user.id,
-                        newSid,
+                    const revokedCount = await rotateAndRevokeOtherSessions(
+                        req,
+                        {
+                            id: fullUser?.id ?? user.id,
+                            username: fullUser?.username ?? user.username,
+                            role: fullUser?.role ?? user.role,
+                            provider: fullUser?.provider ?? user.provider,
+                            preferences:
+                                fullUser?.preferences ?? user.preferences,
+                        },
                     );
                     return res.json({
                         message: 'Other sessions revoked successfully',

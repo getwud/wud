@@ -12,8 +12,24 @@ import {
     getUserByUsername,
     createUser,
     updateUser,
+    User,
     UserRole,
 } from '../../../store/user';
+
+type SessionUser = Pick<
+    User,
+    'id' | 'username' | 'role' | 'provider' | 'preferences'
+>;
+
+function toSessionUser(user: User): SessionUser {
+    return {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        provider: user.provider,
+        preferences: user.preferences,
+    };
+}
 
 function isSingleOidcProviderConfigured(): boolean {
     const authState = registry.getState().authentication || {};
@@ -617,6 +633,33 @@ class Oidc extends Authentication {
         }
     }
 
+    private async syncOidcUserRole(
+        user: User,
+        role: UserRole,
+        hasGroupConfig: boolean,
+        extraUpdates?: { oidcIssuer: string; oidcSubject: string },
+    ): Promise<void> {
+        const updatePayload: {
+            oidcIssuer?: string;
+            oidcSubject?: string;
+            role?: UserRole;
+        } = { ...extraUpdates };
+
+        if (hasGroupConfig && user.role !== role) {
+            this.log.info(
+                `Syncing OIDC user role for '${user.username}' from '${user.role}' to '${role}'`,
+            );
+            updatePayload.role = role;
+        }
+
+        if (Object.keys(updatePayload).length > 0) {
+            await updateUser(user.id, updatePayload);
+            if (updatePayload.role !== undefined) {
+                user.role = updatePayload.role;
+            }
+        }
+    }
+
     async getUserFromAccessToken(accessToken: string, claim?: client.IDToken) {
         const config = await this.ensureDiscovered();
         const issuer = config.serverMetadata()?.issuer?.trim();
@@ -737,20 +780,12 @@ class Oidc extends Authentication {
                     'Authentication failed: account provider mismatch',
                 );
             }
-            if (hasGroupConfig && existingByIdentity.role !== role) {
-                this.log.info(
-                    `Syncing OIDC user role for '${existingByIdentity.username}' from '${existingByIdentity.role}' to '${role}'`,
-                );
-                await updateUser(existingByIdentity.id, { role });
-                existingByIdentity.role = role;
-            }
-            return {
-                id: existingByIdentity.id,
-                username: existingByIdentity.username,
-                role: existingByIdentity.role,
-                provider: existingByIdentity.provider,
-                preferences: existingByIdentity.preferences,
-            };
+            await this.syncOidcUserRole(
+                existingByIdentity,
+                role,
+                hasGroupConfig,
+            );
+            return toSessionUser(existingByIdentity);
         }
 
         // 2. Check if username already exists in database
@@ -787,30 +822,11 @@ class Oidc extends Authentication {
             this.log.info(
                 `Binding legacy OIDC user '${validUsername}' to issuer '${issuer}'`,
             );
-            const updatePayload: {
-                oidcIssuer: string;
-                oidcSubject: string;
-                role?: UserRole;
-            } = {
+            await this.syncOidcUserRole(existingUser, role, hasGroupConfig, {
                 oidcIssuer: issuer,
                 oidcSubject: subject,
-            };
-            if (hasGroupConfig && existingUser.role !== role) {
-                this.log.info(
-                    `Syncing OIDC user role for '${validUsername}' from '${existingUser.role}' to '${role}'`,
-                );
-                updatePayload.role = role;
-                existingUser.role = role;
-            }
-            await updateUser(existingUser.id, updatePayload);
-
-            return {
-                id: existingUser.id,
-                username: existingUser.username,
-                role: existingUser.role,
-                provider: existingUser.provider,
-                preferences: existingUser.preferences,
-            };
+            });
+            return toSessionUser(existingUser);
         }
 
         // 3. User onboarding: create new OIDC user bound to (issuer, subject)
@@ -826,13 +842,7 @@ class Oidc extends Authentication {
                 oidcSubject: subject,
             });
 
-            return {
-                id: newUser.id,
-                username: newUser.username,
-                role: newUser.role,
-                provider: newUser.provider,
-                preferences: newUser.preferences,
-            };
+            return toSessionUser(newUser);
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
             const causeMessage =
@@ -845,13 +855,7 @@ class Oidc extends Authentication {
             ) {
                 const racedUser = await getUserByOidcIdentity(issuer, subject);
                 if (racedUser && racedUser.provider === 'oidc') {
-                    return {
-                        id: racedUser.id,
-                        username: racedUser.username,
-                        role: racedUser.role,
-                        provider: racedUser.provider,
-                        preferences: racedUser.preferences,
-                    };
+                    return toSessionUser(racedUser);
                 }
                 throw new Error(
                     'Authentication failed: username is already in use',

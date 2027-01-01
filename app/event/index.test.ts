@@ -1,54 +1,219 @@
-// @ts-nocheck
 import * as event from './index';
+import type { Container } from '../model/container';
+import type { RollbackReport } from '../triggers/providers/Trigger';
+import type Watcher from '../watchers/Watcher';
+import type { ContainerReport } from '../watchers/Watcher';
 
-const eventTestCases = [
+const sampleContainer = { id: 'c1', name: 'app' } as Container;
+const samplePreviousContainer = { id: 'c1', name: 'app-prev' } as Container;
+const sampleReport: ContainerReport = {
+    container: sampleContainer,
+    changed: true,
+};
+const sampleRollback: RollbackReport = {
+    scope: 'container',
+    container: sampleContainer,
+    status: 'succeeded',
+};
+const sampleWatcher = { name: 'local' } as Watcher;
+
+const eventTestCases: Array<{
+    name: string;
+    emitter: (payload: never) => void;
+    register: (handler: event.EventHandler<[never]>) => void;
+    unregister: (handler: event.EventHandler<[never]>) => void;
+    payload: unknown;
+}> = [
     {
-        emitter: event.emitContainerReports,
-        register: event.registerContainerReports,
+        name: 'ContainerReports',
+        emitter: event.emitContainerReports as (payload: never) => void,
+        register: event.registerContainerReports as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerReports as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: [sampleReport],
     },
     {
-        emitter: event.emitContainerReport,
-        register: event.registerContainerReport,
+        name: 'ContainerReport',
+        emitter: event.emitContainerReport as (payload: never) => void,
+        register: event.registerContainerReport as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerReport as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleReport,
     },
     {
-        emitter: event.emitContainerAdded,
-        register: event.registerContainerAdded,
+        name: 'ContainerAdded',
+        emitter: event.emitContainerAdded as (payload: never) => void,
+        register: event.registerContainerAdded as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerAdded as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleContainer,
     },
     {
-        emitter: event.emitContainerUpdated,
-        register: event.registerContainerUpdated,
+        name: 'ContainerUpdated',
+        emitter: event.emitContainerUpdated as (payload: never) => void,
+        register: event.registerContainerUpdated as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerUpdated as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleContainer,
     },
     {
-        emitter: event.emitContainerRemoved,
-        register: event.registerContainerRemoved,
+        name: 'ContainerRemoved',
+        emitter: event.emitContainerRemoved as (payload: never) => void,
+        register: event.registerContainerRemoved as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerRemoved as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleContainer,
     },
     {
-        emitter: event.emitContainerRollback,
-        register: event.registerContainerRollback,
+        name: 'ContainerRollback',
+        emitter: event.emitContainerRollback as (payload: never) => void,
+        register: event.registerContainerRollback as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerRollback as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleRollback,
     },
     {
-        emitter: event.emitWatcherStart,
-        register: event.registerWatcherStart,
+        name: 'ContainerUpdatePre',
+        emitter: event.emitContainerUpdatePre as (payload: never) => void,
+        register: event.registerContainerUpdatePre as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerUpdatePre as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleContainer,
     },
     {
-        emitter: event.emitWatcherStop,
-        register: event.registerWatcherStop,
+        name: 'ContainerUpdateSuccess',
+        emitter: event.emitContainerUpdateSuccess as (payload: never) => void,
+        register: event.registerContainerUpdateSuccess as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerUpdateSuccess as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleContainer,
+    },
+    {
+        name: 'ContainerUpdateFailure',
+        emitter: event.emitContainerUpdateFailure as (payload: never) => void,
+        register: event.registerContainerUpdateFailure as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterContainerUpdateFailure as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleContainer,
+    },
+    {
+        name: 'WatcherStart',
+        emitter: event.emitWatcherStart as (payload: never) => void,
+        register: event.registerWatcherStart as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterWatcherStart as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleWatcher,
+    },
+    {
+        name: 'WatcherStop',
+        emitter: event.emitWatcherStop as (payload: never) => void,
+        register: event.registerWatcherStop as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterWatcherStop as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: sampleWatcher,
+    },
+    {
+        name: 'WatchStart',
+        emitter: event.emitWatchStart as (payload: never) => void,
+        register: event.registerWatchStart as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterWatchStart as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: { watcher: 'local', total: 1 },
+    },
+    {
+        name: 'WatchProgress',
+        emitter: event.emitWatchProgress as (payload: never) => void,
+        register: event.registerWatchProgress as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterWatchProgress as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: {
+            watcher: 'local',
+            processed: 1,
+            total: 1,
+            container: sampleContainer,
+        },
+    },
+    {
+        name: 'WatchStop',
+        emitter: event.emitWatchStop as (payload: never) => void,
+        register: event.registerWatchStop as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        unregister: event.unregisterWatchStop as (
+            handler: event.EventHandler<[never]>,
+        ) => void,
+        payload: { watcher: 'local', processed: 1, total: 1 },
     },
 ];
+
 test.each(eventTestCases)(
-    'the registered $register.name function must execute the handler when the $emitter.name emitter function is called',
-    async ({ register, emitter }) => {
-        // Register an handler
+    '$name channel executes registered handler on emit and stops after unregister',
+    async ({ register, unregister, emitter, payload }) => {
         const handlerMock = jest.fn((item) => item);
         register(handlerMock);
 
-        // Emit the event
-        emitter();
+        emitter(payload as never);
+        expect(handlerMock).toHaveBeenCalledTimes(1);
+        expect(handlerMock).toHaveBeenCalledWith(payload);
 
-        // Ensure handler is called
+        unregister(handlerMock);
+        emitter(payload as never);
         expect(handlerMock).toHaveBeenCalledTimes(1);
     },
 );
+
+test('emitContainerUpdated forwards both updated and previous container arguments', () => {
+    const handler = jest.fn();
+    event.registerContainerUpdated(handler);
+    try {
+        event.emitContainerUpdated(sampleContainer, samplePreviousContainer);
+        expect(handler).toHaveBeenCalledWith(
+            sampleContainer,
+            samplePreviousContainer,
+        );
+    } finally {
+        event.unregisterContainerUpdated(handler);
+    }
+});
 
 describe('waitForPendingEvents', () => {
     test('should wait for asynchronous container report handlers to complete', async () => {
@@ -67,8 +232,8 @@ describe('waitForPendingEvents', () => {
         event.registerContainerReport(reportHandler);
         event.registerContainerReports(reportsHandler);
 
-        event.emitContainerReport({ id: 'c1' });
-        event.emitContainerReports([{ id: 'c1' }]);
+        event.emitContainerReport(sampleReport);
+        event.emitContainerReports([sampleReport]);
 
         expect(reportFinished).toBe(false);
         expect(reportsFinished).toBe(false);
@@ -88,24 +253,26 @@ describe('waitForPendingEvents', () => {
         });
 
         event.registerContainerReport(failingHandler);
-        event.emitContainerReport({ id: 'c2' });
+        event.emitContainerReport(sampleReport);
 
         await expect(event.waitForPendingEvents()).resolves.toBeUndefined();
 
         event.unregisterContainerReport(failingHandler);
     });
 
-    test('should properly unregister wrapped handlers', () => {
+    test('should properly unregister wrapped handlers and tolerate unregistering unknown handlers', () => {
         const handler = jest.fn();
         event.registerContainerReport(handler);
         event.unregisterContainerReport(handler);
-        event.emitContainerReport({ id: 'c3' });
+        event.unregisterContainerReport(handler);
+        event.emitContainerReport(sampleReport);
         expect(handler).not.toHaveBeenCalled();
 
         const reportsHandler = jest.fn();
         event.registerContainerReports(reportsHandler);
         event.unregisterContainerReports(reportsHandler);
-        event.emitContainerReports([{ id: 'c3' }]);
+        event.unregisterContainerReports(reportsHandler);
+        event.emitContainerReports([sampleReport]);
         expect(reportsHandler).not.toHaveBeenCalled();
     });
 });
@@ -129,7 +296,7 @@ describe('maxListeners', () => {
         const warningListener = jest.fn();
         process.on('warning', warningListener);
 
-        const handlers = [];
+        const handlers: Array<event.EventHandler<[ContainerReport[]]>> = [];
         try {
             for (let i = 0; i < 15; i++) {
                 const handler = jest.fn();

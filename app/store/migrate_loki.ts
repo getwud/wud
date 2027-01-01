@@ -4,16 +4,40 @@ import { NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
 import logger from '../log';
 import * as schema from './db/schema';
 import { validate as validateContainer } from '../model/container';
+import {
+    toContainerInsertValues,
+    toImageInsertValues,
+    toHistoryInsertValues,
+} from './container';
 
 const log = logger.child({ component: 'store-migrate-loki' });
 
-interface LokiCollection<T> {
+interface LokiCollection<T = Record<string, unknown>> {
     name: string;
     data: T[];
 }
 
 interface LokiDatabase {
-    collections?: LokiCollection<any>[];
+    collections?: LokiCollection[];
+}
+
+interface LokiAppItem {
+    name?: string;
+    version?: string;
+}
+
+interface LokiSessionItem {
+    sid?: string;
+    content?: {
+        cookie?: {
+            expires?: string | number | Date;
+        };
+    };
+    updatedAt?: string | number | Date;
+}
+
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -37,10 +61,10 @@ export function migrateLokiToSqlite(
     let parsed: LokiDatabase;
     try {
         const rawContent = fs.readFileSync(lokiFilePath, 'utf-8');
-        parsed = JSON.parse(rawContent);
-    } catch (e: any) {
+        parsed = JSON.parse(rawContent) as LokiDatabase;
+    } catch (e: unknown) {
         log.error(
-            `Failed to parse legacy LokiJS store (${lokiFilePath}): ${e.message}`,
+            `Failed to parse legacy LokiJS store (${lokiFilePath}): ${getErrorMessage(e)}`,
         );
         return;
     }
@@ -53,7 +77,7 @@ export function migrateLokiToSqlite(
         return;
     }
 
-    const collectionsMap = new Map<string, any[]>();
+    const collectionsMap = new Map<string, Record<string, unknown>[]>();
     for (const col of parsed.collections) {
         if (col.name && Array.isArray(col.data)) {
             collectionsMap.set(col.name, col.data);
@@ -61,7 +85,7 @@ export function migrateLokiToSqlite(
     }
 
     // 1. Migrate app collection
-    const appData = collectionsMap.get('app');
+    const appData = collectionsMap.get('app') as LokiAppItem[] | undefined;
     if (appData && appData.length > 0) {
         const appItem = appData[0];
         if (appItem && appItem.version) {
@@ -83,8 +107,8 @@ export function migrateLokiToSqlite(
                         `Migrated app version ${appItem.version} from LokiJS`,
                     );
                 }
-            } catch (err: any) {
-                log.warn(`Could not migrate app info: ${err.message}`);
+            } catch (err: unknown) {
+                log.warn(`Could not migrate app info: ${getErrorMessage(err)}`);
             }
         }
     }
@@ -94,7 +118,7 @@ export function migrateLokiToSqlite(
     if (containersData && containersData.length > 0) {
         let migratedCount = 0;
         for (const item of containersData) {
-            const rawContainer = item.data || item;
+            const rawContainer = (item.data || item) as Record<string, unknown>;
             if (!rawContainer || !rawContainer.id) {
                 continue;
             }
@@ -112,72 +136,33 @@ export function migrateLokiToSqlite(
                 if (!existing) {
                     // Insert into containers
                     db.insert(schema.containers)
-                        .values({
-                            id: validated.id,
-                            name: validated.name,
-                            displayName: validated.displayName,
-                            displayIcon: validated.displayIcon,
-                            status: validated.status,
-                            watcher: validated.watcher,
-                            includeTags: validated.includeTags,
-                            excludeTags: validated.excludeTags,
-                            transformTags: validated.transformTags,
-                            linkTemplate: validated.linkTemplate,
-                            link: validated.link,
-                            triggerInclude: validated.triggerInclude,
-                            triggerExclude: validated.triggerExclude,
-                            labels: validated.labels,
-                        })
+                        .values(toContainerInsertValues(validated))
                         .run();
 
                     // Insert image
                     if (validated.image) {
                         db.insert(schema.containerImages)
-                            .values({
-                                containerId: validated.id,
-                                imageId: validated.image.id,
-                                registryName: validated.image.registry.name,
-                                registryUrl: validated.image.registry.url,
-                                name: validated.image.name,
-                                tagValue: validated.image.tag.value,
-                                tagSemver: validated.image.tag.semver,
-                                digestWatch: validated.image.digest.watch,
-                                digestValue: validated.image.digest.value,
-                                digestRepo: validated.image.digest.repo,
-                                architecture: validated.image.architecture,
-                                os: validated.image.os,
-                                variant: validated.image.variant,
-                                created: validated.image.created,
-                                version: validated.image.version,
-                                upstream: validated.image.upstream,
-                            })
+                            .values(
+                                toImageInsertValues(
+                                    validated.id,
+                                    validated.image,
+                                ),
+                            )
                             .run();
                     }
 
                     // Insert initial result history
                     if (validated.result || validated.error) {
                         db.insert(schema.containerResultsHistory)
-                            .values({
-                                containerId: validated.id,
-                                tag: validated.result?.tag,
-                                digest: validated.result?.digest,
-                                created: validated.result?.created,
-                                link: validated.result?.link,
-                                updateAvailable: validated.updateAvailable,
-                                updateKind: validated.updateKind?.kind,
-                                localValue: validated.updateKind?.localValue,
-                                remoteValue: validated.updateKind?.remoteValue,
-                                semverDiff: validated.updateKind?.semverDiff,
-                                errorMessage: validated.error?.message,
-                            })
+                            .values(toHistoryInsertValues(validated))
                             .run();
                     }
 
                     migratedCount++;
                 }
-            } catch (err: any) {
+            } catch (err: unknown) {
                 log.warn(
-                    `Skipping invalid container during migration (id=${rawContainer.id}): ${err.message}`,
+                    `Skipping invalid container during migration (id=${String(rawContainer.id)}): ${getErrorMessage(err)}`,
                 );
             }
         }
@@ -185,7 +170,8 @@ export function migrateLokiToSqlite(
     }
 
     // 3. Migrate sessions collection
-    const sessionsData = collectionsMap.get('Sessions');
+    const sessionsData = collectionsMap.get('Sessions') as
+        LokiSessionItem[] | undefined;
     if (sessionsData && sessionsData.length > 0) {
         let sessionsCount = 0;
         for (const sessionItem of sessionsData) {
@@ -225,7 +211,9 @@ function renameLegacyFile(filePath: string) {
         const backupPath = `${filePath}.migrated`;
         fs.renameSync(filePath, backupPath);
         log.info(`Legacy LokiJS file renamed to ${backupPath}`);
-    } catch (e: any) {
-        log.warn(`Could not rename legacy file (${filePath}): ${e.message}`);
+    } catch (e: unknown) {
+        log.warn(
+            `Could not rename legacy file (${filePath}): ${getErrorMessage(e)}`,
+        );
     }
 }

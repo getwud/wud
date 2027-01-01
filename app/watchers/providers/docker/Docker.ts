@@ -1,10 +1,8 @@
-import fs from 'fs';
 import Dockerode from 'dockerode';
-import cron from 'node-cron';
 import { isHttpError } from '../../../http/client';
+import { readTlsCertificates } from '../../../http/tls';
 import parse from '../../../model/imageRef';
 import debounce from '../../debounce';
-import { cronExpressionSchema } from '../../cron';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import * as event from '../../../event';
 import {
@@ -23,14 +21,8 @@ import {
     wudTriggerExclude,
     dockerComposeProject,
     wudStack,
-    wudWatchDelay,
-    wudTagDelay,
-    wudWatchDelayPatch,
-    wudWatchDelayMinor,
-    wudWatchDelayMajor,
-    wudWatchDelayFrom,
-    wudWatchDelayStrategy,
 } from './label';
+import { extractDelayLabels } from '../../metadata';
 import {
     getLookupContainer,
     getUpstreamImageRef,
@@ -40,7 +32,6 @@ import {
 } from './upstream';
 import {
     getContainerTagFilters,
-    getTagCandidates,
     removeExcludedTagResults,
     resolveContainerTagFilters,
     type ContainerTagRules,
@@ -62,33 +53,25 @@ import {
 } from '../../../model/versionSource';
 import { isOneshot } from '../../../runtime/mode';
 import {
-    validate as validateContainer,
     fullName,
     Container,
     resolveContainerMetadata,
-    hasTransitionedOutOfCooldown,
     OCI_REVISION_LABEL,
     sanitizeOciRevision,
 } from '../../../model/container';
-import * as registry from '../../../registry';
-import {
-    findRegistryProvider,
-    resolveRegistry,
-    isRegistryRegistered,
-} from '../../../registries/registryProvider';
-import Registry, {
-    RegistryManifest,
-    isNonContainerArtifactError,
-} from '../../../registries/Registry';
+import { getRegistries, getRegistry, hasRegistry } from '../../../registry';
+import { findRegistryProvider } from '../../../registries/registryProvider';
+import Registry, { RegistryManifest } from '../../../registries/Registry';
 import { getWatchContainerGauge } from '../../../prometheus/watcher';
 import Watcher, {
+    CommonWatcherConfiguration,
     ReconcileOptions,
     ContainerReport,
-    createDelayConfigurationSchema,
+    START_WATCHER_DELAY_MS,
+    WatchDigestResolutionOptions,
+    createCommonWatcherSchema,
+    pruneOldContainers,
 } from '../../Watcher';
-import { resolveCandidateUpdate } from '../../candidateResolution';
-import { prepareVersionSource, resolveDigestConfig } from '../../imageConfig';
-import { resolveLocalManifestDigest } from '../../localManifestDigest';
 import { ComponentConfiguration } from '../../../registry/Component';
 import { Logger } from 'pino';
 
@@ -132,46 +115,24 @@ function imageRevision(image: Dockerode.ImageInspectInfo): string | undefined {
     return sanitizeOciRevision(raw);
 }
 
-export interface DockerWatcherConfiguration extends ComponentConfiguration {
+export interface DockerWatcherConfiguration extends CommonWatcherConfiguration {
     socket: string;
     host?: string;
     port: number;
     cafile?: string;
     certfile?: string;
     keyfile?: string;
-    cron: string;
-    jitter: number;
-    watchbydefault: boolean;
     watchall: boolean;
     watchdigest?: any;
-    watchdigestdefault?: boolean;
     containerdigests?: Record<string, { watchdigest?: boolean }>;
     containertags?: ContainerTagRules;
     watchevents: boolean;
-    watchatstart: boolean;
-    delay?: string;
-    delaypatch?: string;
-    delayminor?: string;
-    delaymajor?: string;
-    delayfrom?: string;
-    delaystrategy?: string;
-    delaymaxcandidates?: number;
     exclude?: string;
     include?: string;
 }
 
-// The delay before starting the watcher when the app is started
-const START_WATCHER_DELAY_MS = 1000;
-
 // Debounce delay used when performing a watch after a docker event has been received
 const DEBOUNCED_WATCH_CRON_MS = 10000;
-
-/**
- * Return all supported registries
- */
-function getRegistries() {
-    return registry.getState().registry;
-}
 
 /**
  * Format error message with details for logging and error reporting.
@@ -247,55 +208,6 @@ export function formatErrorMessage(e: any): string {
         }
     }
     return 'Unknown error';
-}
-
-/**
- * Get the Docker Registry by name.
- */
-export function getRegistry(registryName: string) {
-    return resolveRegistry(registryName, getRegistries());
-}
-
-/**
- * Check if a registry is supported / registered.
- */
-export function hasRegistry(registryName?: string) {
-    return isRegistryRegistered(registryName, getRegistries());
-}
-
-/**
- * Get old containers to prune.
- */
-function getOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-) {
-    if (!containersFromTheStore || !newContainers) {
-        return [];
-    }
-    return containersFromTheStore.filter((containerFromStore) => {
-        const isContainerStillToWatch = newContainers.find(
-            (newContainer) => newContainer.id === containerFromStore.id,
-        );
-        return isContainerStillToWatch === undefined;
-    });
-}
-
-/**
- * Prune old containers from the store.
- */
-function pruneOldContainers(
-    newContainers: Container[],
-    containersFromTheStore: Container[],
-) {
-    const containersToRemove = getOldContainers(
-        newContainers,
-        containersFromTheStore,
-    );
-    containersToRemove.forEach((containerToRemove) => {
-        storeContainer.deleteContainer(containerToRemove.id);
-    });
-    return containersToRemove;
 }
 
 export function getContainerName(container: any) {
@@ -384,6 +296,28 @@ export function isRollbackArchive(name?: string): boolean {
  */
 export function isDockerRecreateTempName(name?: string): boolean {
     return Boolean(name && DOCKER_RECREATE_TEMP_REGEX.test(name));
+}
+
+/**
+ * Return true if an image reference looks like a Docker image ID (full or
+ * abbreviated SHA-256 matching `rawImageId`).
+ */
+export function isImageIdRef(ref: unknown, rawImageId: string): boolean {
+    if (typeof ref !== 'string') {
+        return false;
+    }
+    if (ref.startsWith('sha256:') || /^[a-f0-9]{64}$/i.test(ref)) {
+        return true;
+    }
+    if (rawImageId === '') {
+        return false;
+    }
+    const rawRef = ref.replace(/^sha256:/, '');
+    return (
+        rawRef.length >= 12 &&
+        /^[a-f0-9]+$/i.test(rawRef) &&
+        rawImageId.startsWith(rawRef)
+    );
 }
 
 /**
@@ -506,8 +440,6 @@ export class Docker extends Watcher {
     public configuration: DockerWatcherConfiguration =
         {} as DockerWatcherConfiguration;
     public dockerApi: Dockerode;
-    public watchCron: any;
-    public watchCronTimeout: any;
     public watchCronDebounced: any;
     public listenDockerEventsTimeout: any;
     public dockerEventsStream: any;
@@ -516,7 +448,6 @@ export class Docker extends Watcher {
     public hasConnectedEvents = false;
     public isConnectingEvents = false;
     public isDeregistered = false;
-    private isWatching = false;
     private storeReconcilePromise?: Promise<void>;
     private pendingStoreReconcileReason?: StoreReconcileReason;
     private readonly pendingTagRenames = new Map<string, symbol>();
@@ -704,14 +635,7 @@ export class Docker extends Watcher {
             labels['com.docker.compose.project'] ||
             undefined;
         const delays = this.resolveContainerDelays(
-            {
-                delay: labels[wudWatchDelay] || labels[wudTagDelay],
-                delayPatch: labels[wudWatchDelayPatch],
-                delayMinor: labels[wudWatchDelayMinor],
-                delayMajor: labels[wudWatchDelayMajor],
-                delayFrom: labels[wudWatchDelayFrom],
-                delayStrategy: labels[wudWatchDelayStrategy],
-            },
+            extractDelayLabels((key) => labels[`wud.${key}`]),
             this.configuration,
         );
         container.delay = delays.delay;
@@ -856,12 +780,8 @@ export class Docker extends Watcher {
             cafile: this.joi.string(),
             certfile: this.joi.string(),
             keyfile: this.joi.string(),
-            cron: cronExpressionSchema().default('0 * * * *'),
-            jitter: this.joi.number().integer().min(0).default(60000),
-            watchbydefault: this.joi.boolean().default(true),
             watchall: this.joi.boolean().default(false),
             watchdigest: this.joi.any(),
-            watchdigestdefault: this.joi.boolean().optional(),
             containerdigests: this.joi.alternatives().try(
                 containerDigestsSchema,
                 this.joi.string().custom((value, helpers) => {
@@ -909,8 +829,7 @@ export class Docker extends Watcher {
                 }
             }),
             watchevents: this.joi.boolean().default(true),
-            watchatstart: this.joi.boolean().default(true),
-            ...createDelayConfigurationSchema(this.joi),
+            ...createCommonWatcherSchema(this.joi),
             exclude: this.joi.string().optional(),
             include: this.joi.string().optional(),
         });
@@ -947,24 +866,7 @@ export class Docker extends Watcher {
             }
         }
 
-        this.log.info(`Cron scheduled (${this.configuration.cron})`);
-        this.watchCron = cron.schedule(
-            this.configuration.cron,
-            () => this.watchFromCron(),
-            { maxRandomDelay: this.configuration.jitter },
-        );
-
-        // Only watch at start if the feature is enabled AND the state store is empty
-        this.configuration.watchatstart =
-            this.configuration.watchatstart && storedContainers.length === 0;
-
-        // watch at startup if enabled (after all components have been registered)
-        if (this.configuration.watchatstart) {
-            this.watchCronTimeout = setTimeout(
-                this.watchFromCron.bind(this),
-                START_WATCHER_DELAY_MS,
-            );
-        }
+        this.scheduleWatchCron({ storeEmpty: storedContainers.length === 0 });
 
         // Startup reconciliation: prune dead containers from store that no longer exist in Docker listContainers()
         this.reconcileStoreContainers().catch((e) => {
@@ -997,22 +899,15 @@ export class Docker extends Watcher {
     }
 
     initWatcher() {
-        const options: Dockerode.DockerOptions = {};
-        if (this.configuration.host) {
-            options.host = this.configuration.host;
-            options.port = this.configuration.port;
-            if (this.configuration.cafile) {
-                options.ca = fs.readFileSync(this.configuration.cafile);
-            }
-            if (this.configuration.certfile) {
-                options.cert = fs.readFileSync(this.configuration.certfile);
-            }
-            if (this.configuration.keyfile) {
-                options.key = fs.readFileSync(this.configuration.keyfile);
-            }
-        } else {
-            options.socketPath = this.configuration.socket;
-        }
+        const options: Dockerode.DockerOptions = this.configuration.host
+            ? {
+                  host: this.configuration.host,
+                  port: this.configuration.port,
+                  ...readTlsCertificates(this.configuration),
+              }
+            : {
+                  socketPath: this.configuration.socket,
+              };
         this.dockerApi = new Dockerode(options);
     }
 
@@ -1040,13 +935,7 @@ export class Docker extends Watcher {
      */
     async deregisterComponent() {
         this.isDeregistered = true;
-        if (this.watchCron) {
-            this.watchCron.stop();
-            delete this.watchCron;
-        }
-        if (this.watchCronTimeout) {
-            clearTimeout(this.watchCronTimeout);
-        }
+        await super.deregisterComponent();
         if (this.listenDockerEventsTimeout) {
             clearTimeout(this.listenDockerEventsTimeout);
             delete this.watchCronDebounced;
@@ -1651,16 +1540,7 @@ export class Docker extends Watcher {
             sanitizedLabels['com.docker.compose.project'] ||
             undefined;
         const delays = this.resolveContainerDelays(
-            {
-                delay:
-                    sanitizedLabels[wudWatchDelay] ||
-                    sanitizedLabels[wudTagDelay],
-                delayPatch: sanitizedLabels[wudWatchDelayPatch],
-                delayMinor: sanitizedLabels[wudWatchDelayMinor],
-                delayMajor: sanitizedLabels[wudWatchDelayMajor],
-                delayFrom: sanitizedLabels[wudWatchDelayFrom],
-                delayStrategy: sanitizedLabels[wudWatchDelayStrategy],
-            },
+            extractDelayLabels((key) => sanitizedLabels[`wud.${key}`]),
             this.configuration,
         );
         containerFound.delay = delays.delay;
@@ -2155,99 +2035,25 @@ export class Docker extends Watcher {
         }
     }
 
-    /**
-     * Watch containers (called by cron scheduled tasks).
-     */
-    async watchFromCron() {
-        if (!this.log || typeof this.log.info !== 'function') {
-            return [];
-        }
-        if (this.isWatching) {
-            this.log.info('Watcher is already watching => skip watchFromCron');
-            return [];
-        }
-        this.isWatching = true;
-        try {
-            this.log.info(`Cron started (${this.configuration.cron})`);
-
-            // Get container reports
-            const containerReports = await this.watch();
-
-            // Count container reports
-            const containerReportsCount = containerReports.length;
-
-            // Count container available updates
-            const containerUpdatesCount = containerReports.filter(
-                (containerReport) => containerReport.container.updateAvailable,
-            ).length;
-
-            // Count container errors
-            const containerErrorsCount = containerReports.filter(
-                (containerReport) =>
-                    containerReport.container.error !== undefined,
-            ).length;
-
-            const stats = `${containerReportsCount} containers watched, ${containerErrorsCount} errors, ${containerUpdatesCount} available updates`;
-            if (this.log && typeof this.log.info === 'function') {
-                this.log.info(`Cron finished (${stats})`);
-            }
-            return containerReports;
-        } finally {
-            this.isWatching = false;
-        }
+    protected formatWatchError(error: unknown): string {
+        return formatErrorMessage(error);
     }
 
-    /**
-     * Watch main method.
-     */
-    async watch() {
-        let containers: Container[] = [];
-
-        // Dispatch event to notify start watching
-        event.emitWatcherStart(this);
-
-        // List images to watch
-        try {
-            containers = await this.getContainers();
-        } catch (e: any) {
-            const errorMessage = formatErrorMessage(e);
-            this.log.warn(
-                `Error when trying to get the list of the containers to watch (${errorMessage})`,
-            );
-            if (this.log && typeof this.log.debug === 'function') {
-                this.log.debug(e);
-            }
-        }
-        try {
-            const containerReports =
-                await this.processWatchContainers(containers);
-            const currentReports = containerReports.filter(
-                ({ container }) =>
-                    !(
-                        this.isContainerDestroyed(container.id) &&
-                        this.usesCentralTagFilters(container)
-                    ) &&
-                    !this.pendingTagRenames.has(container.id) &&
-                    !this.hasDifferentTagPolicy(
-                        container,
-                        this.getLatestTagPolicyContainer(container),
-                    ),
-            );
-            event.emitContainerReports(currentReports);
-            return currentReports;
-        } catch (e: any) {
-            const errorMessage = formatErrorMessage(e);
-            this.log.warn(
-                `Error when processing some containers (${errorMessage})`,
-            );
-            if (this.log && typeof this.log.debug === 'function') {
-                this.log.debug(e);
-            }
-            return [];
-        } finally {
-            // Dispatch event to notify stop watching
-            event.emitWatcherStop(this);
-        }
+    protected filterWatchReports(
+        reports: ContainerReport[],
+    ): ContainerReport[] {
+        return reports.filter(
+            ({ container }) =>
+                !(
+                    this.isContainerDestroyed(container.id) &&
+                    this.usesCentralTagFilters(container)
+                ) &&
+                !this.pendingTagRenames.has(container.id) &&
+                !this.hasDifferentTagPolicy(
+                    container,
+                    this.getLatestTagPolicyContainer(container),
+                ),
+        );
     }
 
     /**
@@ -2502,300 +2308,133 @@ export class Docker extends Watcher {
         return containersToReturn;
     }
 
-    private updatePrometheusGauge(containersToReturn: any[]) {
-        const containerGauge = getWatchContainerGauge();
-        if (containerGauge) {
-            getWatchContainerGauge().set(
-                {
-                    type: this.type,
-                    name: this.name,
-                },
-                containersToReturn.length,
-            );
-        }
-    }
-
-    private resolveWatchDigest(
+    protected resolveWatchDigest(
+        options: WatchDigestResolutionOptions,
+    ): boolean;
+    protected resolveWatchDigest(
         containerName: string,
         labels: Record<string, string>,
         isSemver: boolean,
         registryProvider?: Registry,
         imageName?: string,
+        upstreamTracked?: boolean,
+    ): boolean;
+    protected resolveWatchDigest(
+        containerNameOrOptions:
+            string | undefined | WatchDigestResolutionOptions,
+        labels?: Record<string, string>,
+        isSemver?: boolean,
+        registryProvider?: Registry,
+        imageName?: string,
         upstreamTracked = false,
     ): boolean {
+        if (
+            typeof containerNameOrOptions === 'object' &&
+            containerNameOrOptions !== null
+        ) {
+            return super.resolveWatchDigest(containerNameOrOptions);
+        }
         // A locally built image tracking an upstream image can never match the
         // upstream digest (its content differs by construction), so digest
         // watching is meaningless and forced off.
-        if (upstreamTracked) {
-            return false;
-        }
-        const label = labels[wudWatchDigest];
-        if (label !== undefined && label !== '') {
-            return label.toLowerCase() === 'true';
-        }
-        const central =
-            this.configuration.containerdigests?.[containerName]?.watchdigest;
-        if (central !== undefined) {
-            return central;
-        }
-        if (isSemver) {
-            return false;
-        }
-        return (
-            (registryProvider
-                ? registryProvider.shouldWatchDigest(
-                      undefined,
-                      imageName,
-                      this.configuration.watchdigestdefault,
-                  )
-                : this.configuration.watchdigestdefault) ?? false
+        return super.resolveWatchDigest({
+            watchDigestLabel: labels?.[wudWatchDigest],
+            isSemver,
+            registryProvider,
+            imageName,
+            centralOverride:
+                typeof containerNameOrOptions === 'string'
+                    ? this.configuration.containerdigests?.[
+                          containerNameOrOptions
+                      ]?.watchdigest
+                    : undefined,
+            upstreamTracked,
+        });
+    }
+
+    protected getLookupContainer(container: Container): Container {
+        return getLookupContainer(container);
+    }
+
+    protected getVersionSelectionMode(
+        source: string | undefined,
+    ): boolean | 'single-platform' {
+        return source !== undefined;
+    }
+
+    protected getLocalVersionSelectionMode(
+        source: string | undefined,
+    ): boolean | 'single-platform' {
+        return source === tagSemverSource;
+    }
+
+    protected resolveRegistryForLookup(
+        registryName: string,
+    ): Registry | undefined {
+        return getRegistry(registryName);
+    }
+
+    protected resolveContainerWatchDigest(
+        container: Container,
+        lookupImage: Container['image'],
+        registryProvider: Registry,
+    ): boolean {
+        return this.resolveWatchDigest(
+            container.name,
+            container.labels || {},
+            container.image.tag.semver,
+            registryProvider,
+            lookupImage.name,
+            Boolean(container.image.upstream),
         );
     }
 
-    /**
-     * Find new version for a Container.
-     */
-
-    async findNewVersion(container: Container, logContainer: Logger) {
-        // Registry lookups target the upstream image when one is declared
-        // (locally built derivative); otherwise the container's own image.
-        const lookupContainer = getLookupContainer(container);
-        const lookupImage = lookupContainer.image;
-        const source = prepareVersionSource(container);
-        const selectVersion = source !== undefined;
-        const registryProvider = getRegistry(lookupImage.registry.name);
-        // "No update" means the lookup baseline tag (the upstream tag when one
-        // is tracked), so that it compares equal to the local baseline.
-        const result: any = { tag: lookupImage.tag.value };
-        if (!registryProvider) {
-            logContainer.error(
-                `Unsupported registry (${lookupImage.registry.name})`,
-            );
-            return result;
-        } else {
-            if (container.image.upstream) {
-                logContainer.debug(
-                    `Looking up upstream image ${lookupImage.name}:${lookupImage.tag.value} on registry ${lookupImage.registry.name} (declared by ${container.image.upstream.source === 'oci' ? 'OCI base image annotation' : 'label'})`,
-                );
-            }
-            const watchDigest = this.resolveWatchDigest(
-                container.name,
-                container.labels || {},
-                container.image.tag.semver,
-                registryProvider,
-                lookupImage.name,
-                Boolean(container.image.upstream),
-            );
-            if (container.image.digest) {
-                container.image.digest.watch = watchDigest;
-            } else {
-                container.image.digest = { watch: watchDigest };
-            }
-
-            if (!container.image.tag.semver && !watchDigest) {
-                this.log.warn(
-                    `Image ${lookupImage.name} is not a semver and digest watching is disabled so wud won't report any update. Please review the configuration to enable digest watching for this container or exclude this container from being watched`,
-                );
-            }
-
-            // Get all available tags for semver update checks
-            let tags: string[] = [];
-            if (container.image.tag.semver || container.includeTags) {
-                try {
-                    tags = await registryProvider.getTags(lookupImage);
-                } catch (e: any) {
-                    const errorDetail = formatErrorMessage(e);
-                    logContainer.warn(
-                        `Failed to fetch tags for image ${lookupImage.name} from registry ${lookupImage.registry.name} (${errorDetail})`,
-                    );
-                    if (
-                        logContainer &&
-                        typeof logContainer.debug === 'function'
-                    ) {
-                        logContainer.debug(e);
-                    }
-                    if (!watchDigest) {
-                        throw new Error(
-                            `Failed to fetch tags from registry (${errorDetail})`,
-                            { cause: e },
-                        );
-                    }
-                }
-            }
-
-            // Get candidate tags (based on tag name)
-            const tagsCandidates = getTagCandidates(
-                lookupContainer,
-                tags,
-                logContainer,
-            );
-
-            let candidateTag: string | undefined;
-            let candidateRemoteDigest: RegistryManifest | undefined;
-            if (tagsCandidates.length > 0) {
-                try {
-                    const resolution = await resolveCandidateUpdate({
-                        registryProvider,
-                        container: lookupContainer,
-                        tagsCandidates,
-                        result,
-                        logContainer,
-                        selectVersion,
-                        maxCandidates: this.configuration.delaymaxcandidates,
-                    });
-                    candidateTag = resolution.tag;
-                    candidateRemoteDigest = resolution.remoteDigest;
-                } catch (e: any) {
-                    const errorDetail = formatErrorMessage(e);
-                    logContainer.warn(
-                        `Failed to resolve candidate tags for image ${lookupImage.name} (${errorDetail})`,
-                    );
-                    if (
-                        logContainer &&
-                        typeof logContainer.debug === 'function'
-                    ) {
-                        logContainer.debug(this.errorForRegistryLog(e));
-                    }
-                    if (!watchDigest) {
-                        throw new Error(
-                            `Failed to resolve candidate tags (${errorDetail})`,
-                            { cause: e },
-                        );
-                    }
-                }
-            }
-
-            // Must watch digest? => Find local/remote digests on registry
-            if (watchDigest && container.image.digest?.repo) {
-                // If we have a tag candidate BUT we also watch digest
-                // (case where local=`mongo:8` and remote=`mongo:8.0.0`),
-                // Then get the digest of the tag candidate
-                // Else get the digest of the same tag as the local one
-                const imageToGetDigestFrom = JSON.parse(
-                    JSON.stringify(container.image),
-                );
-                if (candidateTag) {
-                    imageToGetDigestFrom.tag.value = candidateTag;
-                }
-
-                let remoteDigest = candidateRemoteDigest;
-                if (!remoteDigest) {
-                    try {
-                        remoteDigest =
-                            await registryProvider.getImageManifestDigest(
-                                imageToGetDigestFrom,
-                                undefined,
-                                selectVersion,
-                                { compareInstalled: !candidateTag },
-                            );
-                    } catch (e: any) {
-                        if (isNonContainerArtifactError(e)) {
-                            logContainer.warn(
-                                `Image ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} is a non-container OCI artifact`,
-                            );
-                            return result;
-                        }
-                        const errorDetail = formatErrorMessage(e);
-                        logContainer.warn(
-                            `Failed to fetch remote image manifest for ${imageToGetDigestFrom.name}:${imageToGetDigestFrom.tag.value} (${errorDetail})`,
-                        );
-                        if (
-                            logContainer &&
-                            typeof logContainer.debug === 'function'
-                        ) {
-                            logContainer.debug(this.errorForRegistryLog(e));
-                        }
-                        throw new Error(
-                            `Failed to fetch remote image manifest (${errorDetail})`,
-                            { cause: e },
-                        );
-                    }
-                }
-
-                if (remoteDigest?.digest) {
-                    result.digest = remoteDigest.digest;
-                    result.created = remoteDigest.created ?? result.created;
-                    if (remoteDigest.indexDigest) {
-                        result.indexDigest = remoteDigest.indexDigest;
-                    }
-                }
-
-                let installedDigest: RegistryManifest | undefined;
-                if (remoteDigest?.version !== 1) {
-                    const localResolution = await resolveLocalManifestDigest(
-                        registryProvider,
-                        container,
-                        imageToGetDigestFrom,
-                        remoteDigest,
-                        result,
-                        candidateTag,
-                        logContainer,
-                        source === tagSemverSource,
-                    );
-                    if (!localResolution.resolved) {
-                        return result;
-                    }
-                    if (source === tagSemverSource) {
-                        const installed = localResolution.installedDigest;
-                        const config = installed?.versionTarget?.config;
-                        const id = container.image.id;
-                        if (
-                            isImmutableSha256Ref(id) &&
-                            (!config ||
-                                config.digest === id ||
-                                installed.digest === id)
-                        )
-                            installedDigest = installed;
-                    }
-                } else {
-                    // Legacy v1 image => take Image digest as reference for comparison.
-                    // Config.Image is empty on most modern images (deprecated since
-                    // Docker moved to content-addressable image storage), so fall back
-                    // to the local image Id, which is the config digest Docker itself
-                    // uses to identify this image.
-                    try {
-                        const image = await this.dockerApi
-                            .getImage(container.image.id)
-                            .inspect();
-                        const rawId = image.Config?.Image || image.Id;
-                        container.image.digest.value =
-                            rawId && /^[a-f0-9]{64}$/i.test(rawId)
-                                ? `sha256:${rawId}`
-                                : rawId;
-                    } catch (e: any) {
-                        const errorDetail = formatErrorMessage(e);
-                        if (
-                            logContainer &&
-                            typeof logContainer.debug === 'function'
-                        ) {
-                            logContainer.debug(
-                                `Cannot inspect local image ${container.image.id} (${errorDetail}), falling back to image id`,
-                            );
-                        }
-                        const rawId = container.image.id;
-                        container.image.digest.value =
-                            rawId && /^[a-f0-9]{64}$/i.test(rawId)
-                                ? `sha256:${rawId}`
-                                : rawId;
-                    }
-                }
-
-                // An update was found? Resolve what is actually IN it.
-                // A digest-only update is unreadable on its own ("sha A -> sha B"),
-                // but the remote version label and build date both live in the
-                // image config blob.
-                await resolveDigestConfig({
-                    registryProvider,
-                    container,
-                    imageToGetDigestFrom,
-                    remoteDigest,
-                    installedDigest,
-                    result,
-                    logContainer,
-                });
-            }
+    protected resolveInstalledDigestForConfig(
+        container: Container,
+        installedDigest: RegistryManifest | undefined,
+        _remoteDigest: RegistryManifest | undefined,
+        source: string | undefined,
+    ): RegistryManifest | undefined {
+        if (source !== tagSemverSource) {
+            return undefined;
         }
-        return result;
+        const config = installedDigest?.versionTarget?.config;
+        const id = container.image.id;
+        return isImmutableSha256Ref(id) &&
+            (!config || config.digest === id || installedDigest?.digest === id)
+            ? installedDigest
+            : undefined;
+    }
+
+    protected async resolveLegacyV1Digest(
+        container: Container,
+        logContainer: Logger,
+    ): Promise<string | undefined> {
+        // Legacy v1 image => take Image digest as reference for comparison.
+        // Config.Image is empty on most modern images (deprecated since
+        // Docker moved to content-addressable image storage), so fall back
+        // to the local image Id, which is the config digest Docker itself
+        // uses to identify this image.
+        try {
+            const image = await this.dockerApi
+                .getImage(container.image.id)
+                .inspect();
+            const rawId = image.Config?.Image || image.Id;
+            return rawId && /^[a-f0-9]{64}$/i.test(rawId)
+                ? `sha256:${rawId}`
+                : rawId;
+        } catch (e: unknown) {
+            const errorDetail = formatErrorMessage(e);
+            if (logContainer && typeof logContainer.debug === 'function') {
+                logContainer.debug(
+                    `Cannot inspect local image ${container.image.id} (${errorDetail}), falling back to image id`,
+                );
+            }
+            const rawId = container.image.id;
+            return rawId && /^[a-f0-9]{64}$/i.test(rawId)
+                ? `sha256:${rawId}`
+                : rawId;
+        }
     }
 
     /**
@@ -2895,16 +2534,7 @@ export class Docker extends Watcher {
             delayFrom,
             delayStrategy,
         } = this.resolveContainerDelays(
-            {
-                delay:
-                    containerLabels[wudWatchDelay] ||
-                    containerLabels[wudTagDelay],
-                delayPatch: containerLabels[wudWatchDelayPatch],
-                delayMinor: containerLabels[wudWatchDelayMinor],
-                delayMajor: containerLabels[wudWatchDelayMajor],
-                delayFrom: containerLabels[wudWatchDelayFrom],
-                delayStrategy: containerLabels[wudWatchDelayStrategy],
-            },
+            extractDelayLabels((key) => containerLabels[`wud.${key}`]),
             this.configuration,
         );
 
@@ -2994,83 +2624,6 @@ export class Docker extends Watcher {
                 let isUpdated = false;
                 const hadCentralTagFilters =
                     this.usesCentralTagFilters(containerInStore);
-                if (containerInStore.watcher !== this.name) {
-                    containerInStore.watcher = this.name;
-                    isUpdated = true;
-                }
-                if (storeRegistryName) {
-                    const resolvedRegistry = getRegistry(storeRegistryName);
-                    if (
-                        resolvedRegistry?.getId &&
-                        typeof resolvedRegistry.getId === 'function' &&
-                        containerInStore.image.registry.name !==
-                            resolvedRegistry.getId()
-                    ) {
-                        containerInStore.image.registry.name =
-                            resolvedRegistry.getId();
-                        isUpdated = true;
-                    }
-                }
-                if (labelsProvided) {
-                    if (containerInStore.stack !== stack) {
-                        containerInStore.stack = stack;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayPatch !== delayPatch) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMinor !== delayMinor) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMajor !== delayMajor) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                } else {
-                    if (stack && !containerInStore.stack) {
-                        containerInStore.stack = stack;
-                        isUpdated = true;
-                    }
-                    if (delay && containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayPatch !== undefined &&
-                        containerInStore.delayPatch !== delayPatch
-                    ) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayMinor !== undefined &&
-                        containerInStore.delayMinor !== delayMinor
-                    ) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayMajor !== undefined &&
-                        containerInStore.delayMajor !== delayMajor
-                    ) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                }
-                if (containerInStore.delayFrom !== delayFrom) {
-                    containerInStore.delayFrom = delayFrom;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayStrategy !== delayStrategy) {
-                    containerInStore.delayStrategy = delayStrategy;
-                    isUpdated = true;
-                }
                 const currentContainerName = this.getContainerName(container);
                 const oldName = containerInStore.name;
                 const oldDisplayName = containerInStore.displayName;
@@ -3197,20 +2750,6 @@ export class Docker extends Watcher {
                     (refreshLabels
                         ? containerInStore.triggerExclude
                         : undefined);
-                if (
-                    effectiveTriggerInclude !== containerInStore.triggerInclude
-                ) {
-                    containerInStore.triggerInclude = effectiveTriggerInclude;
-                    isUpdated = true;
-                }
-
-                if (
-                    effectiveTriggerExclude !== containerInStore.triggerExclude
-                ) {
-                    containerInStore.triggerExclude = effectiveTriggerExclude;
-                    isUpdated = true;
-                }
-
                 const {
                     includeTags: effectiveIncludeTags,
                     excludeTags: effectiveExcludeTags,
@@ -3229,107 +2768,11 @@ export class Docker extends Watcher {
                 ) {
                     this.tagPolicyVersions.set(containerId, Symbol());
                 }
-                if (effectiveIncludeTags !== containerInStore.includeTags) {
-                    containerInStore.includeTags = effectiveIncludeTags;
-                    isUpdated = true;
-                }
-
-                if (effectiveExcludeTags !== containerInStore.excludeTags) {
-                    containerInStore.excludeTags = effectiveExcludeTags;
-                    isUpdated = true;
-                }
-
-                if (effectiveTransformTags !== containerInStore.transformTags) {
-                    containerInStore.transformTags = effectiveTransformTags;
-                    isUpdated = true;
-                }
-
                 const effectiveLinkTemplate =
                     linkTemplate ??
                     (refreshLabels ? containerInStore.linkTemplate : undefined);
-                if (effectiveLinkTemplate !== containerInStore.linkTemplate) {
-                    containerInStore.linkTemplate = effectiveLinkTemplate;
-                    isUpdated = true;
-                }
-
                 const effectiveDisplayIcon =
                     displayIcon || containerLabels[wudDisplayIcon];
-                if (
-                    effectiveDisplayIcon &&
-                    effectiveDisplayIcon !== containerInStore.displayIcon
-                ) {
-                    containerInStore.displayIcon = effectiveDisplayIcon;
-                    isUpdated = true;
-                } else if (
-                    labelsProvided &&
-                    !effectiveDisplayIcon &&
-                    containerInStore.displayIcon !== 'mdi:docker'
-                ) {
-                    containerInStore.displayIcon = 'mdi:docker';
-                    isUpdated = true;
-                }
-
-                if (labelsProvided) {
-                    if (containerInStore.stack !== stack) {
-                        containerInStore.stack = stack;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayPatch !== delayPatch) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMinor !== delayMinor) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (containerInStore.delayMajor !== delayMajor) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                } else {
-                    if (stack && containerInStore.stack !== stack) {
-                        containerInStore.stack = stack;
-                        isUpdated = true;
-                    }
-                    if (delay && containerInStore.delay !== delay) {
-                        containerInStore.delay = delay;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayPatch !== undefined &&
-                        containerInStore.delayPatch !== delayPatch
-                    ) {
-                        containerInStore.delayPatch = delayPatch;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayMinor !== undefined &&
-                        containerInStore.delayMinor !== delayMinor
-                    ) {
-                        containerInStore.delayMinor = delayMinor;
-                        isUpdated = true;
-                    }
-                    if (
-                        delayMajor !== undefined &&
-                        containerInStore.delayMajor !== delayMajor
-                    ) {
-                        containerInStore.delayMajor = delayMajor;
-                        isUpdated = true;
-                    }
-                }
-                if (containerInStore.delayFrom !== delayFrom) {
-                    containerInStore.delayFrom = delayFrom;
-                    isUpdated = true;
-                }
-                if (containerInStore.delayStrategy !== delayStrategy) {
-                    containerInStore.delayStrategy = delayStrategy;
-                    isUpdated = true;
-                }
-
                 const registryProvider = findRegistryProvider(
                     containerInStore.image?.registry?.url,
                     getRegistries(),
@@ -3342,11 +2785,48 @@ export class Docker extends Watcher {
                     containerInStore.image?.name,
                     Boolean(containerInStore.image?.upstream),
                 );
+
                 if (
-                    containerInStore.image?.digest &&
-                    containerInStore.image.digest.watch !== watchDigest
+                    this.syncStoredContainerFields(containerInStore, {
+                        watcher: this.name,
+                        resolveRegistryAlias: true,
+                        triggerInclude: effectiveTriggerInclude,
+                        triggerExclude: effectiveTriggerExclude,
+                        includeTags: effectiveIncludeTags,
+                        excludeTags: effectiveExcludeTags,
+                        transformTags: effectiveTransformTags,
+                        linkTemplate: effectiveLinkTemplate,
+                        ...(effectiveDisplayIcon
+                            ? { displayIcon: effectiveDisplayIcon }
+                            : labelsProvided
+                              ? { displayIcon: 'mdi:docker' }
+                              : {}),
+                        ...(labelsProvided
+                            ? {
+                                  stack,
+                                  delay,
+                                  delayPatch,
+                                  delayMinor,
+                                  delayMajor,
+                              }
+                            : {
+                                  ...(stack ? { stack } : {}),
+                                  ...(delay ? { delay } : {}),
+                                  ...(delayPatch !== undefined
+                                      ? { delayPatch }
+                                      : {}),
+                                  ...(delayMinor !== undefined
+                                      ? { delayMinor }
+                                      : {}),
+                                  ...(delayMajor !== undefined
+                                      ? { delayMajor }
+                                      : {}),
+                              }),
+                        delayFrom,
+                        delayStrategy,
+                        watchDigest,
+                    })
                 ) {
-                    containerInStore.image.digest.watch = watchDigest;
                     isUpdated = true;
                 }
 
@@ -3425,16 +2905,8 @@ export class Docker extends Watcher {
         let imageNameToParse = container.Config?.Image || container.Image;
         let pinnedDigest: string | undefined;
 
-        const rawNameToParse = (imageNameToParse || '').replace(/^sha256:/, '');
         const rawImageId = (image.Id || '').replace(/^sha256:/, '');
-        const isImageId =
-            typeof imageNameToParse === 'string' &&
-            (imageNameToParse.startsWith('sha256:') ||
-                /^[a-f0-9]{64}$/i.test(imageNameToParse) ||
-                (rawImageId !== '' &&
-                    rawNameToParse.length >= 12 &&
-                    /^[a-f0-9]+$/i.test(rawNameToParse) &&
-                    rawImageId.startsWith(rawNameToParse)));
+        const isImageId = isImageIdRef(imageNameToParse, rawImageId);
 
         if (isImageId) {
             const validRepoTags = (image.RepoTags || []).filter(
@@ -3457,18 +2929,7 @@ export class Docker extends Watcher {
                         // ignore inspect error
                     }
                 }
-                const isConfigImageId =
-                    typeof configImage === 'string' &&
-                    (configImage.startsWith('sha256:') ||
-                        /^[a-f0-9]{64}$/i.test(configImage) ||
-                        (rawImageId !== '' &&
-                            configImage.replace(/^sha256:/, '').length >= 12 &&
-                            /^[a-f0-9]+$/i.test(
-                                configImage.replace(/^sha256:/, ''),
-                            ) &&
-                            rawImageId.startsWith(
-                                configImage.replace(/^sha256:/, ''),
-                            )));
+                const isConfigImageId = isImageIdRef(configImage, rawImageId);
 
                 if (configImage && !isConfigImageId) {
                     this.log.info(
@@ -3657,83 +3118,9 @@ export class Docker extends Watcher {
         return normalized;
     }
 
-    /**
-     * Process a Container with result and map to a containerReport.
-     */
-    mapContainerToContainerReport(containerWithResult: Container) {
-        // One-shot mode: stateless, no store read/write.
-        // changed === updateAvailable ("update available right now").
-        if (isOneshot()) {
-            return {
-                container: containerWithResult,
-                changed: containerWithResult.updateAvailable,
-            };
-        }
-
-        const logContainer = this.log.child({
-            container: fullName(containerWithResult),
-        });
-        const containerReport = {
-            container: containerWithResult,
-            changed: false,
-        };
-
-        // Find container in db & compare
-        const containerInDb = storeContainer.getContainer(
-            containerWithResult.id,
-        );
-
-        // Not found in DB? => Save it
-        if (!containerInDb) {
-            logContainer.debug('Container watched for the first time');
-            containerReport.container =
-                storeContainer.insertContainer(containerWithResult);
-            containerReport.changed = true;
-
-            // Found in DB? => update it
-        } else {
-            containerReport.container =
-                storeContainer.updateContainer(containerWithResult);
-            // Evaluate the stored container: the store carries state the
-            // watcher does not compute, such as the first detection time.
-            const isUpdateAvailable = Boolean(
-                containerReport.container.updateAvailable,
-            );
-            const transitionedOutOfCooldown = hasTransitionedOutOfCooldown(
-                containerInDb,
-                containerReport.container,
-            );
-            const resultChanged = Boolean(
-                containerInDb.resultChanged &&
-                containerInDb.resultChanged(containerReport.container),
-            );
-            containerReport.changed =
-                (resultChanged || transitionedOutOfCooldown) &&
-                isUpdateAvailable;
-        }
-        return containerReport;
-    }
-
-    private normalizeContainer(container: Container) {
-        const containerWithNormalizedImage = container;
-        const registryProvider = findRegistryProvider(
-            container.image.registry.url,
-            getRegistries(),
-        );
-        if (!registryProvider) {
-            this.log.warn(
-                `${fullName(container)} - No Registry Provider found`,
-            );
-            containerWithNormalizedImage.image.registry.name = 'unknown';
-        } else {
-            containerWithNormalizedImage.image =
-                registryProvider.normalizeImage(container.image);
-            containerWithNormalizedImage.image.registry.name =
-                registryProvider.getId();
-        }
-        this.normalizeUpstreamImage(containerWithNormalizedImage);
-        resolveContainerMetadata(containerWithNormalizedImage);
-        return validateContainer(containerWithNormalizedImage);
+    protected postNormalizeContainer(container: Container): void {
+        this.normalizeUpstreamImage(container);
+        resolveContainerMetadata(container);
     }
 
     /**

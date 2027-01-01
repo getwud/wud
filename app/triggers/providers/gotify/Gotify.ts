@@ -1,6 +1,16 @@
 import { httpRequest } from '../../../http/client';
-import Trigger, { RollbackReport } from '../Trigger';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
 import { Container } from '../../../model/container';
+
+export interface GotifyConfiguration extends NotificationConfiguration {
+    url?: string;
+    token?: string;
+    priority?: number;
+    extras?: Record<string, unknown> | string;
+}
 
 export interface GotifyMessagePayload {
     title: string;
@@ -38,10 +48,11 @@ export function deepMerge(
 /**
  * Gotify Trigger implementation
  */
-class Gotify extends Trigger {
+class Gotify extends NotificationTrigger {
+    public configuration: GotifyConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -76,13 +87,12 @@ class Gotify extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): GotifyConfiguration {
         return {
             ...this.configuration,
-            url: Gotify.maskUrl(this.configuration.url as string),
-            token: Gotify.mask(this.configuration.token as string),
+            url: Gotify.maskUrl(this.configuration.url),
+            token: Gotify.mask(this.configuration.token),
         };
     }
 
@@ -230,70 +240,26 @@ class Gotify extends Trigger {
         return extras;
     }
 
-    /**
-     * Send an HTTP Request to Gotify.
-     * @param container the container
-     * @returns {Promise<void>}
-     */
-    async trigger(container: Container): Promise<void> {
-        const extras = this.getExtras(container);
-        const payload: {
-            title: string;
-            message: string;
-            priority?: number;
-            extras?: Record<string, unknown>;
-        } = {
-            title: this.renderSimpleTitle(container),
-            message: this.renderSimpleBody(container),
-            priority: this.configuration.priority as number | undefined,
+    protected async sendNotification(
+        payload: NotificationPayload,
+    ): Promise<void> {
+        const extras =
+            payload.mode === 'batch'
+                ? this.getBatchExtras(payload.containers)
+                : this.getExtras(
+                      payload.mode === 'rollback'
+                          ? payload.rollbackReport?.container
+                          : payload.container,
+                  );
+        const messagePayload: GotifyMessagePayload = {
+            title: payload.title,
+            message: payload.body,
+            priority: this.configuration.priority,
         };
         if (extras) {
-            payload.extras = extras;
+            messagePayload.extras = extras;
         }
-        await this.sendMessage(payload);
-    }
-
-    /**
-     * Send an HTTP Request to Gotify for batch container updates.
-     * @param containers
-     * @returns {Promise<void>}
-     */
-    async triggerBatch(containers: Container[]): Promise<void> {
-        const extras = this.getBatchExtras(containers);
-        const payload: GotifyMessagePayload = {
-            title: this.renderBatchTitle(containers),
-            message: this.renderBatchBody(containers),
-            priority: this.configuration.priority as number | undefined,
-        };
-        if (extras) {
-            payload.extras = extras;
-        }
-        await this.sendMessage(payload);
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send a rollback notification to Gotify.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport: RollbackReport): Promise<void> {
-        const extras = this.getExtras(rollbackReport.container);
-        const payload: GotifyMessagePayload = {
-            title: this.renderRollbackTitle(rollbackReport),
-            message: this.renderRollbackBody(rollbackReport),
-            priority: this.configuration.priority as number | undefined,
-        };
-        if (extras) {
-            payload.extras = extras;
-        }
-        await this.sendMessage(payload);
+        await this.sendMessage(messagePayload);
     }
 }
 

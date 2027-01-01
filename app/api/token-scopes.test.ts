@@ -27,6 +27,7 @@ jest.mock('./auth', () => ({
         },
     ),
     rotateSession: jest.fn(),
+    rotateAndRevokeOtherSessions: jest.fn(),
 }));
 
 jest.mock('../registry', () => ({

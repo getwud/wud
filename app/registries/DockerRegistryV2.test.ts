@@ -993,4 +993,90 @@ describe('DockerRegistryV2 base class tests', () => {
             await expect(registry.getAuthPull()).resolves.toBeUndefined();
         });
     });
+
+    describe('useConfiguredUrlForNormalize and buildUrlAuthConfigurationSchema', () => {
+        test('should ignore configuration.url by default when useConfiguredUrlForNormalize is false', () => {
+            registry.configuration = { url: 'https://custom.internal' };
+            const image = {
+                name: 'app/service',
+                registry: { url: 'testreg.io/app/service' },
+            } as ContainerImage;
+
+            const normalized = registry.normalizeImage(image);
+            expect(normalized.registry.url).toBe(
+                'https://testreg.io/app/service/v2',
+            );
+        });
+
+        test('should use configuration.url when useConfiguredUrlForNormalize is true', () => {
+            const urlRegistry = new (class extends DockerRegistryV2 {
+                protected useConfiguredUrlForNormalize = true;
+
+                getConfigurationSchema() {
+                    return this.buildUrlAuthConfigurationSchema();
+                }
+            })();
+            urlRegistry.configuration = { url: 'https://custom.internal' };
+            const image = {
+                name: 'app/service',
+                registry: { url: 'custom.internal/app/service' },
+            } as ContainerImage;
+
+            expect(urlRegistry.normalizeImage(image).registry.url).toBe(
+                'https://custom.internal/v2',
+            );
+        });
+
+        test('should fall back to default normalizeImage when useConfiguredUrlForNormalize is true but url is unset', () => {
+            const urlRegistry = new (class extends DockerRegistryV2 {
+                protected useConfiguredUrlForNormalize = true;
+
+                getConfigurationSchema() {
+                    return this.buildUrlAuthConfigurationSchema();
+                }
+            })();
+            urlRegistry.configuration = {};
+            const image = {
+                name: 'app/service',
+                registry: { url: 'testreg.io/app/service' },
+            } as ContainerImage;
+
+            expect(urlRegistry.normalizeImage(image).registry.url).toBe(
+                'https://testreg.io/app/service/v2',
+            );
+        });
+
+        test('buildUrlAuthConfigurationSchema should respect includeUrl, includeLogin, and extraKeys', () => {
+            const customSchemaRegistry = new (class extends DockerRegistryV2 {
+                getConfigurationSchema() {
+                    return this.buildUrlAuthConfigurationSchema({
+                        includeUrl: false,
+                        includeLogin: false,
+                        extraKeys: { apikey: this.joi.string() },
+                    });
+                }
+            })();
+
+            expect(() =>
+                customSchemaRegistry.validateConfiguration('' as any),
+            ).not.toThrow();
+            expect(() =>
+                customSchemaRegistry.validateConfiguration({
+                    apikey: 'key-123',
+                    username: 'u',
+                    password: 'p',
+                }),
+            ).not.toThrow();
+            expect(() =>
+                customSchemaRegistry.validateConfiguration({
+                    url: 'https://example.com',
+                }),
+            ).toThrow();
+            expect(() =>
+                customSchemaRegistry.validateConfiguration({
+                    login: 'user',
+                }),
+            ).toThrow();
+        });
+    });
 });

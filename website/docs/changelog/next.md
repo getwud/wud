@@ -10,3 +10,4 @@ description: Unreleased changes and upcoming features in WUD (What's Up Docker?)
 ---
 
 - 🐛 [MCP] Compare allowlisted `Origin` headers case-insensitively per RFC 6454 (#1736)
+- 🐛 [UI] Keep the copy buttons of the update tag and digest visible next to their titles instead of being cut off by long values

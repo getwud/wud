@@ -1,15 +1,27 @@
-// @ts-nocheck
-import Trigger from '../Trigger';
-import { Container } from '../../../model/container';
 import { client, xml } from '@xmpp/client';
+import { type Container } from '../../../model/container';
+import NotificationTrigger, {
+    type NotificationConfiguration,
+    type NotificationPayload,
+} from '../NotificationTrigger';
+
+export interface XmppConfiguration extends NotificationConfiguration {
+    service?: string;
+    domain?: string;
+    user?: string;
+    password?: string;
+    to?: string;
+    timeout?: number;
+}
 
 /**
  * XMPP Trigger implementation
  */
-class Xmpp extends Trigger {
+class Xmpp extends NotificationTrigger {
+    public configuration: XmppConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -27,9 +39,8 @@ class Xmpp extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): XmppConfiguration {
         return {
             ...this.configuration,
             service: this.configuration.service,
@@ -43,62 +54,25 @@ class Xmpp extends Trigger {
     /**
      * Init trigger.
      */
-    initTrigger() {
+    async initTrigger(): Promise<void> {
         // Nothing to do for XMPP since we connect per message
     }
 
-    /**
-     * Send an XMPP message with new container version details.
-     *
-     * @param container the container
-     * @returns {Promise<Container>}
-     */
-    async trigger(container: Container) {
-        await this.sendMessage(
-            this.renderSimpleTitle(container),
-            this.renderSimpleBody(container),
-        );
-        return container;
-    }
-
-    /**
-     * Send an XMPP message with new container versions details.
-     * @param containers
-     * @returns {Promise<Container[]>}
-     */
-    async triggerBatch(containers: Container[]) {
-        await this.sendMessage(
-            this.renderBatchTitle(containers),
-            this.renderBatchBody(containers),
-        );
-        return containers;
-    }
-
-    /**
-     * This trigger supports rollback notifications.
-     */
-    supportsRollbackNotifications(): boolean {
-        return true;
-    }
-
-    /**
-     * Send an XMPP message with rollback details.
-     *
-     * @param rollbackReport the rollback report
-     * @returns {Promise<void>}
-     */
-    async triggerRollback(rollbackReport) {
-        await this.sendMessage(
-            this.renderRollbackTitle(rollbackReport),
-            this.renderRollbackBody(rollbackReport),
-        );
+    protected async sendNotification(
+        payload: NotificationPayload,
+    ): Promise<Container | Container[] | void> {
+        await this.sendMessage(payload.title, payload.body);
+        if (payload.mode === 'simple') {
+            return payload.container;
+        }
+        if (payload.mode === 'batch') {
+            return payload.containers;
+        }
+        return undefined;
     }
 
     /**
      * Post a message to an XMPP recipient.
-     * @param title the title to post
-     * @param body the body to post
-     * @returns {Promise<void>}
      */
     async sendMessage(title: string, body: string): Promise<void> {
         return new Promise((resolve, reject) => {
@@ -128,12 +102,12 @@ class Xmpp extends Trigger {
                 password: this.configuration.password,
             });
 
-            xmpp.on('error', (err) => {
+            xmpp.on('error', (err: Error) => {
                 this.log.error(`XMPP Error: ${err.message}`);
                 settle(err);
             });
 
-            xmpp.on('online', async (address) => {
+            xmpp.on('online', async (address: { toString(): string }) => {
                 this.log.debug(`XMPP online as ${address.toString()}`);
 
                 try {
@@ -144,14 +118,14 @@ class Xmpp extends Trigger {
                     );
                     await xmpp.send(message);
                     settle();
-                } catch (e) {
-                    settle(e);
+                } catch (e: unknown) {
+                    settle(e instanceof Error ? e : new Error(String(e)));
                 } finally {
                     await xmpp.stop().catch(() => undefined);
                 }
             });
 
-            xmpp.start().catch((err) => {
+            xmpp.start().catch((err: Error) => {
                 this.log.error(`XMPP Start Error: ${err.message}`);
                 settle(err);
             });

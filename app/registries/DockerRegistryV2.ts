@@ -1,3 +1,4 @@
+import { AnySchema, SchemaMap } from 'joi';
 import { parseDistributionEvents } from './distribution-events';
 import { ContainerImage } from '../model/container';
 import Registry, { getUserAgent, RegistryPushHint } from './Registry';
@@ -19,6 +20,15 @@ export interface BearerChallenge {
 }
 
 /**
+ * Options for `DockerRegistryV2.buildUrlAuthConfigurationSchema`.
+ */
+export interface UrlAuthConfigurationSchemaOptions {
+    includeUrl?: boolean;
+    includeLogin?: boolean;
+    extraKeys?: SchemaMap;
+}
+
+/**
  * Docker Registry V2 Base class.
  * Implements common patterns and behaviors specified by Docker Registry HTTP API V2.
  */
@@ -27,6 +37,12 @@ export class DockerRegistryV2 extends Registry {
      * Regex pattern used to match image URLs.
      */
     protected registryPattern?: RegExp;
+
+    /**
+     * When true, `normalizeImage()` uses `${this.configuration.url}/v2` whenever
+     * `this.configuration.url` is set, falling back to default https://.../v2 normalization.
+     */
+    protected useConfiguredUrlForNormalize = false;
 
     parseWebhook(body: unknown): RegistryPushHint[] {
         return parseDistributionEvents(body);
@@ -64,6 +80,33 @@ export class DockerRegistryV2 extends Registry {
     }
 
     /**
+     * Build a reusable Joi configuration schema for Docker Registry V2 providers
+     * supporting optional empty-string shorthand or URL/credential fields.
+     */
+    protected buildUrlAuthConfigurationSchema(
+        options: UrlAuthConfigurationSchemaOptions = {},
+    ): AnySchema {
+        const {
+            includeUrl = true,
+            includeLogin = true,
+            extraKeys = {},
+        } = options;
+        const keys: SchemaMap = {
+            ...(includeUrl ? { url: this.joi.string().uri() } : {}),
+            ...(includeLogin ? { login: this.joi.string() } : {}),
+            username: this.joi.string(),
+            password: this.joi.string(),
+            token: this.joi.string(),
+            auth: this.joi.string(),
+            ...extraKeys,
+        };
+        return this.joi.alternatives([
+            this.joi.string().allow(''),
+            this.joi.object().keys(keys),
+        ]);
+    }
+
+    /**
      * Common URL normalization for registries that need https:// prefix and /v2 suffix.
      */
     normalizeImage(image: ContainerImage): ContainerImage {
@@ -71,6 +114,10 @@ export class DockerRegistryV2 extends Registry {
             ...image,
             registry: { ...image.registry },
         };
+        if (this.useConfiguredUrlForNormalize && this.configuration?.url) {
+            imageNormalized.registry.url = `${this.configuration.url}/v2`;
+            return imageNormalized;
+        }
         if (
             imageNormalized.registry.url &&
             !imageNormalized.registry.url.startsWith('https://')

@@ -28,7 +28,21 @@ jest.mock('node-cron', () => ({
 }));
 jest.mock('../../../event');
 jest.mock('../../../store/container');
-jest.mock('../../../registry');
+jest.mock('../../../registry', () => {
+    const { resolveRegistry, isRegistryRegistered } = jest.requireActual(
+        '../../../registries/registryProvider',
+    );
+    const getState = jest.fn();
+    const getRegistries = () => getState()?.registry ?? {};
+    return {
+        getState,
+        getRegistries,
+        getRegistry: (registryName: string) =>
+            resolveRegistry(registryName, getRegistries()),
+        hasRegistry: (registryName?: string) =>
+            isRegistryRegistered(registryName, getRegistries()),
+    };
+});
 jest.mock('../../../prometheus/watcher');
 
 const mockedHttpGet = httpGet as jest.MockedFunction<typeof httpGet>;
