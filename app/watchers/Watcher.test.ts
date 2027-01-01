@@ -6,6 +6,7 @@ import Watcher, {
     getOldContainers,
     MAX_DELAY_MAX_CANDIDATES,
     pruneOldContainers,
+    StoredContainerFieldUpdates,
     WatchDigestResolutionOptions,
 } from './Watcher';
 import { Container } from '../model/container';
@@ -42,6 +43,12 @@ class TestWatcher extends Watcher {
     }
     public callNormalizeContainer(c: Container) {
         return this.normalizeContainer(c);
+    }
+    public callSyncStoredContainerFields(
+        c: Container,
+        updates: StoredContainerFieldUpdates,
+    ) {
+        return this.syncStoredContainerFields(c, updates);
     }
 }
 const container = (id: string) => ({ id }) as Container;
@@ -557,5 +564,135 @@ describe('normalizeContainer, updatePrometheusGauge, and resolveWatchDigest', ()
                 isSemver: false,
             }),
         ).toBe(true);
+    });
+});
+
+describe('syncStoredContainerFields and base findNewVersion', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    test('syncStoredContainerFields updates only changed fields and respects omitted vs explicit undefined keys', () => {
+        jest.spyOn(registry, 'getRegistry').mockReturnValue({
+            getId: () => 'hub.public',
+        } as any);
+        const watcher = new TestWatcher();
+        const stored = {
+            id: 'c1',
+            name: 'app',
+            watcher: 'old',
+            delay: '24h',
+            stack: 'old-stack',
+            image: {
+                registry: { name: 'hub', url: 'registry-1.docker.io' },
+                tag: { value: '1.0.0', semver: true },
+                digest: { watch: false },
+                version: '1.0.0',
+            },
+        } as unknown as Container;
+
+        // No-op when values already match
+        expect(
+            watcher.callSyncStoredContainerFields(stored, {
+                watcher: 'old',
+                delay: '24h',
+            }),
+        ).toBe(false);
+
+        // Updates provided fields, clears explicit undefined, leaves omitted stack untouched
+        expect(
+            watcher.callSyncStoredContainerFields(stored, {
+                watcher: 'local',
+                resolveRegistryAlias: true,
+                delay: undefined,
+                watchDigest: true,
+                isSemver: false,
+                imageVersion: '1.0.1',
+            }),
+        ).toBe(true);
+
+        expect(stored.watcher).toBe('local');
+        expect(stored.image.registry.name).toBe('hub.public');
+        expect(stored.delay).toBeUndefined();
+        expect(stored.stack).toBe('old-stack');
+        expect(stored.image.digest.watch).toBe(true);
+        expect(stored.image.tag.semver).toBe(false);
+        expect(stored.image.version).toBe('1.0.1');
+    });
+
+    test('base findNewVersion handles missing registry and legacy v1 digest fallback', async () => {
+        class BaseFindWatcher extends Watcher {
+            async getContainers() {
+                return [];
+            }
+        }
+        const watcher = new BaseFindWatcher();
+        const childLog = {
+            debug: jest.fn(),
+            warn: jest.fn(),
+            info: jest.fn(),
+            error: jest.fn(),
+        };
+        watcher.log = {
+            warn: jest.fn(),
+            child: jest.fn(() => childLog),
+        } as any;
+        watcher.configuration = {
+            cron: '0 * * * *',
+            jitter: 0,
+            watchbydefault: true,
+            watchatstart: false,
+            watchdigestdefault: true,
+        };
+
+        const c = {
+            id: 'c1',
+            name: 'app',
+            watcher: 'local',
+            image: {
+                id: 'img1',
+                name: 'library/nginx',
+                registry: { name: 'missing', url: 'registry-1.docker.io' },
+                tag: { value: 'latest', semver: false },
+                digest: { watch: true, repo: 'sha256:local123' },
+            },
+        } as unknown as Container;
+
+        jest.spyOn(registry, 'getRegistry').mockImplementationOnce(() => {
+            throw new Error('not found');
+        });
+        await expect(watcher.findNewVersion(c)).rejects.toThrow(
+            'Unsupported registry (missing)',
+        );
+
+        jest.spyOn(registry, 'getRegistry').mockReturnValueOnce(
+            undefined as any,
+        );
+        await expect(watcher.findNewVersion(c)).resolves.toEqual({
+            tag: 'latest',
+        });
+        expect(childLog.error).toHaveBeenCalledWith(
+            'Unsupported registry (missing)',
+        );
+
+        const mockProvider = {
+            shouldWatchDigest: jest.fn(() => true),
+            getTags: jest.fn().mockResolvedValue([]),
+            getImageManifestDigest: jest.fn().mockResolvedValue({
+                digest: 'sha256:remote123',
+                version: 1,
+            }),
+        };
+        jest.spyOn(registry, 'getRegistry').mockReturnValueOnce(
+            mockProvider as any,
+        );
+
+        const res = await watcher.findNewVersion(c);
+        expect(res).toEqual({
+            tag: 'latest',
+            digest: 'sha256:remote123',
+            created: undefined,
+        });
+        expect(c.image.digest.value).toBe('sha256:local123');
     });
 });
