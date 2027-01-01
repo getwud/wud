@@ -2431,6 +2431,50 @@ describe('Dockercompose Trigger - file operations', () => {
                 ).toBe(false);
             });
 
+            test('should not match a different tag that has the current tag as a prefix', () => {
+                expect(
+                    isMatchingServiceImage(
+                        'test/test:1.2.30',
+                        digestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(false);
+                expect(
+                    isMatchingServiceImage(
+                        'test/test:1.2.3-alpine',
+                        digestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(false);
+            });
+
+            test('should not match a repository that has the current repository as a suffix', () => {
+                expect(
+                    isMatchingServiceImage(
+                        'xtest/test:1.2.3',
+                        digestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(false);
+            });
+
+            test('should match the same image with a registry prefix', () => {
+                expect(
+                    isMatchingServiceImage(
+                        'docker.io/test/test:1.2.3',
+                        digestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(true);
+                expect(
+                    isMatchingServiceImage(
+                        'localhost:5000/test/test:1.2.3@sha256:old1111111111111111111111111111111111111111111111111111111111111',
+                        digestContainer,
+                        mockRegistry as any,
+                    ),
+                ).toBe(true);
+            });
+
             test('should return false when repository does not match', () => {
                 expect(
                     isMatchingServiceImage(
