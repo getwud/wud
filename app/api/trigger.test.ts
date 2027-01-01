@@ -341,6 +341,16 @@ describe('API Trigger', () => {
         },
     );
 
+    test('should accept a checkfailure event in simulation payload', async () => {
+        const res = await request(app)
+            .post('/mock/test')
+            .send({ name: 'app', updateEvent: 'checkfailure' });
+        expect(res.status).toBe(200);
+        expect(mockTestTrigger).toHaveBeenCalledWith(
+            expect.objectContaining({ updateEvent: 'checkfailure' }),
+        );
+    });
+
     test('should handle trigger run failure', async () => {
         const res = await request(app)
             .post('/mock/fail')

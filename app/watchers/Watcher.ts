@@ -193,6 +193,8 @@ export interface ReconcileOptions {
 export interface ContainerReport {
     container: Container;
     changed: boolean;
+    /** True when this check failed while the previous one did not. */
+    errorChanged?: boolean;
 }
 
 export interface StoredContainerFieldUpdates {
@@ -1000,6 +1002,7 @@ abstract class Watcher extends Component {
             return {
                 container: containerWithResult,
                 changed: containerWithResult.updateAvailable,
+                errorChanged: Boolean(containerWithResult.error),
             };
         }
 
@@ -1014,6 +1017,8 @@ abstract class Watcher extends Component {
         const containerInDb = storeContainer.getContainer(
             containerWithResult.id,
         );
+        containerReport.errorChanged =
+            Boolean(containerWithResult.error) && !containerInDb?.error;
 
         if (!containerInDb) {
             logContainer.debug('Container watched for the first time');

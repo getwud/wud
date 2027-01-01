@@ -56,11 +56,38 @@ In addition to provider-specific settings, all triggers support the following co
   </ConfigOption>
 
   <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_CHECKFAILUREBATCHTITLE"
+    required={false}
+    type="string"
+    defaultValue="${containers.length} update checks failed"
+    supported="JS string template with `containers` array">
+    Template used to render the notification title in batch mode when update checks fail
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_CHECKFAILUREBODY"
+    required={false}
+    type="string"
+    defaultValue="Container ${container.name} could not be checked for updates: ${error}"
+    supported="JS string template with `container` object and `error` string">
+    Template used to render the notification body when an update check fails
+  </ConfigOption>
+
+  <ConfigOption
+    name="WUD_TRIGGER_{trigger_type}_{trigger_name}_CHECKFAILURETITLE"
+    required={false}
+    type="string"
+    defaultValue="Update check FAILED for ${container.name}"
+    supported="JS string template with `container` object">
+    Template used to render the notification title in simple mode when an update check fails
+  </ConfigOption>
+
+  <ConfigOption
     name="WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS"
     required={false}
     type="string"
     defaultValue="available"
-    supported="Comma-separated string of `available`, `pre`, `success`, `failure`, `rollback`">
+    supported="Comma-separated string of `available`, `pre`, `success`, `failure`, `checkfailure`, `rollback`">
     Subscribed container update lifecycle events. Can be overridden per container via `wud.trigger.events` or `wud.trigger.<name>.events`.
   </ConfigOption>
 
@@ -177,6 +204,16 @@ In addition to provider-specific settings, all triggers support the following co
   </ConfigOption>
 </ConfigList>
 
+### Failed update checks
+
+Add `checkfailure` to `EVENTS` to be notified when WUD cannot check a container for updates, for example when a registry is down or rejects the credentials:
+
+```bash
+WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS=available,checkfailure
+```
+
+WUD sends the notification when the check starts failing, then stays silent until the check succeeds and fails again. Set `ONCE=false` to be notified at each failed check. In batch mode, containers which start failing during the same run are grouped into a single notification. `THRESHOLD` and `ONDIGEST` do not apply to this event, and triggers which update containers (`docker`, `dockercompose`, `nomad`) ignore it.
+
 ### Threshold Values
 
 - **`all`**: Executes the trigger for all update types (including digests).
@@ -198,7 +235,7 @@ WUD also reports `unknown` when both images report `nightly`. An `unknown` diffe
 
 ## 📝 Template Placeholders & Variables
 
-Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
+Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `CHECKFAILURETITLE`, `CHECKFAILUREBODY`, `CHECKFAILUREBATCHTITLE`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
 
 ### Digest notifications
 

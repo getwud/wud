@@ -23,6 +23,9 @@ export interface TriggerConfiguration extends ComponentConfiguration {
     successbody?: string;
     failuretitle?: string;
     failurebody?: string;
+    checkfailuretitle?: string;
+    checkfailurebody?: string;
+    checkfailurebatchtitle?: string;
     rollbacktitle?: string;
     rollbackbody?: string;
     includebydefault?: boolean;
@@ -36,6 +39,7 @@ export interface TriggerConfiguration extends ComponentConfiguration {
 export interface ContainerReport {
     container: Container;
     changed: boolean;
+    errorChanged?: boolean;
 }
 
 /** Per-service outcome of a (project-scope) rollback. */
@@ -114,6 +118,16 @@ function renderBatch(template: string, containers: Container[]): string {
  */
 class Trigger extends Component {
     public configuration: TriggerConfiguration = {};
+
+    /** Default check failure notification templates. */
+    static readonly DEFAULT_CHECK_FAILURE_TITLE =
+        'Update check FAILED for ${container.name}';
+
+    static readonly DEFAULT_CHECK_FAILURE_BODY =
+        'Container ${container.name} could not be checked for updates: ${error}';
+
+    static readonly DEFAULT_CHECK_FAILURE_BATCH_TITLE =
+        '${containers.length} update checks failed';
 
     /**
      * Default rollback notification templates. Kept as explicit constants so the
@@ -489,6 +503,49 @@ class Trigger extends Component {
         await this.handleContainerUpdateEvent(container, 'failure');
     }
 
+    /**
+     * Notify containers whose update check started to fail
+     * (or still fails when `once` is disabled).
+     */
+    async handleCheckFailures(containerReports: ContainerReport[]) {
+        if (this.isMutating()) return;
+        const containers = containerReports
+            .filter(
+                ({ container, errorChanged }) =>
+                    container.error &&
+                    (errorChanged || !this.configuration.once) &&
+                    this.isTriggerEnabled(container) &&
+                    this.getSubscribedEvents(container).includes(
+                        'checkfailure',
+                    ),
+            )
+            .map(({ container }) => ({
+                ...container,
+                updateEvent: 'checkfailure',
+            }));
+        if (containers.length === 0) return;
+        this.log.debug(
+            `Handling check failure event for ${containers.length} container(s)`,
+        );
+        let status = 'error';
+        try {
+            if (this.configuration.mode?.toLowerCase() === 'batch') {
+                await this.triggerBatch(containers);
+            } else {
+                await Promise.all(
+                    containers.map((container) => this.trigger(container)),
+                );
+            }
+            status = 'success';
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.warn(`Error (${message})`);
+            this.log.debug(e);
+        } finally {
+            this.increasePrometheusTriggerCounter(status);
+        }
+    }
+
     isTriggerIncludedOrExcluded(containerResult: Container, trigger: string) {
         const triggers = trigger
             .split(/\s*,\s*/)
@@ -858,6 +915,15 @@ class Trigger extends Component {
                     );
                 }
             }
+            if (this.configuration.mode?.toLowerCase() === 'batch') {
+                event.registerContainerReports((containerReports) =>
+                    this.handleCheckFailures(containerReports),
+                );
+            } else {
+                event.registerContainerReport((containerReport) =>
+                    this.handleCheckFailures([containerReport]),
+                );
+            }
             event.registerContainerUpdatePre(async (container) => {
                 try {
                     await this.handleContainerUpdatePre(container);
@@ -1052,6 +1118,15 @@ class Trigger extends Component {
             failurebody: this.joi
                 .string()
                 .default('Container ${container.name} update failed: ${error}'),
+            checkfailuretitle: this.joi
+                .string()
+                .default(Trigger.DEFAULT_CHECK_FAILURE_TITLE),
+            checkfailurebody: this.joi
+                .string()
+                .default(Trigger.DEFAULT_CHECK_FAILURE_BODY),
+            checkfailurebatchtitle: this.joi
+                .string()
+                .default(Trigger.DEFAULT_CHECK_FAILURE_BATCH_TITLE),
             rollbacktitle: this.joi
                 .string()
                 .default(Trigger.DEFAULT_ROLLBACK_TITLE),
@@ -1210,6 +1285,12 @@ class Trigger extends Component {
         if (container.updateEvent === 'failure') {
             return this.renderFailureTitle(container);
         }
+        if (container.updateEvent === 'checkfailure') {
+            return this.renderTemplate(
+                this.configuration.checkfailuretitle!,
+                container,
+            );
+        }
         return this.renderTemplate(this.configuration.simpletitle!, container);
     }
 
@@ -1224,6 +1305,12 @@ class Trigger extends Component {
         }
         if (container.updateEvent === 'failure') {
             return this.renderFailureBody(container);
+        }
+        if (container.updateEvent === 'checkfailure') {
+            return this.renderTemplate(
+                this.configuration.checkfailurebody!,
+                container,
+            );
         }
         return this.renderTemplate(this.configuration.simplebody!, container);
     }
@@ -1250,6 +1337,12 @@ class Trigger extends Component {
             }
             if (containers[0].updateEvent === 'failure') {
                 return this.renderFailureTitle(containers[0]);
+            }
+            if (containers[0].updateEvent === 'checkfailure') {
+                return this.renderBatch(
+                    this.configuration.checkfailurebatchtitle!,
+                    containers,
+                );
             }
         }
         return this.renderBatch(this.configuration.batchtitle!, containers);

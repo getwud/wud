@@ -51,7 +51,7 @@ export const runTriggerContainerSchema = joi
         overrideCooldown: joi.boolean(),
         updateEvent: joi
             .string()
-            .valid('available', 'pre', 'success', 'failure'),
+            .valid('available', 'pre', 'success', 'failure', 'checkfailure'),
         updateKind: joi
             .object({
                 kind: joi
