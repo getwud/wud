@@ -1,28 +1,23 @@
-// @ts-nocheck
-import express from 'express';
+import express, { Request, Response, Router } from 'express';
 import nocache from './nocache';
 import * as storeApp from '../store/app';
 
 /**
  * App infos router.
- * @type {Router}
  */
-const router = express.Router();
+const router: Router = express.Router();
 
 /**
  * Get app infos.
- * @param req the request
- * @param res the response
  */
-export function getAppInfos(req, res) {
+export function getAppInfos(_req: Request, res: Response): void {
     res.status(200).json(storeApp.getAppInfos());
 }
 
 /**
  * Init Router.
- * @returns {*}
  */
-export function init() {
+export function init(): Router {
     router.use(nocache());
     router.get('/', getAppInfos);
     return router;

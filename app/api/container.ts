@@ -1,5 +1,4 @@
-// @ts-nocheck
-import express from 'express';
+import express, { Request, Response, Router } from 'express';
 import nocache from './nocache';
 import * as storeContainer from '../store/container';
 import * as registry from '../registry';
@@ -16,54 +15,57 @@ import { isAdminRequest, requireRole } from './rbac';
 import logger from '../log';
 import joi from 'joi';
 import { Container } from '../model/container';
+import Watcher from '../watchers/Watcher';
+import Trigger from '../triggers/providers/Trigger';
+
 const log = logger.child({ component: 'container' });
 
-const router = express.Router();
+const router: Router = express.Router();
 
 const serverConfiguration = getServerConfiguration();
 
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Return registered watchers.
- * @returns {{id: string}[]}
  */
-function getWatchers() {
+function getWatchers(): Record<string, Watcher> {
     return registry.getState().watcher;
 }
 
 /**
  * Return registered triggers.
- * @returns {{id: string}[]}
  */
-function getTriggers() {
+function getTriggers(): Record<string, Trigger> {
     return registry.getState().trigger;
 }
 
 /**
  * Get containers from store.
- * @param query
- * @returns {*}
  */
-export function getContainersFromStore(query) {
+export function getContainersFromStore(
+    query: Record<string, unknown>,
+): Container[] {
     return storeContainer.getContainers(query);
 }
 
 /**
  * Get all (filtered) containers.
- * @param req
- * @param res
  */
-export function getContainers(req, res) {
+export function getContainers(req: Request, res: Response): void {
     const { query } = req;
-    res.status(200).json(getContainersFromStore(query));
+    res.status(200).json(
+        getContainersFromStore(query as Record<string, unknown>),
+    );
 }
 
 /**
  * Get a container by id.
- * @param req
- * @param res
  */
-export function getContainer(req, res) {
-    const { id } = req.params;
+export function getContainer(req: Request, res: Response): void {
+    const id = String(req.params.id);
     const container = storeContainer.getContainer(id);
     if (container) {
         res.status(200).json(container);
@@ -74,11 +76,9 @@ export function getContainer(req, res) {
 
 /**
  * Get container results history by id.
- * @param req
- * @param res
  */
-export function getContainerHistory(req, res) {
-    const { id } = req.params;
+export function getContainerHistory(req: Request, res: Response): Response {
+    const id = String(req.params.id);
     const rawLimit = req.query?.limit;
     let limit = 50;
     if (rawLimit !== undefined && rawLimit !== '') {
@@ -114,14 +114,12 @@ export function getContainerHistory(req, res) {
 
 /**
  * Delete a container by id.
- * @param req
- * @param res
  */
-export function deleteContainer(req, res) {
+export function deleteContainer(req: Request, res: Response): void {
     if (!serverConfiguration.feature.delete) {
         res.sendStatus(403);
     } else {
-        const { id } = req.params;
+        const id = String(req.params.id);
         const container = storeContainer.getContainer(id);
         if (container) {
             storeContainer.deleteContainer(id);
@@ -134,11 +132,11 @@ export function deleteContainer(req, res) {
 
 /**
  * Watch all containers.
- * @param req
- * @param res
- * @returns {Promise<void>}
  */
-export async function watchContainers(req, res) {
+export async function watchContainers(
+    req: Request,
+    res: Response,
+): Promise<Response | void> {
     const isAsync = req.query.async === 'true';
 
     try {
@@ -150,16 +148,20 @@ export async function watchContainers(req, res) {
 
         const { status, jobId } = startAsyncWatch(watchers, 'all');
         return res.status(202).json({ status, jobId });
-    } catch (e) {
+    } catch (e: unknown) {
+        const message = getErrorMessage(e);
         res.status(500).json({
-            error: `Error when watching images (${e.message})`,
-            message: e.message,
+            error: `Error when watching images (${message})`,
+            message,
         });
     }
 }
 
-export async function getContainerTriggers(req, res) {
-    const { id } = req.params;
+export async function getContainerTriggers(
+    req: Request,
+    res: Response,
+): Promise<void> {
+    const id = String(req.params.id);
 
     const container = storeContainer.getContainer(id);
     if (container) {
@@ -176,16 +178,23 @@ export async function getContainerTriggers(req, res) {
 
 /**
  * Run trigger for a specific container.
- * @param {*} req
- * @param {*} res
  */
-export async function runTriggerForContainer(req, res) {
-    const { id, triggerType, triggerName } = req.params;
+export async function runTriggerForContainer(
+    req: Request,
+    res: Response,
+): Promise<void> {
+    const id = String(req.params.id);
+    const triggerType = String(req.params.triggerType);
+    const triggerName = String(req.params.triggerName);
+    const body =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? (req.body as { overrideCooldown?: unknown })
+            : undefined;
     const overrideCooldown =
         req.query?.overrideCooldown === 'true' ||
-        req.query?.overrideCooldown === true ||
-        req.body?.overrideCooldown === true ||
-        req.body?.overrideCooldown === 'true';
+        req.query?.overrideCooldown === (true as unknown) ||
+        body?.overrideCooldown === true ||
+        body?.overrideCooldown === 'true';
 
     const containerToTrigger = storeContainer.getContainer(id);
     if (containerToTrigger) {
@@ -200,13 +209,14 @@ export async function runTriggerForContainer(req, res) {
                     `Trigger executed with success (type=${triggerType}, name=${triggerName}, container=${JSON.stringify(containerToTrigger)})`,
                 );
                 res.status(200).json({});
-            } catch (e) {
+            } catch (e: unknown) {
+                const message = getErrorMessage(e);
                 log.warn(
-                    `Error when running trigger (type=${triggerType}, name=${triggerName}) (${e.message})`,
+                    `Error when running trigger (type=${triggerType}, name=${triggerName}) (${message})`,
                 );
                 res.status(500).json({
                     error: 'Trigger execution failed',
-                    message: `Error when running trigger (type=${triggerType}, name=${triggerName}) (${e.message})`,
+                    message: `Error when running trigger (type=${triggerType}, name=${triggerName}) (${message})`,
                 });
             }
         } else {
@@ -223,8 +233,13 @@ export async function runTriggerForContainer(req, res) {
     }
 }
 
+interface RunTriggerForContainersBody {
+    containers: string[];
+    overrideCooldown?: boolean;
+}
+
 const runTriggerForContainersSchema = joi
-    .object({
+    .object<RunTriggerForContainersBody>({
         containers: joi.array().items(joi.string().min(1)).min(1).required(),
         overrideCooldown: joi.boolean().truthy('true').falsy('false'),
     })
@@ -234,11 +249,13 @@ const runTriggerForContainersSchema = joi
  * Run a trigger once for a batch of containers.
  * Batch-capable triggers (e.g. dockercompose) receive all containers in a
  * single call so a compose stack is rewritten and recreated only once.
- * @param {*} req
- * @param {*} res
  */
-export async function runTriggerForContainers(req, res) {
-    const { triggerType, triggerName } = req.params;
+export async function runTriggerForContainers(
+    req: Request,
+    res: Response,
+): Promise<void> {
+    const triggerType = String(req.params.triggerType);
+    const triggerName = String(req.params.triggerName);
 
     const { error, value } = runTriggerForContainersSchema.validate(
         req.body && typeof req.body === 'object' && !Array.isArray(req.body)
@@ -296,7 +313,7 @@ export async function runTriggerForContainers(req, res) {
     // `overrideCooldown` is set.
     const overrideCooldown =
         req.query?.overrideCooldown === 'true' ||
-        req.query?.overrideCooldown === true ||
+        req.query?.overrideCooldown === (true as unknown) ||
         value.overrideCooldown === true;
     if (overrideCooldown) {
         containers.forEach((container) => {
@@ -332,32 +349,33 @@ export async function runTriggerForContainers(req, res) {
             `Trigger executed with success (type=${triggerType}, name=${triggerName}, containers=${containerNames})`,
         );
         res.status(200).json({});
-    } catch (e) {
+    } catch (e: unknown) {
+        const message = getErrorMessage(e);
         log.warn(
-            `Error when running trigger (type=${triggerType}, name=${triggerName}, containers=${containerNames}) (${e.message})`,
+            `Error when running trigger (type=${triggerType}, name=${triggerName}, containers=${containerNames}) (${message})`,
         );
         res.status(500).json({
             error: 'Trigger execution failed',
-            message: `Error when running trigger (type=${triggerType}, name=${triggerName}) (${e.message})`,
+            message: `Error when running trigger (type=${triggerType}, name=${triggerName}) (${message})`,
         });
     }
 }
 
 /**
  * Watch an image.
- * @param req
- * @param res
- * @returns {Promise<void>}
  */
-export async function watchContainer(req, res) {
-    const { id } = req.params;
+export async function watchContainer(
+    req: Request,
+    res: Response,
+): Promise<void> {
+    const id = String(req.params.id);
 
     const container = storeContainer.getContainer(id);
     if (container) {
         try {
             const containerReport = await watchSingleContainer(container);
             res.status(200).json(containerReport.container);
-        } catch (e) {
+        } catch (e: unknown) {
             if (e instanceof WatcherNotFoundError) {
                 res.status(500).json({
                     error: 'Provider not found',
@@ -368,7 +386,7 @@ export async function watchContainer(req, res) {
             } else {
                 res.status(500).json({
                     error: 'Watch failed',
-                    message: `Error when watching container ${id} (${e.message})`,
+                    message: `Error when watching container ${id} (${getErrorMessage(e)})`,
                 });
             }
         }
@@ -379,16 +397,17 @@ export async function watchContainer(req, res) {
 
 /**
  * Snooze container updates.
- * @param req
- * @param res
  */
-export function snoozeContainer(req, res) {
-    const { id } = req.params;
+export function snoozeContainer(req: Request, res: Response): Response {
+    const id = String(req.params.id);
     const container = storeContainer.getContainer(id);
     if (!container) {
         return res.sendStatus(404);
     }
-    const { version, until } = req.body || {};
+    const { version, until } = (req.body || {}) as {
+        version?: string;
+        until?: number;
+    };
     const targetVersion =
         version || container.result?.tag || container.result?.digest;
     if (!targetVersion) {
@@ -404,21 +423,19 @@ export function snoozeContainer(req, res) {
             until,
         );
         return res.status(200).json(updated);
-    } catch (e) {
+    } catch (e: unknown) {
         return res.status(500).json({
             error: 'Snooze failed',
-            message: e.message,
+            message: getErrorMessage(e),
         });
     }
 }
 
 /**
  * Unsnooze container updates.
- * @param req
- * @param res
  */
-export function unsnoozeContainer(req, res) {
-    const { id } = req.params;
+export function unsnoozeContainer(req: Request, res: Response): Response {
+    const id = String(req.params.id);
     const container = storeContainer.getContainer(id);
     if (!container) {
         return res.sendStatus(404);
@@ -426,19 +443,18 @@ export function unsnoozeContainer(req, res) {
     try {
         const updated = storeContainer.unsnoozeContainer(id);
         return res.status(200).json(updated);
-    } catch (e) {
+    } catch (e: unknown) {
         return res.status(500).json({
             error: 'Unsnooze failed',
-            message: e.message,
+            message: getErrorMessage(e),
         });
     }
 }
 
 /**
  * Init Router.
- * @returns {*}
  */
-export function init() {
+export function init(): Router {
     router.use(nocache());
     router.get('/', requireRole(['admin', 'rw', 'ro'], 'read'), getContainers);
     router.post(
