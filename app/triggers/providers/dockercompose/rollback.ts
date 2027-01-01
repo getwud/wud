@@ -1,11 +1,8 @@
 import { Container } from '../../../model/container';
 import * as event from '../../../event';
 import type { PerformUpdateOptions } from '../docker/Docker';
-import { HealthVerdict, smokeTest, waitForHealthy } from '../docker/health';
-import {
-    RollbackConfig,
-    isContainerAlreadyStoppedError,
-} from '../docker/rollback';
+import { HealthVerdict, evaluateHealthGate } from '../docker/health';
+import { RollbackConfig, restoreArchivedContainer } from '../docker/rollback';
 import { RollbackReport, RollbackServiceOutcome } from '../Trigger';
 import type Dockercompose from './Dockercompose';
 
@@ -100,19 +97,7 @@ async function gateService(
     const watcher = trigger.getWatcher(service.container);
     const { dockerApi } = watcher;
     const newContainer = await dockerApi.getContainer(service.container.name);
-    let verdict: HealthVerdict = await waitForHealthy(
-        newContainer,
-        { window: service.config.window, interval: service.config.interval },
-        trigger.log,
-    );
-    if (verdict === 'no-healthcheck') {
-        verdict = await smokeTest(
-            newContainer,
-            { grace: service.config.grace, interval: service.config.interval },
-            trigger.log,
-        );
-    }
-    return verdict;
+    return evaluateHealthGate(newContainer, service.config, trigger.log);
 }
 
 /**
@@ -125,7 +110,8 @@ async function revertService(
 ): Promise<boolean> {
     const log = trigger.log;
     const name = service.container.name;
-    if (!service.archiveName) {
+    const archiveName = service.archiveName;
+    if (!archiveName) {
         log.error(
             `Unable to revert service ${name}: no rollback archive is available`,
         );
@@ -135,37 +121,36 @@ async function revertService(
         const watcher = trigger.getWatcher(service.container);
         const { dockerApi } = watcher;
         const newContainer = await dockerApi.getContainer(name);
-        try {
-            await newContainer.stop();
-        } catch (e: unknown) {
-            if (!isContainerAlreadyStoppedError(e)) {
-                throw e;
-            }
-            log.warn(
-                `Replacement container for service ${name} was already stopped before revert`,
-            );
-        }
-        await newContainer.remove({ force: true });
-        const archive = await dockerApi.getContainer(service.archiveName);
         let archiveId: string | undefined;
-        try {
-            const spec = await archive.inspect();
-            if (spec?.Id) {
-                archiveId = spec.Id;
-            }
-        } catch {
-            // fallback to archive.id
-            archiveId = archive.id;
-        }
-        await archive.rename({ name });
-        const restored = archiveId
-            ? await dockerApi.getContainer(archiveId)
-            : await dockerApi.getContainer(name);
-        if (service.wasRunning) {
-            await restored.start();
+        const restore = await restoreArchivedContainer({
+            newContainer,
+            containerName: name,
+            wasRunning: service.wasRunning,
+            alreadyStoppedMessage: `Replacement container for service ${name} was already stopped before revert`,
+            log,
+            getArchiveContainer: async () => {
+                const archive = await dockerApi.getContainer(archiveName);
+                try {
+                    const spec = await archive.inspect();
+                    if (spec?.Id) {
+                        archiveId = spec.Id;
+                    }
+                } catch {
+                    // fallback to archive.id
+                    archiveId = archive.id;
+                }
+                return archive;
+            },
+            getContainerToStart: () =>
+                archiveId
+                    ? dockerApi.getContainer(archiveId)
+                    : dockerApi.getContainer(name),
+        });
+        if (!restore.ok) {
+            throw restore.error;
         }
         service.reverted = true;
-        service.restoredContainerId = archiveId || archive.id;
+        service.restoredContainerId = archiveId || restore.archiveContainer?.id;
         return true;
     } catch (e: unknown) {
         const message = getErrorMessage(e);

@@ -7,7 +7,7 @@ import {
     wudRollbackInterval,
     wudRollbackWindow,
 } from '../../../watchers/providers/docker/label';
-import { HealthVerdict, smokeTest, waitForHealthy } from './health';
+import { HealthVerdict, evaluateHealthGate } from './health';
 
 /**
  * Resolved rollback configuration for a single container.
@@ -178,6 +178,98 @@ interface RollbackStepOptions {
     cause?: unknown;
 }
 
+export type ArchiveRestoreStep = 'S1' | 'S2' | 'S3' | 'S4';
+
+export interface RestoreArchivedContainerOptions {
+    /** Replacement container to stop (S1) and remove (S2). */
+    newContainer: Dockerode.Container;
+    /** Target name to restore the archive to (S3). */
+    containerName: string;
+    /** Whether to start the restored container (S4). */
+    wasRunning: boolean;
+    /**
+     * Resolve the archived container handle right before S3 (rename),
+     * avoiding archive lookup if S1/S2 fails.
+     */
+    getArchiveContainer: () =>
+        Dockerode.Container | Promise<Dockerode.Container>;
+    /**
+     * Optional resolver for the handle to start in S4 (after S3 rename).
+     * Defaults to the archive container handle returned by `getArchiveContainer`.
+     */
+    getContainerToStart?: (
+        archiveContainer: Dockerode.Container,
+    ) => Dockerode.Container | Promise<Dockerode.Container>;
+    /** Warning message logged when S1 hits an already-stopped error. */
+    alreadyStoppedMessage?: string;
+    log: Logger;
+}
+
+export interface RestoreArchivedContainerResult {
+    ok: boolean;
+    archiveContainer?: Dockerode.Container;
+    step?: ArchiveRestoreStep;
+    error?: unknown;
+}
+
+/**
+ * Restore an archived container under its original name in strict order
+ * (S1 stop replacement, S2 remove replacement, S3 rename archive back,
+ * S4 start restored container when `wasRunning` is true).
+ *
+ * Aborts immediately on the first failing step, leaving the container/archive
+ * state unchanged (no half-revert).
+ */
+export async function restoreArchivedContainer(
+    opts: RestoreArchivedContainerOptions,
+): Promise<RestoreArchivedContainerResult> {
+    const { newContainer, containerName, wasRunning, log } = opts;
+
+    // S1 - stop the broken replacement.
+    try {
+        await newContainer.stop();
+    } catch (e: unknown) {
+        if (isContainerAlreadyStoppedError(e)) {
+            log.warn(
+                opts.alreadyStoppedMessage ??
+                    'Replacement was already stopped before rollback',
+            );
+        } else {
+            return { ok: false, step: 'S1', error: e };
+        }
+    }
+
+    // S2 - remove it to free the original name.
+    try {
+        await newContainer.remove({ force: true });
+    } catch (e: unknown) {
+        return { ok: false, step: 'S2', error: e };
+    }
+
+    // S3 - restore the archive under the original name (consumes the source).
+    let archiveContainer: Dockerode.Container;
+    try {
+        archiveContainer = await opts.getArchiveContainer();
+        await archiveContainer.rename({ name: containerName });
+    } catch (e: unknown) {
+        return { ok: false, step: 'S3', error: e };
+    }
+
+    // S4 - restore liveness when it was running before the swap.
+    if (wasRunning) {
+        try {
+            const containerToStart = opts.getContainerToStart
+                ? await opts.getContainerToStart(archiveContainer)
+                : archiveContainer;
+            await containerToStart.start();
+        } catch (e: unknown) {
+            return { ok: false, step: 'S4', error: e };
+        }
+    }
+
+    return { ok: true, archiveContainer };
+}
+
 /**
  * Restore the archived container under its original name.
  *
@@ -226,38 +318,15 @@ async function rollbackToArchive({
         };
     };
 
-    // S1 - stop the broken replacement.
-    try {
-        await newContainer.stop();
-    } catch (e: unknown) {
-        if (isContainerAlreadyStoppedError(e)) {
-            log.warn('Replacement was already stopped before rollback');
-        } else {
-            return fail('S1', e);
-        }
-    }
-
-    // S2 - remove it to free the original name.
-    try {
-        await newContainer.remove({ force: true });
-    } catch (e) {
-        return fail('S2', e);
-    }
-
-    // S3 - restore the archive under the original name (consumes the source).
-    try {
-        await opts.currentContainer.rename({ name: containerName });
-    } catch (e) {
-        return fail('S3', e);
-    }
-
-    // S4 - restore liveness when it was running before the swap.
-    if (opts.wasRunning) {
-        try {
-            await opts.currentContainer.start();
-        } catch (e) {
-            return fail('S4', e);
-        }
+    const restore = await restoreArchivedContainer({
+        newContainer,
+        containerName,
+        wasRunning: opts.wasRunning,
+        getArchiveContainer: () => opts.currentContainer,
+        log,
+    });
+    if (!restore.ok) {
+        return fail(restore.step, restore.error);
     }
 
     if (opts.emitRollback !== false) {
@@ -294,10 +363,6 @@ export async function replaceContainerWithHealthGate(
     const { log, containerName } = opts;
     const startTime = Date.now();
     const gateHealth = opts.gateHealth !== false && opts.wasRunning;
-    const verdictOptions = {
-        window: opts.gate.window,
-        interval: opts.gate.interval,
-    };
 
     // No archive: plain replacement (no rollback source available).
     if (opts.archive !== true) {
@@ -369,14 +434,7 @@ export async function replaceContainerWithHealthGate(
 
     let verdict: HealthVerdict = 'healthy';
     if (gateHealth) {
-        verdict = await waitForHealthy(newContainer, verdictOptions, log);
-        if (verdict === 'no-healthcheck') {
-            verdict = await smokeTest(
-                newContainer,
-                { grace: opts.gate.grace, interval: opts.gate.interval },
-                log,
-            );
-        }
+        verdict = await evaluateHealthGate(newContainer, opts.gate, log);
     }
 
     if (verdict === 'healthy') {

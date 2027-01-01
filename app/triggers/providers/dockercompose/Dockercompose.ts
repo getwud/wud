@@ -4,6 +4,8 @@ import yaml, { isMap, isScalar, Scalar } from 'yaml';
 import Docker, {
     DockerConfiguration,
     PerformUpdateOptions,
+    collectSettledFailures,
+    throwAggregatedFailures,
 } from '../docker/Docker';
 import Trigger, { TriggerConfiguration } from '../Trigger';
 import { getState } from '../../../registry';
@@ -2106,16 +2108,7 @@ class Dockercompose extends Docker {
         results: PromiseSettledResult<unknown>[],
         hasDependents: boolean,
     ): void {
-        const failures = results
-            .map((result, index) => ({ result, container: wave[index] }))
-            .filter(
-                (
-                    entry,
-                ): entry is {
-                    result: PromiseRejectedResult;
-                    container: Container;
-                } => entry.result.status === 'rejected',
-            );
+        const failures = collectSettledFailures(wave, results);
         if (failures.length === 0) {
             return;
         }
@@ -2124,18 +2117,7 @@ class Dockercompose extends Docker {
                 `${failures.length} service(s) failed to update; dependent services are not recreated`,
             );
         }
-        if (failures.length === 1) {
-            throw failures[0].result.reason;
-        }
-        const details = failures
-            .map(
-                ({ container, result }) =>
-                    `${container.name}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
-            )
-            .join('; ');
-        throw new Error(
-            `${failures.length} services failed to update (${details})`,
-        );
+        throwAggregatedFailures(failures, 'services failed to update');
     }
 
     /**

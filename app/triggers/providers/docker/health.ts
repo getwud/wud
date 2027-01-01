@@ -23,6 +23,12 @@ export interface SmokeTestOptions {
     interval: number;
 }
 
+export interface HealthGateOptions {
+    window: number;
+    interval: number;
+    grace: number;
+}
+
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => {
         setTimeout(resolve, ms);
@@ -154,4 +160,30 @@ export async function smokeTest(
         return 'crashed';
     }
     return 'healthy';
+}
+
+/**
+ * Evaluate the health gate of a replacement container.
+ *
+ * Waits for a declared HEALTHCHECK to settle, falling back to the
+ * grace-period `smokeTest` when the container exposes no `State.Health`.
+ */
+export async function evaluateHealthGate(
+    container: Dockerode.Container,
+    opts: HealthGateOptions,
+    log: Logger,
+): Promise<HealthVerdict> {
+    const verdict = await waitForHealthy(
+        container,
+        { window: opts.window, interval: opts.interval },
+        log,
+    );
+    if (verdict === 'no-healthcheck') {
+        return smokeTest(
+            container,
+            { grace: opts.grace, interval: opts.interval },
+            log,
+        );
+    }
+    return verdict;
 }
