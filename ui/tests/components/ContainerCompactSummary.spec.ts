@@ -117,4 +117,22 @@ describe('ContainerCompactSummary', () => {
     expect(wrapper.find('details').exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it('shows a failed check next to a known update', async () => {
+    const wrapper = mount(ContainerCompactSummary, {
+      props: {
+        name: 'Web server',
+        installed: formatCurrentVersion(container),
+        available: formatNewVersion(container),
+        checkFailed: true,
+      },
+    });
+    expect(wrapper.text()).toContain('Available: ');
+    expect(wrapper.text()).toContain('Check failed');
+    await wrapper.setProps({ available: undefined });
+    expect(wrapper.text()).toContain('Check failed');
+    await wrapper.setProps({ checkFailed: false });
+    expect(wrapper.text()).not.toContain('Check failed');
+    wrapper.unmount();
+  });
 });

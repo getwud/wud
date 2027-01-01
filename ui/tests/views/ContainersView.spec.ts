@@ -141,6 +141,68 @@ describe('ContainersView', () => {
     expect(wrapper.vm.getCompactStatus({ isSnoozed: true, snoozedVersion: ' ' })).toEqual({ label: 'Snoozed', color: 'warning' });
   });
 
+  it('does not report a container as up to date when its check failed', () => {
+    const error = { message: 'HTTP 401 Unauthorized' };
+    expect(wrapper.vm.getCompactStatus({ error })).toBeUndefined();
+    expect(wrapper.vm.getCompactStatus({ error, isCoolingDown: true })).toEqual({ label: 'Cooling down', color: 'info' });
+    expect(wrapper.vm.getCompactStatus({ error, snoozedVersion: '1.2.3' })).toEqual({ label: 'Snoozed (1.2.3)', color: 'warning' });
+  });
+
+  it('opens the error tab when the check failed and no update is known', () => {
+    const error = { message: 'HTTP 401 Unauthorized' };
+    const result = { tag: '1.0.0' };
+    wrapper.vm.openContainerDrawer({ id: '1', result, error, updateAvailable: false });
+    expect(wrapper.vm.drawerTab).toBe('error');
+    wrapper.vm.openContainerDrawer({ id: '1', result, error, updateAvailable: true });
+    expect(wrapper.vm.drawerTab).toBe('update');
+    wrapper.vm.openContainerDrawer({ id: '1', result, updateAvailable: false });
+    expect(wrapper.vm.drawerTab).toBe('update');
+  });
+
+  describe('update column', () => {
+    const renderUpdateCell = (container) => {
+      const cell = mount(ContainersView, {
+        global: {
+          provide: { [Symbol.for('vuetify:layout')]: { mainRect } },
+          stubs: {
+            'container-filter': true,
+            'v-navigation-drawer': true,
+            'v-tooltip': { template: '<div><slot name="activator" :props="{}" /><slot /></div>' },
+            'v-data-table': {
+              props: ['items'],
+              template: '<div><div v-for="item in items" :key="item.id" class="update-cell"><slot name="item.update" :item="item" /></div></div>',
+            },
+          },
+        },
+      });
+      cell.vm.onRefreshAllContainers([{ ...mockContainers[1], ...container }]);
+      return cell;
+    };
+
+    it.each([
+      ['no update', {}, undefined],
+      ['an available update', { updateAvailable: true, updateKind: { kind: 'tag', remoteValue: '2.0.0' }, result: { tag: '2.0.0' } }, '2.0.0'],
+      ['a snoozed update', { isSnoozed: true, snoozedVersion: '2.0.0' }, 'Snoozed (2.0.0)'],
+      ['a cooling down update', { isCoolingDown: true }, 'Cooling down'],
+    ])('shows a failed check with %s', async (_, container, status) => {
+      const cell = renderUpdateCell({ ...container, error: { message: 'HTTP 401 Unauthorized' } });
+      await cell.vm.$nextTick();
+      const text = cell.get('.update-cell').text();
+      expect(text).toContain('Check failed');
+      expect(text).toContain('HTTP 401 Unauthorized');
+      expect(text).not.toContain('Up to date');
+      if (status) expect(text).toContain(status);
+      cell.unmount();
+    });
+
+    it('shows a container without error as up to date', async () => {
+      const cell = renderUpdateCell({});
+      await cell.vm.$nextTick();
+      expect(cell.get('.update-cell').text()).toBe('Up to date');
+      cell.unmount();
+    });
+  });
+
   it('computes registries correctly', () => {
     expect(wrapper.vm.registries).toEqual(['ghcr', 'hub']);
   });

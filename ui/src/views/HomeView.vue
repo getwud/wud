@@ -11,12 +11,19 @@
           </v-avatar>
           <div>
             <h1 class="text-title-large text-sm-headline-small font-weight-bold mb-1 text-high-emphasis">What's Up Docker?</h1>
-            <p class="text-body-small text-sm-body-medium text-medium-emphasis mb-0">
+            <p class="text-body-small text-sm-body-medium text-medium-emphasis d-flex flex-column align-start mb-0">
               <span v-if="containersToUpdateCount > 0" class="d-inline-flex align-center text-warning font-weight-medium">
                 <v-icon size="16" class="mr-1">mdi-alert-circle</v-icon>
                 {{ containersToUpdateCount }} update{{ containersToUpdateCount > 1 ? 's' : '' }} available for your containers
               </span>
-              <span v-else class="d-inline-flex align-center text-success font-weight-medium">
+              <span v-if="containersInErrorCount > 0" class="d-inline-flex align-center text-error font-weight-medium">
+                <v-icon size="16" class="mr-1">mdi-alert</v-icon>
+                {{ containersInErrorCount }} container{{ containersInErrorCount > 1 ? 's' : '' }} could not be checked for updates
+              </span>
+              <span
+                v-if="containersToUpdateCount === 0 && containersInErrorCount === 0"
+                class="d-inline-flex align-center text-success font-weight-medium"
+              >
                 <v-icon size="16" class="mr-1">mdi-check-circle</v-icon>
                 All your containers are currently up-to-date and running smoothly
               </span>
@@ -37,7 +44,7 @@
             Review Updates
           </v-btn>
           <v-chip
-            v-else
+            v-else-if="containersInErrorCount === 0"
             color="success"
             variant="tonal"
             size="default"
@@ -82,15 +89,15 @@
                 class="update-status text-none px-0 font-weight-medium"
                 size="small"
                 variant="text"
-                :color="containersToUpdateCount > 0 ? 'warning' : 'success'"
-                :prepend-icon="containersToUpdateCount > 0 ? 'mdi-alert-circle' : 'mdi-check-circle'"
+                :color="containerUpdateStatus.color"
+                :prepend-icon="containerUpdateStatus.icon"
                 to="/containers?update-available=true"
                 :style="{
                   pointerEvents: containersToUpdateCount === 0 ? 'none' : 'auto',
                 }"
                 @click.stop
               >
-                ({{ containerUpdateMessage }})
+                ({{ containerUpdateStatus.message }})
               </v-btn>
             </div>
             <v-btn
@@ -268,6 +275,7 @@ export default defineComponent({
       currentUser: null as { role?: string } | null,
       containersCount: 0,
       containersToUpdateCount: 0,
+      containersInErrorCount: 0,
       triggersCount: 0,
       watchersCount: 0,
       registriesCount: 0,
@@ -282,11 +290,26 @@ export default defineComponent({
     isAdmin(): boolean {
       return this.currentUser?.role === "admin";
     },
-    containerUpdateMessage() {
+    containerUpdateStatus(): { message: string; color: string; icon: string } {
       if (this.containersToUpdateCount > 0) {
-        return `${this.containersToUpdateCount} updates available`;
+        return {
+          message: `${this.containersToUpdateCount} updates available`,
+          color: "warning",
+          icon: "mdi-alert-circle",
+        };
       }
-      return "all containers are up-to-date";
+      if (this.containersInErrorCount > 0) {
+        return {
+          message: `${this.containersInErrorCount} check${this.containersInErrorCount > 1 ? "s" : ""} failed`,
+          color: "error",
+          icon: "mdi-alert",
+        };
+      }
+      return {
+        message: "all containers are up-to-date",
+        color: "success",
+        icon: "mdi-check-circle",
+      };
     },
   },
 
@@ -312,6 +335,7 @@ export default defineComponent({
         vm.containersToUpdateCount = containers.filter(
           (container: any) => container.updateAvailable,
         ).length;
+        vm.containersInErrorCount = containers.filter((container: any) => container.error).length;
       });
     } catch (e: any) {
       next((vm: any) => {
