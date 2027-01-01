@@ -24,6 +24,9 @@
         <span class="version-label">{{ status.label }}</span>
       </v-chip>
       <span v-else-if="status" class="text-medium-emphasis">{{ status.label }}</span>
+      <v-chip v-if="checkFailed" label variant="tonal" size="small" color="error" prepend-icon="mdi-alert">
+        Check failed
+      </v-chip>
     </span>
   </button>
   <details v-if="hasDetails" class="compact-details text-body-small" @click.stop>
@@ -67,6 +70,7 @@ const props = defineProps<{
   available?: FormattedNewVersion;
   updateColor?: string;
   status?: { label: string; color?: "warning" | "info" };
+  checkFailed?: boolean;
   watcher?: string;
   registry?: string;
   stack?: string;

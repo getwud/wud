@@ -185,6 +185,7 @@
                 :available="(item.raw || item).updateAvailable ? getFormattedNewVersion(item.raw || item) : undefined"
                 :update-color="getNewVersionClass(item.raw || item)"
                 :status="getCompactStatus(item.raw || item)"
+                :check-failed="Boolean((item.raw || item).error)"
                 :watcher="(item.raw || item).watcher"
                 :registry="(item.raw || item).image?.registry?.name"
                 :stack="(item.raw || item).stack"
@@ -366,7 +367,24 @@
                   </span>
                 </v-tooltip>
               </template>
-              <span v-else class="text-medium-emphasis text-body-small">Up to date</span>
+              <span v-else-if="!(item.raw || item).error" class="text-medium-emphasis text-body-small">Up to date</span>
+              <v-tooltip bottom v-if="(item.raw || item).error">
+                <template v-slot:activator="{ props }">
+                  <v-chip
+                    label
+                    variant="tonal"
+                    color="error"
+                    size="small"
+                    v-bind="props"
+                    class="font-weight-medium my-1"
+                    data-testid="check-failed-chip"
+                  >
+                    <v-icon start size="small">mdi-alert</v-icon>
+                    Check failed
+                  </v-chip>
+                </template>
+                <span>{{ (item.raw || item).error.message }}</span>
+              </v-tooltip>
             </template>
 
             <template #[`item.actions`]="{ item }">
@@ -1119,7 +1137,11 @@ export default defineComponent({
 
     openContainerDrawer(container: any) {
       this.selectedContainer = container;
-      this.drawerTab = container.result ? "update" : "triggers";
+      if (container.error && !container.updateAvailable) {
+        this.drawerTab = "error";
+      } else {
+        this.drawerTab = container.result ? "update" : "triggers";
+      }
       this.drawerOpen = true;
     },
 
@@ -1232,15 +1254,16 @@ export default defineComponent({
       }
     },
 
-    getCompactStatus(container: VersionContainerLike & { updateAvailable?: boolean; isSnoozed?: boolean; isCoolingDown?: boolean }) {
+    getCompactStatus(container: VersionContainerLike & { updateAvailable?: boolean; isSnoozed?: boolean; isCoolingDown?: boolean; error?: { message: string } }) {
       if (container.updateAvailable) return undefined;
       const { label } = this.getSnoozedVersion(container);
       if (container.isSnoozed || label) {
         return { label: label ? `Snoozed (${label})` : "Snoozed", color: "warning" as const };
       }
-      return container.isCoolingDown
-        ? { label: "Cooling down", color: "info" as const }
-        : { label: "Up to date" };
+      if (container.isCoolingDown) {
+        return { label: "Cooling down", color: "info" as const };
+      }
+      return container.error ? undefined : { label: "Up to date" };
     },
 
     getNewVersionClass(container: any) {

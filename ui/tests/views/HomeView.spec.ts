@@ -6,7 +6,7 @@ vi.mock('@/services/container', () => ({
   getContainerIcon: vi.fn(() => 'mdi-docker'),
   getAllContainers: vi.fn(() => Promise.resolve([
     { id: 1, updateAvailable: true },
-    { id: 2, updateAvailable: false }
+    { id: 2, updateAvailable: false, error: { message: 'HTTP 401 Unauthorized' } }
   ]))
 }));
 vi.mock('@/services/registry', () => ({
@@ -90,6 +90,25 @@ describe('HomeView', () => {
     expect(updateBtn.attributes('style')).toContain('pointer-events: none');
   });
   
+  it('does not claim everything is healthy when containers could not be checked', async () => {
+    await wrapper.setData({ containersToUpdateCount: 0, containersInErrorCount: 2 });
+    expect(wrapper.text()).toContain('2 containers could not be checked for updates');
+    expect(wrapper.text()).toContain('2 checks failed');
+    expect(wrapper.text()).not.toContain('up-to-date');
+    expect(wrapper.text()).not.toContain('Infrastructure Healthy');
+
+    await wrapper.setData({ containersInErrorCount: 1 });
+    expect(wrapper.text()).toContain('1 container could not be checked for updates');
+    expect(wrapper.text()).toContain('1 check failed');
+  });
+
+  it('shows failed checks along with available updates', async () => {
+    await wrapper.setData({ containersToUpdateCount: 1, containersInErrorCount: 2 });
+    expect(wrapper.get('.hero-banner').text()).toContain('1 update available for your containers');
+    expect(wrapper.get('.hero-banner').text()).toContain('2 containers could not be checked for updates');
+    expect(wrapper.text()).toContain('1 updates available');
+  });
+
   it('navigates to correct routes for admin', () => {
       // Find all v-btn stubs
       const links = wrapper.findAll('.v-btn-stub');
@@ -138,12 +157,15 @@ describe('HomeView Route Hook', () => {
             triggersCount: 0,
             watchersCount: 0,
             registriesCount: 0,
-            containersToUpdateCount: 0
+            containersToUpdateCount: 0,
+            containersInErrorCount: 0
         };
         const callback = next.mock.calls[0][0];
         callback(vm);
         
         expect(vm.containersCount).toBe(2);
         expect(vm.registriesCount).toBe(3);
+        expect(vm.containersToUpdateCount).toBe(1);
+        expect(vm.containersInErrorCount).toBe(1);
     });
 });
