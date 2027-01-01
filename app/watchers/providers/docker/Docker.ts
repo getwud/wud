@@ -1,6 +1,6 @@
-import fs from 'fs';
 import Dockerode from 'dockerode';
 import { isHttpError } from '../../../http/client';
+import { readTlsCertificates } from '../../../http/tls';
 import parse from '../../../model/imageRef';
 import debounce from '../../debounce';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
@@ -899,22 +899,15 @@ export class Docker extends Watcher {
     }
 
     initWatcher() {
-        const options: Dockerode.DockerOptions = {};
-        if (this.configuration.host) {
-            options.host = this.configuration.host;
-            options.port = this.configuration.port;
-            if (this.configuration.cafile) {
-                options.ca = fs.readFileSync(this.configuration.cafile);
-            }
-            if (this.configuration.certfile) {
-                options.cert = fs.readFileSync(this.configuration.certfile);
-            }
-            if (this.configuration.keyfile) {
-                options.key = fs.readFileSync(this.configuration.keyfile);
-            }
-        } else {
-            options.socketPath = this.configuration.socket;
-        }
+        const options: Dockerode.DockerOptions = this.configuration.host
+            ? {
+                  host: this.configuration.host,
+                  port: this.configuration.port,
+                  ...readTlsCertificates(this.configuration),
+              }
+            : {
+                  socketPath: this.configuration.socket,
+              };
         this.dockerApi = new Dockerode(options);
     }
 

@@ -1,5 +1,5 @@
-import fs from 'fs';
 import Dockerode from 'dockerode';
+import { readTlsCertificates } from '../../../http/tls';
 import parse from '../../../model/imageRef';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import {
@@ -154,15 +154,7 @@ export class Swarm extends Watcher {
             const options: Dockerode.DockerOptions = {
                 host: this.configuration.host,
                 port: this.configuration.port,
-                ca: this.configuration.cafile
-                    ? fs.readFileSync(this.configuration.cafile)
-                    : undefined,
-                cert: this.configuration.certfile
-                    ? fs.readFileSync(this.configuration.certfile)
-                    : undefined,
-                key: this.configuration.keyfile
-                    ? fs.readFileSync(this.configuration.keyfile)
-                    : undefined,
+                ...readTlsCertificates(this.configuration),
             };
             this.docker = new Dockerode(options);
         } else {

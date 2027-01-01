@@ -1,6 +1,7 @@
 import fs from 'fs';
 import Dockerode from 'dockerode';
 import { Logger } from 'pino';
+import { readTlsCertificates } from '../../../http/tls';
 import { smokeTest, waitForHealthy as waitForHealthyVerdict } from './health';
 import { createContainerWithMultiNetworkFallback } from './network';
 
@@ -147,24 +148,14 @@ export interface SelfUpdatePayload {
  */
 export function buildDockerOptionsFromPayload(
     payload: SelfUpdatePayload,
-    readFile: (filePath: string) => Buffer | string = fs.readFileSync,
+    readFile?: (filePath: string) => Buffer | string,
 ): Dockerode.DockerOptions {
     if (payload.host) {
         const options: Dockerode.DockerOptions = {
             host: payload.host,
+            ...(payload.port !== undefined ? { port: payload.port } : {}),
+            ...readTlsCertificates(payload, readFile),
         };
-        if (payload.port !== undefined) {
-            options.port = payload.port;
-        }
-        if (payload.cafile) {
-            options.ca = readFile(payload.cafile);
-        }
-        if (payload.certfile) {
-            options.cert = readFile(payload.certfile);
-        }
-        if (payload.keyfile) {
-            options.key = readFile(payload.keyfile);
-        }
         return options;
     }
     if (payload.socketPath) {

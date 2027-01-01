@@ -1,5 +1,5 @@
-import fs from 'fs';
 import { HttpResponse, HttpTlsOptions, httpGet } from '../../../http/client';
+import { readTlsCertificates } from '../../../http/tls';
 import parse from '../../../model/imageRef';
 import { parse as parseSemver, transform as transformTag } from '../../../tag';
 import {
@@ -220,25 +220,14 @@ export class Nomad extends Watcher {
     }
 
     initApiClient() {
-        let tls: HttpTlsOptions | undefined;
-        if (
-            this.configuration.cafile ||
-            this.configuration.certfile ||
-            this.configuration.keyfile
-        ) {
-            tls = {
-                ca: this.configuration.cafile
-                    ? fs.readFileSync(this.configuration.cafile)
-                    : undefined,
-                cert: this.configuration.certfile
-                    ? fs.readFileSync(this.configuration.certfile)
-                    : undefined,
-                key: this.configuration.keyfile
-                    ? fs.readFileSync(this.configuration.keyfile)
-                    : undefined,
-                rejectUnauthorized: true,
-            };
-        }
+        const tlsCerts = readTlsCertificates(this.configuration);
+        const tls: HttpTlsOptions | undefined =
+            Object.keys(tlsCerts).length > 0
+                ? {
+                      ...tlsCerts,
+                      rejectUnauthorized: true,
+                  }
+                : undefined;
 
         const headers: Record<string, string> = {};
         if (this.configuration.token) {
