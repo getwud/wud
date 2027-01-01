@@ -387,9 +387,7 @@ export default defineComponent({
       this.$emit("update:modelValue", false);
     },
     notify(message: string, level?: string) {
-      const bus =
-        this.eventBus ||
-        (this as unknown as { $eventBus?: { emit: (e: string, ...a: unknown[]) => void } }).$eventBus;
+      const bus = this.eventBus || this.$eventBus;
       if (level) {
         bus?.emit("notify", message, level);
       } else {

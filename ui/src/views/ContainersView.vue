@@ -776,7 +776,7 @@ import {
 import { getRegistryProviderIcon } from "@/services/registry";
 import { getUser } from "@/services/auth";
 import { eventService } from "@/services/event";
-import { copyToClipboard } from "@/services/clipboard";
+import { copyAndNotify } from "@/services/clipboard";
 import { getSafeExternalUrl } from "@/services/url";
 import {
   formatCurrentVersion,
@@ -869,7 +869,7 @@ export default defineComponent({
     eventService.on("wud:container-removed", this._onSseContainerRemoved);
     eventService.on("wud:container-report", this._onSseContainerReport);
     eventService.on("wud:watch-stop", this._onSseWatchStop);
-    this.deleteEnabled = (this as any).$serverConfig?.feature?.delete || false;
+    this.deleteEnabled = this.$serverConfig?.feature?.delete || false;
     try {
       this.currentUser = await getUser();
     } catch {
@@ -1277,16 +1277,7 @@ export default defineComponent({
     },
 
     async copyToClipboard(kind: string, value: string) {
-      const copied = await copyToClipboard(value);
-      if (copied) {
-        (this as any).$eventBus.emit("notify", `${kind} copied to clipboard`);
-      } else {
-        (this as any).$eventBus.emit(
-          "notify",
-          `Unable to copy ${kind} to clipboard`,
-          "warning"
-        );
-      }
+      await copyAndNotify(this.$eventBus, kind, value);
     },
 
     confirmDelete(container: any) {
@@ -1305,7 +1296,7 @@ export default defineComponent({
           this.selectedContainer = null;
         }
       } catch (e: any) {
-        (this as any).$eventBus.emit("notify", `Error when trying to delete the container (${e.message})`, "error");
+        this.$eventBus.emit("notify", `Error when trying to delete the container (${e.message})`, "error");
       }
       this.containerToDelete = null;
     },
@@ -1359,7 +1350,7 @@ export default defineComponent({
       try {
         this.containers = (await getAllContainers()) || [];
       } catch (e: any) {
-        (this as any).$eventBus?.emit(
+        this.$eventBus?.emit(
           "notify",
           `Error when trying to refresh containers (${e.message})`,
           "error",
@@ -1412,10 +1403,10 @@ export default defineComponent({
         if (this.selectedContainer && this.selectedContainer.id === updated.id) {
           this.selectedContainer = { ...this.selectedContainer, ...updated };
         }
-        (this as any).$eventBus.emit("notify", "Update snoozed successfully");
+        this.$eventBus.emit("notify", "Update snoozed successfully");
         this.dialogSnooze = false;
       } catch (e: any) {
-        (this as any).$eventBus.emit(
+        this.$eventBus.emit(
           "notify",
           `Failed to snooze update (${e.message})`,
           "error",
@@ -1436,9 +1427,9 @@ export default defineComponent({
         if (this.selectedContainer && this.selectedContainer.id === updated.id) {
           this.selectedContainer = { ...this.selectedContainer, ...updated };
         }
-        (this as any).$eventBus.emit("notify", "Update unsnoozed successfully");
+        this.$eventBus.emit("notify", "Update unsnoozed successfully");
       } catch (e: any) {
-        (this as any).$eventBus.emit(
+        this.$eventBus.emit(
           "notify",
           `Failed to unsnooze update (${e.message})`,
           "error",

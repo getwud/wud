@@ -230,7 +230,7 @@ export default defineComponent({
           }
         }
       } catch (e: any) {
-        (this as any).$eventBus?.emit(
+        this.$eventBus?.emit(
           "notify",
           `Error when trying to load the registries (${e.message})`,
           "error"

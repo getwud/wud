@@ -350,10 +350,10 @@ export default defineComponent({
       this.isRefreshing = true;
       try {
         await refreshAllContainers();
-        (this as any).$eventBus.emit("notify", "Watch started. Live updates enabled.");
+        this.$eventBus.emit("notify", "Watch started. Live updates enabled.");
         // we no longer emit refresh-all-containers because updates come via SSE
       } catch (e: any) {
-        (this as any).$eventBus.emit(
+        this.$eventBus.emit(
           "notify",
           `Error when trying to refresh all containers (${e.message})`,
           "error",

@@ -55,3 +55,49 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 
   return false;
 }
+
+export interface NotifyEventBus {
+  emit: (event: string, ...args: unknown[]) => void;
+}
+
+/**
+ * Copies a value to the clipboard and emits a toast notification on the event bus.
+ * Objects are pretty-printed as JSON; null/undefined become an empty string.
+ *
+ * @param eventBus Event bus instance (optional, safely ignored if undefined)
+ * @param label Human-readable label for default success/failure messages
+ * @param value Value to copy
+ * @param successMessage Optional custom success message
+ * @param successLevel Optional toast level on success (defaults to snackbar default)
+ * @returns Promise<boolean> true if copying succeeded, false otherwise
+ */
+export async function copyAndNotify(
+  eventBus: NotifyEventBus | null | undefined,
+  label: string,
+  value: unknown,
+  successMessage?: string,
+  successLevel?: string,
+): Promise<boolean> {
+  const textToCopy =
+    value === null || value === undefined
+      ? ""
+      : typeof value === "object"
+        ? JSON.stringify(value, null, 2)
+        : String(value);
+  const copied = await copyToClipboard(textToCopy);
+  if (copied) {
+    const message = successMessage ?? `${label} copied to clipboard`;
+    if (successLevel) {
+      eventBus?.emit("notify", message, successLevel);
+    } else {
+      eventBus?.emit("notify", message);
+    }
+  } else {
+    const failureMessage = label
+      ? `Unable to copy ${label} to clipboard`
+      : "Unable to copy to clipboard";
+    eventBus?.emit("notify", failureMessage, "warning");
+  }
+  return copied;
+}
+

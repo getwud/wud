@@ -345,6 +345,12 @@ import {
   UserItem,
 } from '@/services/user';
 import { getUser } from '@/services/auth';
+import {
+  formatLocaleDate,
+  formatRole,
+  getRoleColor,
+} from '@/utils/userDisplay';
+import { minLengthRule, requiredRule } from '@/utils/validationRules';
 
 export default defineComponent({
   name: 'ConfigurationUsersView',
@@ -393,8 +399,8 @@ export default defineComponent({
     ];
 
     const rules = {
-      required: (v: string) => !!v || 'Required field',
-      minLength: (v: string) => !v || v.length >= 6 || 'Minimum 6 characters',
+      required: requiredRule(),
+      minLength: minLengthRule(6),
     };
 
     const filteredUsers = computed(() => {
@@ -426,39 +432,6 @@ export default defineComponent({
 
     const isCurrentUser = (user: UserItem) => {
       return currentUser.value && currentUser.value.id === user.id;
-    };
-
-    const getRoleColor = (role: string) => {
-      switch (role) {
-        case 'admin':
-          return 'error';
-        case 'rw':
-          return 'primary';
-        case 'ro':
-        default:
-          return 'grey-darken-2';
-      }
-    };
-
-    const formatRole = (role: string) => {
-      switch (role) {
-        case 'admin':
-          return 'Admin';
-        case 'rw':
-          return 'Read/Write';
-        case 'ro':
-        default:
-          return 'Read-Only';
-      }
-    };
-
-    const formatDate = (dateStr?: string | null) => {
-      if (!dateStr) return 'N/A';
-      try {
-        return new Date(dateStr).toLocaleString();
-      } catch {
-        return dateStr;
-      }
     };
 
     const openAddDialog = () => {
@@ -583,7 +556,7 @@ export default defineComponent({
       revokeTokensDialog,
       getRoleColor,
       formatRole,
-      formatDate,
+      formatDate: formatLocaleDate,
       isCurrentUser,
       loadUsers,
       openAddDialog,
