@@ -1,13 +1,18 @@
-// @ts-nocheck
-import Trigger from '../Trigger';
+import type { Container } from '../../../model/container';
+import Trigger, { type TriggerConfiguration } from '../Trigger';
+
+export interface MockConfiguration extends TriggerConfiguration {
+    mock?: string;
+}
 
 /**
  * Mock Trigger implementation (for tests)
  */
 class Mock extends Trigger {
+    public configuration: MockConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -17,10 +22,8 @@ class Mock extends Trigger {
 
     /**
      * Mock trigger only logs a dummy line...
-     * @param container
-     * @returns {Promise<void>}
      */
-    async trigger(container) {
+    async trigger(container: Container): Promise<void> {
         this.log.info(
             `MOCK triggered title = \n${this.renderSimpleTitle(container)}`,
         );
@@ -31,10 +34,8 @@ class Mock extends Trigger {
 
     /**
      * Mock trigger only logs a dummy line...
-     * @param containers
-     * @returns {Promise<void>}
      */
-    async triggerBatch(containers) {
+    async triggerBatch(containers: Container[]): Promise<void> {
         this.log.info(
             `MOCK triggered title = \n${this.renderBatchTitle(containers)}`,
         );

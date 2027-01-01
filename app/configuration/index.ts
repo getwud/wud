@@ -1,4 +1,3 @@
-// @ts-nocheck
 import fs from 'fs';
 import joi from 'joi';
 import { Request } from 'express';
@@ -51,8 +50,11 @@ function validateConfigSchema<T>(schema: joi.Schema<T>, raw: unknown): T {
  * @param prop
  * @returns {{}}
  */
-export function get(prop, env = process.env) {
-    const object = {};
+export function get(
+    prop: string,
+    env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+    const object: Record<string, unknown> = {};
     const envVarPattern = prop.replace(/\./g, '_').toUpperCase();
     const matchingEnvVars = Object.keys(env).filter((envKey) =>
         envKey.startsWith(envVarPattern),
@@ -75,21 +77,25 @@ export function get(prop, env = process.env) {
  * Lookup external secrets defined in files.
  * @param wudEnvVars
  */
-export function replaceSecrets(wudEnvVars) {
+export function replaceSecrets(
+    wudEnvVars: Record<string, string | undefined>,
+): void {
     const secretFileEnvVars = Object.keys(wudEnvVars).filter((wudEnvVar) =>
         wudEnvVar.toUpperCase().endsWith(VAR_FILE_SUFFIX),
     );
     secretFileEnvVars.forEach((secretFileEnvVar) => {
         const secretKey = secretFileEnvVar.replace(VAR_FILE_SUFFIX, '');
         const secretFilePath = wudEnvVars[secretFileEnvVar];
-        const secretFileValue = fs.readFileSync(secretFilePath, 'utf-8').trim();
+        const secretFileValue = fs
+            .readFileSync(secretFilePath as fs.PathOrFileDescriptor, 'utf-8')
+            .trim();
         delete wudEnvVars[secretFileEnvVar];
         wudEnvVars[secretKey] = secretFileValue;
     });
 }
 
 // 1. Get a copy of all wud related env vars
-export const wudEnvVars = {};
+export const wudEnvVars: Record<string, string | undefined> = {};
 Object.keys(process.env)
     .filter((envVar) => envVar.toUpperCase().startsWith('WUD'))
     .forEach((wudEnvVar) => {
@@ -99,16 +105,16 @@ Object.keys(process.env)
 // 2. Replace all secret files referenced by their secret values
 replaceSecrets(wudEnvVars);
 
-export function getVersion() {
+export function getVersion(): string {
     if (wudEnvVars.WUD_VERSION) {
         return wudEnvVars.WUD_VERSION;
     }
     try {
-        const pkg = require('../package.json');
+        const pkg = require('../package.json') as { version?: string };
         return pkg.version || 'unknown';
     } catch {
         try {
-            const pkg = require('../../package.json');
+            const pkg = require('../../package.json') as { version?: string };
             return pkg.version || 'unknown';
         } catch {
             return 'unknown';
@@ -116,20 +122,20 @@ export function getVersion() {
     }
 }
 
-export function getLogLevel() {
+export function getLogLevel(): string {
     return wudEnvVars.WUD_LOG_LEVEL || 'info';
 }
 /**
  * Get watcher configuration.
  */
-export function getWatcherConfigurations() {
+export function getWatcherConfigurations(): Record<string, unknown> {
     return get('wud.watcher', wudEnvVars);
 }
 
 /**
  * Get trigger configurations.
  */
-export function getTriggerConfigurations() {
+export function getTriggerConfigurations(): Record<string, unknown> {
     return get('wud.trigger', wudEnvVars);
 }
 
@@ -166,11 +172,8 @@ const DEFAULT_REGISTRY_PROVIDER_SET: ReadonlySet<string> = new Set(
  * Get registry configurations.
  * @returns {*}
  */
-export function getRegistryConfigurations() {
-    const { ...providers } = get('wud.registry', wudEnvVars) as Record<
-        string,
-        unknown
-    >;
+export function getRegistryConfigurations(): Record<string, unknown> {
+    const { ...providers } = get('wud.registry', wudEnvVars);
     delete providers.defaults;
     return providers;
 }
@@ -215,17 +218,22 @@ export function getRegistryDefaults(): boolean | string[] {
         .default(true)
         .label('WUD_REGISTRY_DEFAULTS');
 
-    return validateConfigSchema(defaultsSchema, defaults);
+    return validateConfigSchema(
+        defaultsSchema as unknown as joi.Schema<boolean | string[]>,
+        defaults,
+    );
 }
 
 /**
  * Get authentication configurations.
  * @returns {*}
  */
-export function getAuthenticationConfigurations() {
-    const authConfigs = get('wud.auth', wudEnvVars) as any;
+export function getAuthenticationConfigurations(): Record<string, unknown> {
+    const authConfigs = get('wud.auth', wudEnvVars);
     if (authConfigs && typeof authConfigs === 'object') {
-        const { admin, session, ...providers } = authConfigs;
+        const { ...providers } = authConfigs;
+        delete providers.admin;
+        delete providers.session;
         return providers;
     }
     return authConfigs;
@@ -234,16 +242,52 @@ export function getAuthenticationConfigurations() {
 /**
  * Get Input configurations.
  */
-export function getStoreConfiguration() {
+export function getStoreConfiguration(): Record<string, unknown> {
     return get('wud.store', wudEnvVars);
+}
+
+export interface ServerTlsConfiguration {
+    enabled: boolean;
+    key?: string;
+    cert?: string;
+}
+
+export interface ServerCorsConfiguration {
+    enabled: boolean;
+    origin: string;
+    methods: string;
+}
+
+export interface ServerFeatureConfiguration {
+    delete: boolean;
+}
+
+export interface ServerUiConfiguration {
+    itemsperpage: number;
+}
+
+export interface ServerConfiguration {
+    enabled: boolean;
+    port: number;
+    tls: ServerTlsConfiguration;
+    cors: ServerCorsConfiguration;
+    basepath: string;
+    feature: ServerFeatureConfiguration;
+    ui: ServerUiConfiguration;
+}
+
+interface RawServerConfiguration extends Omit<ServerConfiguration, 'ui'> {
+    ui: {
+        itemsperpage: number | 'all';
+    };
 }
 
 /**
  * Get Server configurations.
  */
-export function getServerConfiguration() {
+export function getServerConfiguration(): ServerConfiguration {
     const configurationFromEnv = get('wud.server', wudEnvVars);
-    const configurationSchema = joi.object().keys({
+    const configurationSchema = joi.object<RawServerConfiguration>().keys({
         enabled: joi.boolean().default(true),
         port: joi.number().default(3000).integer().min(0).max(65535),
         tls: joi
@@ -298,15 +342,20 @@ export function getServerConfiguration() {
     if (validated.ui?.itemsperpage === 'all') {
         validated.ui.itemsperpage = -1;
     }
-    return validated;
+    return validated as ServerConfiguration;
+}
+
+export interface PrometheusConfiguration {
+    enabled: boolean;
+    auth: boolean;
 }
 
 /**
  * Get Prometheus configurations.
  */
-export function getPrometheusConfiguration() {
+export function getPrometheusConfiguration(): PrometheusConfiguration {
     const configurationFromEnv = get('wud.prometheus', wudEnvVars);
-    const configurationSchema = joi.object().keys({
+    const configurationSchema = joi.object<PrometheusConfiguration>().keys({
         enabled: joi.boolean().default(true),
         auth: joi.boolean().default(true),
     });
@@ -326,12 +375,22 @@ export interface McpConfiguration {
     allowedOrigins: string[];
 }
 
+interface RawMcpConfiguration {
+    enabled: boolean;
+    mode: McpMode;
+    ratelimit: number;
+    allowed?: {
+        origins?: string;
+    };
+    allowedorigins?: string;
+}
+
 /**
  * Get MCP server configuration (WUD_MCP_*).
  */
 export function getMcpConfiguration(): McpConfiguration {
     const configurationFromEnv = get('wud.mcp', wudEnvVars);
-    const configurationSchema = joi.object().keys({
+    const configurationSchema = joi.object<RawMcpConfiguration>().keys({
         enabled: joi.boolean().default(false),
         mode: joi
             .string()
@@ -375,7 +434,7 @@ export function getMcpConfiguration(): McpConfiguration {
     };
 }
 
-export function getPublicUrl(req: Request) {
+export function getPublicUrl(req: Request): string {
     const publicUrl = wudEnvVars.WUD_PUBLIC_URL;
     // Try to guess from request if not explicitly configured
     const origin =

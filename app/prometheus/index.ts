@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { collectDefaultMetrics, register } from '@prometheus-io/client';
 
 import logger from '../log';
@@ -12,7 +11,7 @@ import * as registry from './registry';
 /**
  * Start the Prometheus registry.
  */
-export function init() {
+export function init(): void {
     const prometheusConfiguration = configuration.getPrometheusConfiguration();
     if (!prometheusConfiguration.enabled) {
         log.info('Prometheus monitoring disabled');
@@ -28,8 +27,7 @@ export function init() {
 
 /**
  * Return all metrics as string for Prometheus scrapping.
- * @returns {string}
  */
-export async function output() {
+export async function output(): Promise<string> {
     return register.metrics();
 }

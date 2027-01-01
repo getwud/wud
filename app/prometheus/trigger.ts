@@ -1,12 +1,11 @@
-// @ts-nocheck
 import { Counter, register } from '@prometheus-io/client';
 
-let triggerCounter;
+let triggerCounter: Counter<'type' | 'name' | 'status'> | undefined;
 
-export function init() {
+export function init(): void {
     // Replace counter if init is called more than once
     if (triggerCounter) {
-        register.removeSingleMetric(triggerCounter.name);
+        register.removeSingleMetric('wud_trigger_count');
     }
     triggerCounter = new Counter({
         name: 'wud_trigger_count',
@@ -15,6 +14,7 @@ export function init() {
     });
 }
 
-export function getTriggerCounter() {
+export function getTriggerCounter():
+    Counter<'type' | 'name' | 'status'> | undefined {
     return triggerCounter;
 }

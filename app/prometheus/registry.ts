@@ -1,12 +1,11 @@
-// @ts-nocheck
 import { Summary, register } from '@prometheus-io/client';
 
-let summaryGetTags;
+let summaryGetTags: Summary<'type' | 'name'> | undefined;
 
-export function init() {
+export function init(): void {
     // Replace summary if init is called more than once
     if (summaryGetTags) {
-        register.removeSingleMetric(summaryGetTags.name);
+        register.removeSingleMetric('wud_registry_response');
     }
     summaryGetTags = new Summary({
         name: 'wud_registry_response',
@@ -15,6 +14,6 @@ export function init() {
     });
 }
 
-export function getSummaryTags() {
+export function getSummaryTags(): Summary<'type' | 'name'> | undefined {
     return summaryGetTags;
 }

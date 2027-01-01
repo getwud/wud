@@ -1,16 +1,22 @@
-// @ts-nocheck
-import BasicStrategy from './BasicStrategy';
-import Authentication from '../Authentication';
+import BasicStrategy, { type BasicVerifyDone } from './BasicStrategy';
+import Authentication, { type StrategyDescription } from '../Authentication';
+import { type ComponentConfiguration } from '../../../registry/Component';
 import { getUserByUsername, verifyPassword } from '../../../store/user';
 import log from '../../../log';
+
+export interface BasicConfiguration extends ComponentConfiguration {
+    user?: string;
+    hash?: string;
+}
 
 /**
  * Local / Basic authentication backed by database.
  */
 class Basic extends Authentication {
+    public configuration: BasicConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -21,9 +27,8 @@ class Basic extends Authentication {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): BasicConfiguration {
         return {
             user: this.configuration.user,
             hash: this.configuration.hash
@@ -35,20 +40,24 @@ class Basic extends Authentication {
     /**
      * Return passport strategy.
      */
-    getStrategy() {
+    getStrategy(): BasicStrategy {
         return new BasicStrategy((user, pass, done) =>
             this.authenticate(user, pass, done),
         );
     }
 
-    getStrategyDescription() {
+    getStrategyDescription(): StrategyDescription {
         return {
             type: 'basic',
             name: 'Login',
         };
     }
 
-    async authenticate(user, pass, done) {
+    async authenticate(
+        user: string,
+        pass: string,
+        done: BasicVerifyDone,
+    ): Promise<void> {
         if (!user || !pass) {
             done(null, false);
             return;
@@ -72,9 +81,10 @@ class Basic extends Authentication {
             } else {
                 done(null, false);
             }
-        } catch (e) {
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : String(e);
             log.warn(
-                `Error during local authentication for '${user}': ${e.message}`,
+                `Error during local authentication for '${user}': ${message}`,
             );
             done(null, false);
         }

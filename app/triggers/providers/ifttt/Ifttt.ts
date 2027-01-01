@@ -1,15 +1,29 @@
-// @ts-nocheck
-import { httpRequest } from '../../../http/client';
+import { httpRequest, type HttpRequestOptions } from '../../../http/client';
+import type { Container } from '../../../model/container';
+import Trigger, {
+    type RollbackReport,
+    type TriggerConfiguration,
+} from '../Trigger';
 
-import Trigger from '../Trigger';
+export interface IftttConfiguration extends TriggerConfiguration {
+    key?: string;
+    event?: string;
+}
+
+export interface IftttWebhookBody {
+    value1: string;
+    value2?: string;
+    value3?: string;
+}
 
 /**
  * Ifttt Trigger implementation
  */
 class Ifttt extends Trigger {
+    public configuration: IftttConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -20,9 +34,8 @@ class Ifttt extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): IftttConfiguration {
         return {
             ...this.configuration,
             event: this.configuration.event,
@@ -32,11 +45,8 @@ class Ifttt extends Trigger {
 
     /**
      * Send an HTTP Request to Ifttt Webhook with new image version details.
-     *
-     * @param container the container
-     * @returns {Promise<void>}
      */
-    async trigger(container) {
+    async trigger(container: Container): Promise<unknown> {
         return this.sendHttpRequest({
             value1: container.name,
             value2: container.result?.tag ?? '',
@@ -45,11 +55,9 @@ class Ifttt extends Trigger {
     }
 
     /**
-     * end an HTTP Request to Ifttt Webhook with new image versions details.
-     * @param containers
-     * @returns {Promise<*>}
+     * Send an HTTP Request to Ifttt Webhook with new image versions details.
      */
-    async triggerBatch(containers) {
+    async triggerBatch(containers: Container[]): Promise<unknown> {
         return this.sendHttpRequest({
             value1: JSON.stringify(containers),
         });
@@ -64,10 +72,8 @@ class Ifttt extends Trigger {
 
     /**
      * Send a rollback notification to the Ifttt Webhook.
-     * @param rollbackReport the rollback report
-     * @returns {Promise<*>}
      */
-    async triggerRollback(rollbackReport) {
+    async triggerRollback(rollbackReport: RollbackReport): Promise<unknown> {
         return this.sendHttpRequest({
             value1: this.renderRollbackTitle(rollbackReport),
             value2: this.renderRollbackBody(rollbackReport),
@@ -77,11 +83,9 @@ class Ifttt extends Trigger {
 
     /**
      * Send http request to ifttt.
-     * @param body
-     * @returns {Promise<*>}
      */
-    async sendHttpRequest(body) {
-        const options = {
+    async sendHttpRequest(body: IftttWebhookBody): Promise<unknown> {
+        const options: HttpRequestOptions = {
             method: 'POST',
             url: `https://maker.ifttt.com/trigger/${this.configuration.event}/with/key/${this.configuration.key}`,
             headers: {

@@ -1,10 +1,19 @@
-// @ts-nocheck
 /**
  * Semver utils.
  */
 import semver from 'semver';
 import log from '../log';
 import type { Container } from '../model/container';
+
+export interface TagComponents {
+    prefix: string;
+    version: string;
+    suffix: string;
+    flavor: string;
+    flavorVersion: string;
+    prerelease?: string;
+    isPrerelease: boolean;
+}
 
 /**
  * Known architecture and platform patterns that may prefix a tag.
@@ -15,7 +24,7 @@ export const ARCH_PLATFORM_PREFIX_REGEX =
 /**
  * Return true if tag appears to be a pre-release (rc, beta, alpha, preview, dev).
  */
-export function isPrerelease(tag) {
+export function isPrerelease(tag: unknown): boolean {
     if (!tag || typeof tag !== 'string') {
         return false;
     }
@@ -28,7 +37,7 @@ export function isPrerelease(tag) {
 /**
  * Extract prefix, version, suffix, and flavor from a tag.
  */
-export function extractTagComponents(tag) {
+export function extractTagComponents(tag: unknown): TagComponents {
     if (!tag || typeof tag !== 'string') {
         return {
             prefix: '',
@@ -154,7 +163,7 @@ export function extractTagComponents(tag) {
  * @param rawVersion
  * @returns {*|SemVer}
  */
-export function parse(rawVersion) {
+export function parse(rawVersion: unknown): semver.SemVer | null {
     if (rawVersion === null || rawVersion === undefined) {
         throw new Error('Invalid version: null or undefined');
     }
@@ -292,7 +301,7 @@ export function extractSemverComponents(
  * @param version1
  * @param version2
  */
-export function isGreater(version1, version2) {
+export function isGreater(version1: string, version2: string): boolean {
     const version1Semver = parse(version1);
     const version2Semver = parse(version2);
 
@@ -409,7 +418,10 @@ export function isGreater(version1, version2) {
  * @param version2
  * @returns {*|string|null}
  */
-export function diff(version1, version2) {
+export function diff(
+    version1: string,
+    version2: string,
+): semver.ReleaseType | null {
     const version1Semver = parse(version1);
     const version2Semver = parse(version2);
 
