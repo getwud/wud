@@ -3,6 +3,7 @@ import express from 'express';
 import nocache from './nocache';
 import { isAdminRequest, requireRole } from './rbac';
 import * as registry from '../registry';
+import { getAssociatedTriggerIds } from '../triggers/associatedTriggers';
 
 /**
  * Extract only safe non-secret display fields from a component configuration
@@ -22,6 +23,7 @@ function getSanitizedConfiguration(component) {
  * @param component
  * @param includeConfiguration
  * @param kind
+ * @param options
  * @returns {{id: *}}
  */
 function mapComponentToItem(
@@ -29,15 +31,19 @@ function mapComponentToItem(
     component,
     includeConfiguration = true,
     kind = undefined,
+    options = {},
 ) {
     const isTrigger = kind === 'trigger';
+    const configurationEntry = includeConfiguration
+        ? { configuration: component.maskConfiguration() }
+        : options.omitConfigurationWhenExcluded
+          ? {}
+          : { configuration: getSanitizedConfiguration(component) };
     return {
         id: key,
         type: component.type,
         name: component.name,
-        configuration: includeConfiguration
-            ? component.maskConfiguration()
-            : getSanitizedConfiguration(component),
+        ...configurationEntry,
         // Triggers expose whether they support simulation and batch execution
         ...(typeof component.supportsSimulation === 'function'
             ? { supportsSimulation: component.supportsSimulation() }
@@ -49,6 +55,14 @@ function mapComponentToItem(
             : isTrigger
               ? { supportsBatch: false }
               : {}),
+        ...(options.includeMutating
+            ? {
+                  isMutating:
+                      typeof component.isMutating === 'function'
+                          ? component.isMutating()
+                          : false,
+              }
+            : {}),
     };
 }
 
@@ -57,12 +71,14 @@ function mapComponentToItem(
  * @param components
  * @param includeConfiguration
  * @param kind
+ * @param options
  * @returns {{id: string}[]}
  */
 export function mapComponentsToList(
     components,
     includeConfiguration = true,
     kind = undefined,
+    options = {},
 ) {
     return Object.keys(components || {})
         .map((key) =>
@@ -71,12 +87,48 @@ export function mapComponentsToList(
                 components[key],
                 includeConfiguration,
                 kind,
+                options,
             ),
         )
         .sort(
             (a, b) =>
                 a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
         );
+}
+
+/**
+ * Return formatted triggers associated with a container, applying any
+ * per-container threshold override from `wud.trigger.include`.
+ * @param container
+ * @param includeConfiguration
+ * @param options
+ */
+export function getAssociatedTriggersForContainer(
+    container,
+    includeConfiguration = true,
+    options = {},
+) {
+    const associatedTriggerIds = getAssociatedTriggerIds(container);
+    return mapComponentsToList(
+        registry.getState().trigger || {},
+        includeConfiguration,
+        options.kind,
+        options,
+    )
+        .filter((trigger) => associatedTriggerIds.has(trigger.id))
+        .map((trigger) => {
+            const threshold = associatedTriggerIds.get(trigger.id);
+            if (threshold === undefined) {
+                return trigger;
+            }
+            return {
+                ...trigger,
+                configuration: {
+                    ...(trigger.configuration || {}),
+                    threshold,
+                },
+            };
+        });
 }
 
 /**
