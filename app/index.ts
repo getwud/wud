@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { getVersion } from './configuration';
 import log from './log';
 import { bootstrap } from './runtime/bootstrap';

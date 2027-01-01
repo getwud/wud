@@ -1,16 +1,31 @@
-// @ts-nocheck
-import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import { httpPost, type HttpResponse } from '../../../http/client';
+import type { Container } from '../../../model/container';
+import Trigger, { type TriggerConfiguration } from '../Trigger';
 
 const DEFAULT_GITHUB_API = 'https://api.github.com';
+
+export interface GithubactionsConfiguration extends TriggerConfiguration {
+    owner?: string;
+    repo?: string;
+    token?: string;
+    eventtype?: string;
+    url?: string;
+    disabletitle?: boolean;
+}
+
+export interface GithubactionsDispatchPayload {
+    event_type: string;
+    client_payload: Record<string, unknown>;
+}
 
 /**
  * GitHub Actions Trigger implementation (repository_dispatch)
  */
 class Githubactions extends Trigger {
+    public configuration: GithubactionsConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -29,9 +44,8 @@ class Githubactions extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): GithubactionsConfiguration {
         return {
             ...this.configuration,
             url: Githubactions.maskUrl(this.configuration.url),
@@ -41,12 +55,10 @@ class Githubactions extends Trigger {
 
     /**
      * Dispatch event to GitHub repository with container update details.
-     * @param container the container
-     * @returns {Promise<*>}
      */
-    async trigger(container) {
-        const payload = {
-            event_type: this.configuration.eventtype,
+    async trigger(container: Container): Promise<HttpResponse> {
+        const payload: GithubactionsDispatchPayload = {
+            event_type: this.configuration.eventtype!,
             client_payload: {
                 title: this.configuration.disabletitle
                     ? ''
@@ -67,12 +79,10 @@ class Githubactions extends Trigger {
 
     /**
      * Dispatch batch event to GitHub repository with containers update details.
-     * @param containers
-     * @returns {Promise<*>}
      */
-    async triggerBatch(containers) {
-        const payload = {
-            event_type: this.configuration.eventtype,
+    async triggerBatch(containers: Container[]): Promise<HttpResponse> {
+        const payload: GithubactionsDispatchPayload = {
+            event_type: this.configuration.eventtype!,
             client_payload: {
                 title: this.configuration.disabletitle
                     ? ''
@@ -94,11 +104,11 @@ class Githubactions extends Trigger {
 
     /**
      * Send dispatch request to GitHub Actions API.
-     * @param {Object} payload
-     * @returns {Promise<*>}
      */
-    async sendDispatch(payload) {
-        const endpoint = `${this.configuration.url}/repos/${encodeURIComponent(this.configuration.owner)}/${encodeURIComponent(this.configuration.repo)}/dispatches`;
+    async sendDispatch(
+        payload: GithubactionsDispatchPayload,
+    ): Promise<HttpResponse> {
+        const endpoint = `${this.configuration.url}/repos/${encodeURIComponent(this.configuration.owner!)}/${encodeURIComponent(this.configuration.repo!)}/dispatches`;
 
         return httpPost(endpoint, payload, {
             headers: {

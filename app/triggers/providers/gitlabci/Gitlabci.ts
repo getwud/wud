@@ -1,16 +1,25 @@
-// @ts-nocheck
-import { httpPost } from '../../../http/client';
-import Trigger from '../Trigger';
+import { httpPost, type HttpResponse } from '../../../http/client';
+import type { Container } from '../../../model/container';
+import Trigger, { type TriggerConfiguration } from '../Trigger';
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
+
+export interface GitlabciConfiguration extends TriggerConfiguration {
+    projectid?: string;
+    token?: string;
+    ref?: string;
+    url?: string;
+    disabletitle?: boolean;
+}
 
 /**
  * GitLab CI Trigger implementation (Pipeline Triggers)
  */
 class Gitlabci extends Trigger {
+    public configuration: GitlabciConfiguration = {};
+
     /**
      * Get the Trigger configuration schema.
-     * @returns {*}
      */
     getConfigurationSchema() {
         return this.joi.object().keys({
@@ -28,9 +37,8 @@ class Gitlabci extends Trigger {
 
     /**
      * Sanitize sensitive data
-     * @returns {*}
      */
-    maskConfiguration() {
+    maskConfiguration(): GitlabciConfiguration {
         return {
             ...this.configuration,
             url: Gitlabci.maskUrl(this.configuration.url),
@@ -40,11 +48,9 @@ class Gitlabci extends Trigger {
 
     /**
      * Trigger GitLab CI pipeline for single container update.
-     * @param container the container
-     * @returns {Promise<*>}
      */
-    async trigger(container) {
-        const variables = {
+    async trigger(container: Container): Promise<HttpResponse> {
+        const variables: Record<string, string> = {
             WUD_MODE: 'simple',
             WUD_CONTAINER: container.name || '',
             WUD_WATCHER: container.watcher || '',
@@ -62,11 +68,9 @@ class Gitlabci extends Trigger {
 
     /**
      * Trigger GitLab CI pipeline for batch container updates.
-     * @param containers
-     * @returns {Promise<*>}
      */
-    async triggerBatch(containers) {
-        const variables = {
+    async triggerBatch(containers: Container[]): Promise<HttpResponse> {
+        const variables: Record<string, string> = {
             WUD_MODE: 'batch',
             WUD_COUNT: containers.length.toString(),
             WUD_CONTAINERS: containers.map((c) => c.name).join(','),
@@ -80,12 +84,12 @@ class Gitlabci extends Trigger {
 
     /**
      * Send pipeline trigger request to GitLab REST API.
-     * @param {Object} variables
-     * @returns {Promise<*>}
      */
-    async triggerPipeline(variables) {
+    async triggerPipeline(
+        variables: Record<string, string>,
+    ): Promise<HttpResponse> {
         const encodedProjectId = encodeURIComponent(
-            this.configuration.projectid,
+            this.configuration.projectid!,
         );
         const endpoint = `${this.configuration.url}/api/v4/projects/${encodedProjectId}/trigger/pipeline`;
 

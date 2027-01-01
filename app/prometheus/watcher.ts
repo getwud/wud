@@ -1,12 +1,11 @@
-// @ts-nocheck
 import { Gauge, register } from '@prometheus-io/client';
 
-let watchContainerGauge;
+let watchContainerGauge: Gauge<'type' | 'name'> | undefined;
 
-export function init() {
+export function init(): void {
     // Replace gauge if init is called more than once
     if (watchContainerGauge) {
-        register.removeSingleMetric(watchContainerGauge.name);
+        register.removeSingleMetric('wud_watcher_total');
     }
     watchContainerGauge = new Gauge({
         name: 'wud_watcher_total',
@@ -15,6 +14,6 @@ export function init() {
     });
 }
 
-export function getWatchContainerGauge() {
+export function getWatchContainerGauge(): Gauge<'type' | 'name'> | undefined {
     return watchContainerGauge;
 }
