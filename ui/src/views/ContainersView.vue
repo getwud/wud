@@ -840,7 +840,6 @@ export default defineComponent({
 
       dialogUpdate: false,
       containerToUpdate: null as any,
-      animatedRows: new Set<string>(),
 
       selectedIds: [] as string[],
       dialogBatchUpdate: false,
@@ -1311,7 +1310,7 @@ export default defineComponent({
       this.containerToDelete = null;
     },
 
-    onSseContainerAdded(container: any) {
+    upsertContainer(container: any) {
       if (!container || !container.id) return;
       const idx = this.containers.findIndex((c) => c.id === container.id);
       if (idx !== -1) {
@@ -1324,29 +1323,14 @@ export default defineComponent({
       if (this.selectedContainer && this.selectedContainer.id === container.id) {
         this.selectedContainer = { ...this.selectedContainer, ...container };
       }
-      this.animatedRows.add(container.id);
-      setTimeout(() => {
-        this.animatedRows.delete(container.id);
-      }, 2000);
+    },
+
+    onSseContainerAdded(container: any) {
+      this.upsertContainer(container);
     },
 
     onSseContainerUpdated(container: any) {
-      if (!container || !container.id) return;
-      const idx = this.containers.findIndex((c) => c.id === container.id);
-      if (idx !== -1) {
-        this.containers[idx] = { ...this.containers[idx], ...container };
-      } else {
-        this.containers.push(container);
-      }
-      // In-place mutation: the shallow `containers` watcher does not fire
-      this.pruneSelection();
-      if (this.selectedContainer && this.selectedContainer.id === container.id) {
-        this.selectedContainer = { ...this.selectedContainer, ...container };
-      }
-      this.animatedRows.add(container.id);
-      setTimeout(() => {
-        this.animatedRows.delete(container.id);
-      }, 2000);
+      this.upsertContainer(container);
     },
 
     onSseContainerRemoved(container: any) {
@@ -1800,14 +1784,5 @@ export default defineComponent({
 :deep(.v-data-table tbody tr:hover .icon-renderer) {
   transform: scale(1.1);
   transition: transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-}
-
-@keyframes row-flash-anim {
-  0% { background-color: rgba(var(--v-theme-primary), 0.3); }
-  100% { background-color: transparent; }
-}
-
-:deep(.v-data-table tbody tr.row-flash) {
-  animation: row-flash-anim 2s ease-out;
 }
 </style>

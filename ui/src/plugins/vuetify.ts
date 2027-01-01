@@ -5,9 +5,6 @@ import "@/assets/css/typography.scss";
 // Material design icons
 import "@mdi/font/css/materialdesignicons.css";
 
-// Font-awesome
-import "@fortawesome/fontawesome-free/css/all.css";
-
 import { createVuetify as createVuetifyInstance } from "vuetify";
 import * as components from "vuetify/components";
 import * as directives from "vuetify/directives";

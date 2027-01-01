@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils';
 import HomeView from '@/views/HomeView.vue';
+import { getAllContainers } from '@/services/container';
 
 // Mock services
 vi.mock('@/services/container', () => ({
@@ -167,5 +168,27 @@ describe('HomeView Route Hook', () => {
         expect(vm.registriesCount).toBe(3);
         expect(vm.containersToUpdateCount).toBe(1);
         expect(vm.containersInErrorCount).toBe(1);
+    });
+
+    it('notifies via $eventBus when loading dashboard data fails', async () => {
+        (getAllContainers as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Network error'));
+        const next = vi.fn();
+
+        await HomeView.beforeRouteEnter.call(HomeView, {}, {}, next);
+
+        expect(next).toHaveBeenCalledWith(expect.any(Function));
+        const vm = {
+            $eventBus: {
+                emit: vi.fn(),
+            },
+        };
+        const callback = next.mock.calls[0][0];
+        callback(vm);
+
+        expect(vm.$eventBus.emit).toHaveBeenCalledWith(
+            'notify',
+            'Error when loading dashboard data (Network error)',
+            'error',
+        );
     });
 });
