@@ -323,10 +323,12 @@ export default defineComponent({
 
   async beforeRouteEnter(to, from, next) {
     try {
-      const containers = await getAllContainers();
-      const watchers = await getAllWatchers();
-      const registries = await getAllRegistries();
-      const triggers = await getAllTriggers();
+      const [containers, watchers, registries, triggers] = await Promise.all([
+        getAllContainers(),
+        getAllWatchers(),
+        getAllRegistries(),
+        getAllTriggers(),
+      ]);
       next((vm: any) => {
         vm.containersCount = containers.length;
         vm.triggersCount = triggers.length;
@@ -339,8 +341,8 @@ export default defineComponent({
       });
     } catch (e: any) {
       next((vm: any) => {
-        if (vm.eventBus) {
-          vm.eventBus.emit("notify", `Error when loading dashboard data (${e.message})`, "error");
+        if (vm.$eventBus) {
+          vm.$eventBus.emit("notify", `Error when loading dashboard data (${e.message})`, "error");
         }
       });
     }

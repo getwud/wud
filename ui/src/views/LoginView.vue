@@ -66,6 +66,15 @@ import LoginBasic from "@/components/LoginBasic.vue";
 import LoginOidc from "@/components/LoginOidc.vue";
 import logo from "@/assets/wud-logo.svg";
 
+/**
+ * Is strategy supported for Web UI usage?
+ * @param strategy
+ * @returns {boolean}
+ */
+function isSupportedStrategy(strategy: { type?: string }): boolean {
+  return strategy.type === "basic" || strategy.type === "oidc";
+}
+
 export default defineComponent({
   components: {
     LoginBasic,
@@ -115,21 +124,7 @@ export default defineComponent({
         : "OIDC";
     },
 
-    /**
-     * Is strategy supported for Web UI usage?
-     * @param strategy
-     * @returns {boolean}
-     */
-    isSupportedStrategy(strategy: any) {
-      switch (strategy.type) {
-        case "basic":
-          return true;
-        case "oidc":
-          return true;
-        default:
-          return false;
-      }
-    },
+    isSupportedStrategy,
 
     /**
      * Handle authentication success.
@@ -162,9 +157,7 @@ export default defineComponent({
       }
 
       // Filter supported strategies for UI
-      const supported = strategies.filter((strategy: any) => {
-        return strategy.type === "basic" || strategy.type === "oidc";
-      });
+      const supported = strategies.filter(isSupportedStrategy);
 
       // Auto-redirect if:
       // 1. An OIDC strategy has redirect: true configured, OR

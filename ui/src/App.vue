@@ -66,17 +66,6 @@ export default defineComponent({
     const snackbarLevel = ref("info");
     const user = ref(undefined);
 
-    const items = computed(() => {
-      return route.fullPath
-        .replace("/", "")
-        .split("/")
-        .map((item) => ({
-          text: item ? item : "Home",
-          disabled: false,
-          href: "",
-        }));
-    });
-
     const authenticated = computed(() => {
       return user.value !== undefined;
     });
@@ -145,15 +134,8 @@ export default defineComponent({
       snackbarShow,
       snackbarLevel,
       user,
-      items,
       authenticated,
     };
   },
 });
 </script>
-
-<style scoped>
-.main-background {
-  /* background-color: #f5f5f5; */
-}
-</style>
