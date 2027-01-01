@@ -1,7 +1,26 @@
-import { url } from "./base";
+import { apiFetch, ProviderIconItem, resolveProviderIcon } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
-let registriesCache: any[] = [];
+const DEFAULT_REGISTRY_ICON = "si-linuxcontainers";
+
+const REGISTRY_PROVIDER_ICONS: Record<string, string> = {
+  acr: "si-microsoftazure",
+  custom: "si-opencontainersinitiative",
+  dhi: "si-docker",
+  ecr: "si-amazonaws",
+  elastic: "si-elastic",
+  forgejo: "si-forgejo",
+  gcr: "si-googlecloud",
+  ghcr: "si-github",
+  gitea: "si-gitea",
+  gitlab: "si-gitlab",
+  hub: "si-docker",
+  lscr: "si-linuxserver",
+  quay: "si-redhat",
+  trueforge: "si-linuxcontainers",
+};
+
+let registriesCache: ProviderIconItem[] = [];
 
 /**
  * Get registry component icon.
@@ -17,70 +36,11 @@ function getRegistryIcon(): string {
  * @param registryItem
  * @returns {string}
  */
-function getRegistryProviderIcon(provider: string, registryItem?: any): string {
-  if (registryItem?.configuration?.icon) {
-    return registryItem.configuration.icon;
-  }
-
-  if (provider && registriesCache && registriesCache.length > 0) {
-    const cached = registriesCache.find(
-      (r: any) =>
-        r &&
-        (r.id === provider || `${r.type}.${r.name}` === provider) &&
-        r.configuration?.icon
-    );
-    if (cached) {
-      return cached.configuration.icon;
-    }
-  }
-
-  let icon = "si-linuxcontainers";
-  if (!provider) {
-    return icon;
-  }
-  switch (provider.split(".")[0]) {
-    case "acr":
-      icon = "si-microsoftazure";
-      break;
-    case "custom":
-      icon = "si-opencontainersinitiative";
-      break;
-    case "ecr":
-      icon = "si-amazonaws";
-      break;
-    case "elastic":
-      icon = "si-elastic";
-      break;
-    case "forgejo":
-      icon = "si-forgejo";
-      break;
-    case "gcr":
-      icon = "si-googlecloud";
-      break;
-    case "ghcr":
-      icon = "si-github";
-      break;
-    case "gitea":
-      icon = "si-gitea";
-      break;
-    case "gitlab":
-      icon = "si-gitlab";
-      break;
-    case "dhi":
-    case "hub":
-      icon = "si-docker";
-      break;
-    case "quay":
-      icon = "si-redhat";
-      break;
-    case "lscr":
-      icon = "si-linuxserver";
-      break;
-    case "trueforge":
-      icon = "si-linuxcontainers";
-      break;
-  }
-  return icon;
+function getRegistryProviderIcon(provider: string, registryItem?: ProviderIconItem): string {
+  return resolveProviderIcon(provider, REGISTRY_PROVIDER_ICONS, DEFAULT_REGISTRY_ICON, {
+    item: registryItem,
+    cache: registriesCache,
+  });
 }
 
 /**
@@ -88,13 +48,9 @@ function getRegistryProviderIcon(provider: string, registryItem?: any): string {
  * @returns {Promise<any>}
  */
 async function getAllRegistries(): Promise<any> {
-  if (isDemoMode()) {
-    const data = await mockService.getAllRegistries();
-    registriesCache = Array.isArray(data) ? data : [];
-    return data;
-  }
-  const response = await fetch(url("api/registries"), { credentials: "include" });
-  const data = await response.json();
+  const data = isDemoMode()
+    ? await mockService.getAllRegistries()
+    : await apiFetch("api/registries");
   registriesCache = Array.isArray(data) ? data : [];
   return data;
 }

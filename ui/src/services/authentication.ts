@@ -1,4 +1,4 @@
-import { url } from "./base";
+import { apiFetch } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
 function getAuthenticationIcon() {
@@ -9,8 +9,7 @@ async function getAllAuthentications() {
   if (isDemoMode()) {
     return mockService.getAllAuthentications();
   }
-  const response = await fetch(url("api/authentications"), { credentials: "include" });
-  return response.json();
+  return apiFetch("api/authentications");
 }
 
 export { getAuthenticationIcon, getAllAuthentications };

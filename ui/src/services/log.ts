@@ -1,4 +1,4 @@
-import { url } from "./base";
+import { apiFetch, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
 export interface LogConfig {
@@ -22,8 +22,7 @@ async function getLog(): Promise<LogConfig> {
   if (isDemoMode()) {
     return mockService.getLog();
   }
-  const response = await fetch(url("api/log"), { credentials: "include" });
-  return response.json();
+  return apiFetch<LogConfig>("api/log");
 }
 
 function streamLogs(onMessage: (log: LogMessage) => void) {

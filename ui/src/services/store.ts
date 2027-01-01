@@ -1,4 +1,4 @@
-import { url } from "./base";
+import { apiFetch } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
 function getStoreIcon() {
@@ -9,8 +9,7 @@ async function getStore() {
   if (isDemoMode()) {
     return mockService.getStore();
   }
-  const response = await fetch(url("api/store"), { credentials: "include" });
-  return response.json();
+  return apiFetch("api/store");
 }
 
 export { getStoreIcon, getStore };

@@ -1,4 +1,4 @@
-import { url } from './base';
+import { apiFetch } from './base';
 import { isDemoMode, mockService } from './mock';
 import { UserItem, UserPreferences } from './user';
 
@@ -16,11 +16,10 @@ export async function getProfile(): Promise<UserItem> {
   if (isDemoMode()) {
     return mockService.getProfile();
   }
-  const response = await fetch(url('api/profile'), { credentials: 'include' });
-  if (!response.ok) {
-    throw new Error(`Failed to load profile: ${response.statusText}`);
-  }
-  return response.json();
+  return apiFetch<UserItem>('api/profile', {
+    checkOk: true,
+    defaultError: (response) => `Failed to load profile: ${response.statusText}`,
+  });
 }
 
 export async function updatePreferences(
@@ -29,17 +28,12 @@ export async function updatePreferences(
   if (isDemoMode()) {
     return mockService.updatePreferences(preferences);
   }
-  const response = await fetch(url('api/profile/preferences'), {
+  return apiFetch<UserItem>('api/profile/preferences', {
     method: 'PUT',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(preferences),
+    body: preferences,
+    checkOk: true,
+    defaultError: 'Failed to update preferences',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to update preferences');
-  }
-  return response.json();
 }
 
 export async function updatePassword(
@@ -57,43 +51,33 @@ export async function updatePassword(
   if (options?.revokeTokens !== undefined) {
     body.revokeTokens = options.revokeTokens;
   }
-  const response = await fetch(url('api/profile/password'), {
+  return apiFetch<{ message: string }>('api/profile/password', {
     method: 'PUT',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body,
+    checkOk: true,
+    defaultError: 'Failed to update password',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to update password');
-  }
-  return response.json();
 }
 
 export async function revokeOtherSessions(): Promise<{ message: string; revokedCount: number }> {
   if (isDemoMode()) {
     return mockService.revokeOtherSessions();
   }
-  const response = await fetch(url('api/profile/sessions/revoke'), {
+  return apiFetch<{ message: string; revokedCount: number }>('api/profile/sessions/revoke', {
     method: 'POST',
-    credentials: 'include',
+    checkOk: true,
+    defaultError: 'Failed to revoke other sessions',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to revoke other sessions');
-  }
-  return response.json();
 }
 
 export async function listTokens(): Promise<ApiTokenItem[]> {
   if (isDemoMode()) {
     return mockService.listTokens();
   }
-  const response = await fetch(url('api/profile/tokens'), { credentials: 'include' });
-  if (!response.ok) {
-    throw new Error(`Failed to load API tokens: ${response.statusText}`);
-  }
-  return response.json();
+  return apiFetch<ApiTokenItem[]>('api/profile/tokens', {
+    checkOk: true,
+    defaultError: (response) => `Failed to load API tokens: ${response.statusText}`,
+  });
 }
 
 export async function createToken(data: {
@@ -104,29 +88,22 @@ export async function createToken(data: {
   if (isDemoMode()) {
     return mockService.createToken(data);
   }
-  const response = await fetch(url('api/profile/tokens'), {
+  return apiFetch<{ token: ApiTokenItem; rawSecret: string }>('api/profile/tokens', {
     method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    body: data,
+    checkOk: true,
+    defaultError: 'Failed to create token',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to create token');
-  }
-  return response.json();
 }
 
 export async function deleteToken(id: string): Promise<void> {
   if (isDemoMode()) {
     return mockService.deleteToken(id);
   }
-  const response = await fetch(url(`api/profile/tokens/${id}`), {
+  return apiFetch<void>(`api/profile/tokens/${id}`, {
     method: 'DELETE',
-    credentials: 'include',
+    checkOk: true,
+    parseJson: false,
+    defaultError: 'Failed to revoke token',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to revoke token');
-  }
 }
