@@ -68,63 +68,13 @@
 
           <!-- Card Content / Parameters List -->
           <v-card-text class="pa-0 flex-grow-1 bg-surface">
-            <v-list density="compact" v-if="card.filteredItems.length > 0" class="py-0">
-              <template v-for="(cfg, index) in card.filteredItems" :key="cfg.key">
-                <v-list-item class="py-2 px-3">
-                  <div class="d-flex align-center justify-space-between mb-1">
-                    <span class="text-body-small font-weight-bold text-capitalize text-medium-emphasis">
-                      {{ cfg.key }}
-                    </span>
-                    <v-btn
-                      icon="mdi-content-copy"
-                      variant="text"
-                      size="x-small"
-                      density="compact"
-                      class="text-medium-emphasis hover-opacity-100"
-                      @click.stop="copyValue(cfg.key, cfg.value)"
-                      title="Copy value"
-                    ></v-btn>
-                  </div>
-                  <div>
-                    <!-- Boolean Value -->
-                    <template v-if="typeof cfg.value === 'boolean'">
-                      <v-chip
-                        size="x-small"
-                        :color="cfg.value ? 'success' : undefined"
-                        variant="tonal"
-                        label
-                        class="font-weight-medium"
-                      >
-                        {{ cfg.value ? 'true' : 'false' }}
-                      </v-chip>
-                    </template>
-                    <!-- Empty / Null Value or Empty Object -->
-                    <template v-else-if="cfg.value === undefined || cfg.value === null || cfg.value === '' || (typeof cfg.value === 'object' && Object.keys(cfg.value).length === 0)">
-                      <span class="text-body-small text-medium-emphasis font-italic">&lt;empty&gt;</span>
-                    </template>
-                    <!-- Complex Object or Array -->
-                    <template v-else-if="typeof cfg.value === 'object'">
-                      <pre class="bg-surface-light border pa-2 rounded text-body-small overflow-x-auto my-1">{{ JSON.stringify(cfg.value, null, 2) }}</pre>
-                    </template>
-                    <!-- Standard string / number -->
-                    <template v-else>
-                      <span class="text-body-medium font-weight-medium text-high-emphasis word-break-all">
-                        {{ cfg.value }}
-                      </span>
-                    </template>
-                  </div>
-                </v-list-item>
-                <v-divider v-if="index < card.filteredItems.length - 1" />
-              </template>
-            </v-list>
-
-            <!-- Empty State -->
-            <div v-else class="pa-6 text-center text-medium-emphasis">
-              <v-icon size="36" class="mb-2 opacity-50">{{ card.icon }}</v-icon>
-              <div class="text-body-medium" v-if="search">No matching parameters</div>
-              <div class="text-body-medium" v-else>Default configuration</div>
-              <div class="text-body-small text-medium-emphasis" v-if="!search">No custom parameters set</div>
-            </div>
+            <ConfigurationParamsList
+              :items="card.filteredItems"
+              :empty-icon="card.icon"
+              :empty-title="search ? 'No matching parameters' : 'Default configuration'"
+              :empty-subtitle="search ? '' : 'No custom parameters set'"
+              @copy="copyValue"
+            />
           </v-card-text>
         </v-card>
       </v-col>
@@ -133,14 +83,19 @@
 </template>
 
 <script lang="ts">
+import ConfigurationParamsList from "@/components/ConfigurationParamsList.vue";
 import { getServer, getServerIcon } from "@/services/server";
 import { getLog, getLogIcon } from "@/services/log";
 import { getStore, getStoreIcon } from "@/services/store";
 import { copyAndNotify } from "@/services/clipboard";
+import { flattenConfiguration, type ConfigurationParam } from "@/utils/configuration";
 import { defineComponent } from "vue";
 
 export default defineComponent({
   name: "ConfigurationServerView",
+  components: {
+    ConfigurationParamsList,
+  },
   data() {
     return {
       server: {} as any,
@@ -164,27 +119,27 @@ export default defineComponent({
       id: string;
       title: string;
       icon: string;
-      items: Array<{ key: string; value: any }>;
-      filteredItems: Array<{ key: string; value: any }>;
+      items: ConfigurationParam[];
+      filteredItems: ConfigurationParam[];
     }> {
       const sections = [
         {
           id: "server",
           title: "Server",
           icon: this.serverIcon,
-          items: this.formatItems(this.server?.configuration),
+          items: flattenConfiguration(this.server?.configuration),
         },
         {
           id: "logs",
           title: "Logs",
           icon: this.logIcon,
-          items: this.formatItems(this.log),
+          items: flattenConfiguration(this.log),
         },
         {
           id: "store",
           title: "Store",
           icon: this.storeIcon,
-          items: this.formatItems(this.store?.configuration),
+          items: flattenConfiguration(this.store?.configuration),
         },
       ];
 
@@ -196,28 +151,7 @@ export default defineComponent({
   },
 
   methods: {
-    formatItems(configObj: any, prefix = ""): Array<{ key: string; value: any }> {
-      if (!configObj || typeof configObj !== "object") {
-        return [];
-      }
-      const items: Array<{ key: string; value: any }> = [];
-      for (const key of Object.keys(configObj)) {
-        const val = configObj[key];
-        const fullKey = prefix ? `${prefix}.${key}` : key;
-        if (val !== null && typeof val === "object" && !Array.isArray(val)) {
-          if (Object.keys(val).length === 0) {
-            items.push({ key: fullKey, value: null });
-          } else {
-            items.push(...this.formatItems(val, fullKey));
-          }
-        } else {
-          items.push({ key: fullKey, value: val });
-        }
-      }
-      return items.sort((a, b) => a.key.localeCompare(b.key));
-    },
-
-    filterItems(items: Array<{ key: string; value: any }>): Array<{ key: string; value: any }> {
+    filterItems(items: ConfigurationParam[]): ConfigurationParam[] {
       if (!this.search) {
         return items;
       }
@@ -231,7 +165,7 @@ export default defineComponent({
       );
     },
 
-    async copyValue(key: string, value: any) {
+    async copyValue(key: string, value: unknown) {
       await copyAndNotify(this.$eventBus, key, value);
     },
 
@@ -285,12 +219,6 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.word-break-all {
-  word-break: break-word;
-}
-.hover-opacity-100:hover {
-  opacity: 1 !important;
-}
 .dashboard-card {
   transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
