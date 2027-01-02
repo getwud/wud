@@ -1,10 +1,12 @@
+import type { App } from "vue";
+
 /**
  * Truncate an id to x chars.
  * @param fullId
  * @param length
  * @returns {string}
  */
-function short(fullId, length) {
+function short(fullId: string | null | undefined, length: number): string {
   if (!fullId) {
     return "";
   }
@@ -16,7 +18,7 @@ function short(fullId, length) {
  * @param dateStr
  * @returns {string}
  */
-function dateTime(dateStr) {
+function dateTime(dateStr: string | number | Date): string {
   const date = new Date(dateStr);
   const options: Intl.DateTimeFormatOptions = {
     year: "numeric",
@@ -34,7 +36,7 @@ function dateTime(dateStr) {
  * @param dateStr
  * @returns {string}
  */
-function date(dateStr) {
+function date(dateStr: string | number | Date): string {
   const date = new Date(dateStr);
   const options: Intl.DateTimeFormatOptions = {
     year: "2-digit",
@@ -47,7 +49,7 @@ function date(dateStr) {
 /**
  * Register all global properties (replacing filters).
  */
-function registerGlobalProperties(app) {
+function registerGlobalProperties(app: App): void {
   app.config.globalProperties.$filters = {
     short,
     dateTime,

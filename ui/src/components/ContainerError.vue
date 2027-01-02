@@ -6,7 +6,7 @@
       </template>
       <v-list-item-title>Error</v-list-item-title>
       <v-list-item-subtitle>
-        {{ error.message }}
+        {{ error?.message }}
       </v-list-item-subtitle>
     </v-list-item>
   </v-list>

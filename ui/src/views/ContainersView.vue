@@ -151,7 +151,7 @@
             <template #[`item.registry`]="{ item }">
               <div class="d-flex align-center">
                 <IconRenderer 
-                  :icon="getRegistryProviderIcon(item.image?.registry?.name)"
+                  :icon="getRegistryProviderIcon(item.image?.registry?.name || '')"
                   :size="20"
                   :margin-right="8"
                 />
@@ -179,7 +179,7 @@
             <template #[`item.displayName`]="{ item }">
               <container-compact-summary
                 v-if="compact"
-                :name="item.displayName || item.name"
+                :name="item.displayName || item.name || ''"
                 :icon="item.displayIcon"
                 :installed="getCurrentVersion(item)"
                 :available="item.updateAvailable ? getFormattedNewVersion(item) : undefined"
@@ -592,7 +592,7 @@ import {
   type ContainerFilterQueryState,
 } from "@/composables/useContainerFilters";
 import { getErrorMessage } from "@/utils/error";
-import type { Container, ContainerReportEvent, EventBus } from "@/types";
+import type { Container, ContainerReportEvent, EventBus, SseEventCallback } from "@/types";
 
 type ContainerRowWrapper = { raw?: Container };
 type ContainerRowClickArg =
@@ -653,6 +653,14 @@ export default defineComponent({
 
       selectedIds: [] as string[],
       dialogBatchUpdate: false,
+
+      sseHandlers: null as {
+        added: SseEventCallback<Container>;
+        updated: SseEventCallback<Container>;
+        removed: SseEventCallback<string | { id?: string } | null | undefined>;
+        report: SseEventCallback<ContainerReportEvent | Container | null | undefined>;
+        watchStop: SseEventCallback<unknown>;
+      } | null,
     };
   },
 
@@ -665,30 +673,31 @@ export default defineComponent({
     },
   },
 
-  created() {
-    this._onSseContainerAdded = this.onSseContainerAdded.bind(this);
-    this._onSseContainerUpdated = this.onSseContainerUpdated.bind(this);
-    this._onSseContainerRemoved = this.onSseContainerRemoved.bind(this);
-    this._onSseContainerReport = this.onSseContainerReport.bind(this);
-    this._onSseWatchStop = this.onSseWatchStop.bind(this);
-  },
-
   async mounted() {
-    eventService.on("wud:container-added", this._onSseContainerAdded);
-    eventService.on("wud:container-updated", this._onSseContainerUpdated);
-    eventService.on("wud:container-removed", this._onSseContainerRemoved);
-    eventService.on("wud:container-report", this._onSseContainerReport);
-    eventService.on("wud:watch-stop", this._onSseWatchStop);
+    this.sseHandlers = {
+      added: (c) => this.onSseContainerAdded(c),
+      updated: (c) => this.onSseContainerUpdated(c),
+      removed: (c) => this.onSseContainerRemoved(c),
+      report: (r) => this.onSseContainerReport(r),
+      watchStop: () => this.onSseWatchStop(),
+    };
+    eventService.on("wud:container-added", this.sseHandlers.added);
+    eventService.on("wud:container-updated", this.sseHandlers.updated);
+    eventService.on("wud:container-removed", this.sseHandlers.removed);
+    eventService.on("wud:container-report", this.sseHandlers.report);
+    eventService.on("wud:watch-stop", this.sseHandlers.watchStop);
     this.deleteEnabled = this.$serverConfig?.feature?.delete || false;
     await this.ensureCurrentUser();
   },
 
   unmounted() {
-    eventService.off("wud:container-added", this._onSseContainerAdded);
-    eventService.off("wud:container-updated", this._onSseContainerUpdated);
-    eventService.off("wud:container-removed", this._onSseContainerRemoved);
-    eventService.off("wud:container-report", this._onSseContainerReport);
-    eventService.off("wud:watch-stop", this._onSseWatchStop);
+    if (this.sseHandlers) {
+      eventService.off("wud:container-added", this.sseHandlers.added);
+      eventService.off("wud:container-updated", this.sseHandlers.updated);
+      eventService.off("wud:container-removed", this.sseHandlers.removed);
+      eventService.off("wud:container-report", this.sseHandlers.report);
+      eventService.off("wud:watch-stop", this.sseHandlers.watchStop);
+    }
   },
   computed: {
     compact(): boolean {
@@ -758,7 +767,7 @@ export default defineComponent({
           title: "Actions",
           key: "actions",
           sortable: false,
-          align: "end",
+          align: "end" as const,
         },
       ];
       if (!this.compact) return columns;
@@ -823,10 +832,13 @@ export default defineComponent({
       let item: Container | undefined;
       if (row && typeof row === "object" && "item" in row && row.item) {
         const inner = row.item;
-        item =
-          "raw" in inner && inner.raw
-            ? inner.raw
-            : (inner as Container);
+        if (typeof inner === "object" && inner !== null) {
+          if ("raw" in inner && inner.raw) {
+            item = inner.raw as Container;
+          } else if ("id" in inner && typeof inner.id === "string") {
+            item = inner as Container;
+          }
+        }
       } else if (row && typeof row === "object" && "id" in row) {
         item = row as Container;
       }
@@ -1020,9 +1032,15 @@ export default defineComponent({
     },
 
     onSseContainerReport(report: ContainerReportEvent | Container | null | undefined) {
-      if (report && "container" in report && report.container) {
-        this.onSseContainerUpdated(report.container);
-      } else if (report && "id" in report && report.id) {
+      if (
+        report &&
+        "container" in report &&
+        report.container &&
+        typeof report.container === "object" &&
+        "id" in report.container
+      ) {
+        this.onSseContainerUpdated(report.container as Container);
+      } else if (report && "id" in report && typeof report.id === "string") {
         this.onSseContainerUpdated(report as Container);
       }
     },

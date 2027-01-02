@@ -34,6 +34,12 @@ export default [
     },
   },
   {
+    files: ["src/**/*.{ts,vue}"],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "error",
+    },
+  },
+  {
     files: ["tests/**/*.{ts,js}"],
     languageOptions: {
       globals: {

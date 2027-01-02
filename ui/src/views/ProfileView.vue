@@ -528,7 +528,8 @@ export default defineComponent({
       }
     };
 
-    const onThemeChange = async (val: ThemePreference) => {
+    const onThemeChange = async (val: ThemePreference | null) => {
+      if (!val) return;
       applyThemePreference(theme, val);
       storeThemePreference(val);
       try {

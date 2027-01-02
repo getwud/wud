@@ -1,8 +1,12 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true
+  },
   "exclude": [
     "node_modules",
     "tests",
+    "vite.config.*",
     "**/*.spec.ts",
     "**/*.test.ts"
   ]

@@ -8,12 +8,12 @@ export interface FilterableContainer {
   stack?: string;
   updateAvailable?: boolean;
   isSnoozed?: boolean;
-  snoozedVersion?: string;
+  snoozedVersion?: string | null;
   labels?: Record<string, unknown>;
   image?: {
     name?: string;
     created?: string | number;
-    version?: string;
+    version?: string | null;
     registry?: {
       name?: string;
     };
