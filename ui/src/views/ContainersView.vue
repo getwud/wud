@@ -144,34 +144,34 @@
         <template #[`item.watcher`]="{ item }">
               <v-chip label color="primary" variant="tonal" size="small">
                 <v-icon start size="small">mdi-update</v-icon>
-                {{ item.raw ? item.raw.watcher : item.watcher }}
+                {{ item.watcher }}
               </v-chip>
             </template>
             
             <template #[`item.registry`]="{ item }">
               <div class="d-flex align-center">
                 <IconRenderer 
-                  :icon="getRegistryProviderIcon(item.raw ? item.raw?.image?.registry?.name : item.image?.registry?.name)"
+                  :icon="getRegistryProviderIcon(item.image?.registry?.name)"
                   :size="20"
                   :margin-right="8"
                 />
-                {{ item.raw ? item.raw?.image?.registry?.name : item.image?.registry?.name }}
+                {{ item.image?.registry?.name }}
               </div>
             </template>
 
             <template #[`item.stack`]="{ item }">
               <v-chip
-                v-if="item.raw ? item.raw.stack : item.stack"
+                v-if="item.stack"
                 label
                 color="secondary"
                 variant="tonal"
                 size="small"
                 class="font-weight-medium cursor-pointer"
-                @click.stop="onStackChipClick(item.raw ? item.raw.stack : item.stack)"
+                @click.stop="onStackChipClick(item.stack)"
                 title="Filter by this stack"
               >
                 <v-icon start size="small">mdi-layers-outline</v-icon>
-                {{ item.raw ? item.raw.stack : item.stack }}
+                {{ item.stack }}
               </v-chip>
               <span v-else class="text-disabled text-body-small">-</span>
             </template>
@@ -179,28 +179,28 @@
             <template #[`item.displayName`]="{ item }">
               <container-compact-summary
                 v-if="compact"
-                :name="(item.raw || item).displayName || (item.raw || item).name"
-                :icon="(item.raw || item).displayIcon"
-                :installed="getCurrentVersion(item.raw || item)"
-                :available="(item.raw || item).updateAvailable ? getFormattedNewVersion(item.raw || item) : undefined"
-                :update-color="getNewVersionClass(item.raw || item)"
-                :status="getCompactStatus(item.raw || item)"
-                :check-failed="Boolean((item.raw || item).error)"
-                :watcher="(item.raw || item).watcher"
-                :registry="(item.raw || item).image?.registry?.name"
-                :stack="(item.raw || item).stack"
-                :upstream="(item.raw || item).image?.upstream"
-                :release-notes="getSafeExternalUrl(((item.raw || item).updateAvailable && (item.raw || item).result?.changelogUrl) || (item.raw || item).changelogUrl)"
-                @open="openContainerDrawer(item.raw || item)"
+                :name="item.displayName || item.name"
+                :icon="item.displayIcon"
+                :installed="getCurrentVersion(item)"
+                :available="item.updateAvailable ? getFormattedNewVersion(item) : undefined"
+                :update-color="getNewVersionClass(item)"
+                :status="getCompactStatus(item)"
+                :check-failed="Boolean(item.error)"
+                :watcher="item.watcher"
+                :registry="item.image?.registry?.name"
+                :stack="item.stack"
+                :upstream="item.image?.upstream"
+                :release-notes="getSafeExternalUrl((item.updateAvailable && item.result?.changelogUrl) || item.changelogUrl)"
+                @open="openContainerDrawer(item)"
               />
               <div v-else class="d-flex align-center font-weight-medium">
                 <IconRenderer 
-                  :icon="(item.raw ? item.raw.displayIcon : item.displayIcon) || 'mdi:docker'"
+                  :icon="item.displayIcon || 'mdi:docker'"
                   :size="20"
                   :margin-right="8"
                 />
-                <span>{{ item.raw ? item.raw.displayName : item.displayName }}</span>
-                <v-tooltip bottom v-if="item.raw ? item.raw.isOfficial : item.isOfficial">
+                <span>{{ item.displayName }}</span>
+                <v-tooltip bottom v-if="item.isOfficial">
                   <template v-slot:activator="{ props }">
                     <v-icon
                       size="small"
@@ -213,7 +213,7 @@
                   </template>
                   <span>Official Docker Image</span>
                 </v-tooltip>
-                <v-tooltip bottom v-if="(item.raw || item).image?.upstream">
+                <v-tooltip bottom v-if="item.image?.upstream">
                   <template v-slot:activator="{ props }">
                     <v-icon
                       size="small"
@@ -226,7 +226,7 @@
                   </template>
                   <span>
                     Locally built image tracking upstream
-                    {{ (item.raw || item).image.upstream.name }}:{{ (item.raw || item).image.upstream.tag }}.
+                    {{ item.image.upstream.name }}:{{ item.image.upstream.tag }}.
                     Updates require a rebuild.
                   </span>
                 </v-tooltip>
@@ -236,25 +236,25 @@
             <template #[`item.currentVersion`]="{ item }">
               <div class="d-flex flex-column align-start py-1">
                 <v-chip label variant="tonal" size="small" class="font-weight-medium">
-                  {{ getCurrentVersion(item.raw || item).primary }}
+                  {{ getCurrentVersion(item).primary }}
                 </v-chip>
-                <v-tooltip v-if="getCurrentVersion(item.raw || item).secondary" bottom>
+                <v-tooltip v-if="getCurrentVersion(item).secondary" bottom>
                   <template v-slot:activator="{ props }">
                     <span
                       v-bind="props"
                       class="text-body-small text-medium-emphasis text-truncate version-subtext mt-0.5"
                       data-testid="current-version-subtext"
                     >
-                      {{ getCurrentVersion(item.raw || item).secondary }}
+                      {{ getCurrentVersion(item).secondary }}
                     </span>
                   </template>
-                  <span class="text-body-small">Version: {{ getCurrentVersion(item.raw || item).secondary }}</span>
+                  <span class="text-body-small">Version: {{ getCurrentVersion(item).secondary }}</span>
                 </v-tooltip>
               </div>
             </template>
 
             <template #[`item.update`]="{ item }">
-              <template v-if="item.raw ? item.raw.updateAvailable : item.updateAvailable">
+              <template v-if="item.updateAvailable">
                 <div class="d-flex flex-column align-start py-1">
                   <div class="d-inline-flex align-center">
                     <v-tooltip bottom>
@@ -262,21 +262,21 @@
                         <v-chip
                           label
                           variant="flat"
-                          :color="getNewVersionClass(item.raw || item)"
+                          :color="getNewVersionClass(item)"
                           size="small"
                           v-bind="props"
-                          @click.stop="copyToClipboard('container new version', getFormattedNewVersion(item.raw || item).copyValue)"
+                          @click.stop="copyToClipboard('container new version', getFormattedNewVersion(item).copyValue)"
                           class="cursor-pointer font-weight-bold"
                         >
                           <v-icon start size="small">mdi-arrow-up-bold</v-icon>
-                          {{ getFormattedNewVersion(item.raw || item).primary }}
+                          {{ getFormattedNewVersion(item).primary }}
                         </v-chip>
                       </template>
-                      <span class="text-body-small">{{ getNewVersionTooltip(item.raw || item) }}</span>
+                      <span class="text-body-small">{{ getNewVersionTooltip(item) }}</span>
                     </v-tooltip>
                     <v-tooltip
                       bottom
-                      v-for="candidate in getOtherUpdateCandidates(item.raw || item)"
+                      v-for="candidate in getOtherUpdateCandidates(item)"
                       :key="candidate.kind"
                     >
                       <template v-slot:activator="{ props }">
@@ -294,7 +294,7 @@
                       </template>
                       <span class="text-body-small">{{ candidate.kind }} update &ndash; copy to clipboard</span>
                     </v-tooltip>
-                    <v-tooltip bottom v-if="getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))">
+                    <v-tooltip bottom v-if="getSafeExternalUrl(item.result?.changelogUrl || item.changelogUrl)">
                       <template v-slot:activator="{ props }">
                         <v-btn
                           icon="mdi-history"
@@ -302,32 +302,32 @@
                           color="secondary"
                           size="small"
                           class="ml-1"
-                          :href="getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
+                          :href="getSafeExternalUrl(item.result?.changelogUrl || item.changelogUrl)"
                           target="_blank"
                           rel="noopener noreferrer"
                           v-bind="props"
                           @click.stop
-                          :aria-label="`View release notes for ${getNewVersion(item.raw || item)}`"
+                          :aria-label="`View release notes for ${getNewVersion(item)}`"
                         />
                       </template>
-                      <span>View release notes for {{ getNewVersion(item.raw || item) }}</span>
+                      <span>View release notes for {{ getNewVersion(item) }}</span>
                     </v-tooltip>
                   </div>
-                  <v-tooltip v-if="getFormattedNewVersion(item.raw || item).secondary" bottom>
+                  <v-tooltip v-if="getFormattedNewVersion(item).secondary" bottom>
                     <template v-slot:activator="{ props }">
                       <span
                         v-bind="props"
                         class="text-body-small text-medium-emphasis text-truncate version-subtext mt-0.5"
                         data-testid="update-version-subtext"
                       >
-                        {{ getFormattedNewVersion(item.raw || item).secondary }}
+                        {{ getFormattedNewVersion(item).secondary }}
                       </span>
                     </template>
-                    <span class="text-body-small">{{ getFormattedNewVersion(item.raw || item).fullDigest || getFormattedNewVersion(item.raw || item).secondary }}</span>
+                    <span class="text-body-small">{{ getFormattedNewVersion(item).fullDigest || getFormattedNewVersion(item).secondary }}</span>
                   </v-tooltip>
                 </div>
               </template>
-              <template v-else-if="(item.raw ? item.raw.isSnoozed : item.isSnoozed) || (item.raw ? item.raw.snoozedVersion : item.snoozedVersion)">
+              <template v-else-if="item.isSnoozed || item.snoozedVersion">
                 <v-tooltip bottom>
                   <template v-slot:activator="{ props }">
                     <v-chip
@@ -339,15 +339,15 @@
                       class="font-weight-medium"
                     >
                       <v-icon start size="small">mdi-bell-sleep</v-icon>
-                      Snoozed ({{ getSnoozedVersion(item.raw || item).label }})
+                      Snoozed ({{ getSnoozedVersion(item).label }})
                     </v-chip>
                   </template>
                   <span>
-                    Update snoozed{{ getSnoozedVersion(item.raw || item).isShortened ? ` (${getSnoozedVersion(item.raw || item).fullValue})` : '' }}{{ (item.raw ? item.raw.snoozedUntil : item.snoozedUntil) ? ` until ${new Date(item.raw ? item.raw.snoozedUntil : item.snoozedUntil).toLocaleString()}` : ' indefinitely' }}
+                    Update snoozed{{ getSnoozedVersion(item).isShortened ? ` (${getSnoozedVersion(item).fullValue})` : '' }}{{ item.snoozedUntil ? ` until ${new Date(item.snoozedUntil).toLocaleString()}` : ' indefinitely' }}
                   </span>
                 </v-tooltip>
               </template>
-              <template v-else-if="item.raw ? item.raw.isCoolingDown : item.isCoolingDown">
+              <template v-else-if="item.isCoolingDown">
                 <v-tooltip bottom>
                   <template v-slot:activator="{ props }">
                     <v-chip
@@ -363,12 +363,12 @@
                     </v-chip>
                   </template>
                   <span>
-                    Update available but cooling down{{ (item.raw ? item.raw.coolingDownUntil : item.coolingDownUntil) ? ` until ${new Date(item.raw ? item.raw.coolingDownUntil : item.coolingDownUntil).toLocaleString()}` : '' }}
+                    Update available but cooling down{{ item.coolingDownUntil ? ` until ${new Date(item.coolingDownUntil).toLocaleString()}` : '' }}
                   </span>
                 </v-tooltip>
               </template>
-              <span v-else-if="!(item.raw || item).error" class="text-medium-emphasis text-body-small">Up to date</span>
-              <v-tooltip bottom v-if="(item.raw || item).error">
+              <span v-else-if="!item.error" class="text-medium-emphasis text-body-small">Up to date</span>
+              <v-tooltip bottom v-if="item.error">
                 <template v-slot:activator="{ props }">
                   <v-chip
                     label
@@ -383,14 +383,14 @@
                     Check failed
                   </v-chip>
                 </template>
-                <span>{{ (item.raw || item).error.message }}</span>
+                <span>{{ item.error.message }}</span>
               </v-tooltip>
             </template>
 
             <template #[`item.actions`]="{ item }">
               <div :class="compact ? 'compact-action-group' : 'd-inline-flex align-center justify-end flex-nowrap'">
                 <v-tooltip
-                  v-if="!compact && getSafeExternalUrl((item.raw || item).upstreamUrl)"
+                  v-if="!compact && getSafeExternalUrl(item.upstreamUrl)"
                   location="bottom"
                 >
                   <template v-slot:activator="{ props }">
@@ -399,16 +399,16 @@
                       variant="text"
                       size="small"
                       class="source-link-btn"
-                      :href="getSafeExternalUrl((item.raw || item).upstreamUrl)"
+                      :href="getSafeExternalUrl(item.upstreamUrl)"
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid="source-link-btn"
-                      :aria-label="`View source code for ${(item.raw || item).displayName || (item.raw || item).name}`"
+                      :aria-label="`View source code for ${item.displayName || item.name}`"
                       v-bind="props"
                       @click.stop
                     />
                   </template>
-                  <span>{{ getUpstreamTooltip((item.raw || item).upstreamUrl) }}</span>
+                  <span>{{ getUpstreamTooltip(item.upstreamUrl) }}</span>
                 </v-tooltip>
                 <v-menu location="bottom end">
                   <template v-slot:activator="{ props }">
@@ -418,61 +418,61 @@
                       size="small"
                       v-bind="props"
                       @click.stop
-                      :aria-label="compact ? `Actions for ${(item.raw || item).displayName || (item.raw || item).name}` : 'Actions'"
+                      :aria-label="compact ? `Actions for ${item.displayName || item.name}` : 'Actions'"
                     />
                   </template>
                   <v-list density="compact">
                     <v-list-item
-                      v-if="((item.raw ? item.raw.updateAvailable : item.updateAvailable) || (item.raw ? item.raw.isCoolingDown : item.isCoolingDown)) && canWrite"
-                      :prepend-icon="(item.raw || item).image?.upstream ? 'mdi-source-branch' : 'mdi-package-down'"
-                      :title="(item.raw || item).image?.upstream ? ((item.raw || item).isCoolingDown ? 'Override cooldown & rebuild' : 'Rebuild container') : ((item.raw || item).isCoolingDown ? 'Override cooldown & update' : 'Update container')"
+                      v-if="(item.updateAvailable || item.isCoolingDown) && canWrite"
+                      :prepend-icon="item.image?.upstream ? 'mdi-source-branch' : 'mdi-package-down'"
+                      :title="item.image?.upstream ? (item.isCoolingDown ? 'Override cooldown & rebuild' : 'Rebuild container') : (item.isCoolingDown ? 'Override cooldown & update' : 'Update container')"
                       class="text-primary"
-                      @click.stop="openUpdateDialog(item.raw || item)"
+                      @click.stop="openUpdateDialog(item)"
                     />
                     <v-list-item
-                      v-if="(item.raw ? item.raw.updateAvailable : item.updateAvailable) && canWrite"
+                      v-if="item.updateAvailable && canWrite"
                       prepend-icon="mdi-bell-sleep"
                       title="Snooze update"
-                      @click.stop="openSnoozeDialog(item.raw || item)"
+                      @click.stop="openSnoozeDialog(item)"
                     />
                     <v-list-item
-                      v-if="((item.raw ? item.raw.isSnoozed : item.isSnoozed) || (item.raw ? item.raw.snoozedVersion : item.snoozedVersion)) && canWrite"
+                      v-if="(item.isSnoozed || item.snoozedVersion) && canWrite"
                       prepend-icon="mdi-bell-ring"
                       title="Unsnooze update"
-                      @click.stop="executeUnsnooze(item.raw || item)"
+                      @click.stop="executeUnsnooze(item)"
                     />
                     <v-list-item
-                      v-if="getSafeExternalUrl((item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link))"
+                      v-if="getSafeExternalUrl(item.documentationUrl || item.link)"
                       prepend-icon="mdi-book-open-page-variant"
                       title="Documentation"
-                      :href="getSafeExternalUrl((item.raw ? item.raw.documentationUrl : item.documentationUrl) || (item.raw ? item.raw.link : item.link))"
+                      :href="getSafeExternalUrl(item.documentationUrl || item.link)"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
                     />
                     <v-list-item
-                      v-if="(item.raw ? item.raw.updateAvailable : item.updateAvailable) && getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
+                      v-if="item.updateAvailable && getSafeExternalUrl(item.result?.changelogUrl || item.changelogUrl)"
                       prepend-icon="mdi-history"
-                      :title="'Release notes (' + getNewVersion(item.raw || item) + ')'"
-                      :href="getSafeExternalUrl((item.raw ? item.raw.result?.changelogUrl : item.result?.changelogUrl) || (item.raw ? item.raw.changelogUrl : item.changelogUrl))"
+                      :title="'Release notes (' + getNewVersion(item) + ')'"
+                      :href="getSafeExternalUrl(item.result?.changelogUrl || item.changelogUrl)"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
                     />
                     <v-list-item
-                      v-else-if="getSafeExternalUrl(item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                      v-else-if="getSafeExternalUrl(item.changelogUrl)"
                       prepend-icon="mdi-history"
                       title="Changelog"
-                      :href="getSafeExternalUrl(item.raw ? item.raw.changelogUrl : item.changelogUrl)"
+                      :href="getSafeExternalUrl(item.changelogUrl)"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
                     />
                     <v-list-item
-                      v-if="getSafeExternalUrl((item.raw || item).upstreamUrl)"
+                      v-if="getSafeExternalUrl(item.upstreamUrl)"
                       prepend-icon="mdi-code-tags"
                       title="Source code"
-                      :href="getSafeExternalUrl((item.raw || item).upstreamUrl)"
+                      :href="getSafeExternalUrl(item.upstreamUrl)"
                       target="_blank"
                       rel="noopener noreferrer"
                       @click.stop
@@ -482,7 +482,7 @@
                       prepend-icon="mdi-delete"
                       title="Delete container"
                       class="text-error"
-                      @click.stop="confirmDelete(item.raw || item)"
+                      @click.stop="confirmDelete(item)"
                     />
                   </v-list>
                 </v-menu>
@@ -1453,10 +1453,7 @@ export default defineComponent({
       this.oldestFirst = false;
       this.updateQueryParams();
     },
-    
-    onRefreshAllContainers(containersRefreshed: any[]) {
-      this.containers = containersRefreshed;
-    },
+
     updateQueryParams() {
       const query: any = {};
       if (this.registrySelected) query["registry"] = this.registrySelected;
