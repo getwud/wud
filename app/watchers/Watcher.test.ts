@@ -433,7 +433,35 @@ describe('watch, watchFromCron, checkContainer, and mapContainerToContainerRepor
         const report = await watcher.watchContainer(c);
         expect(report.container.error).toEqual({ message: 'registry down' });
         expect(report.changed).toBe(false);
+        expect(report.errorChanged).toBe(true);
         expect(emitReportSpy).toHaveBeenCalledWith(report);
+    });
+
+    test.each([
+        ['first check fails', undefined, true, true],
+        ['check starts to fail', {}, true, true],
+        ['check keeps failing', { error: { message: 'old' } }, true, false],
+        ['check recovers', { error: { message: 'old' } }, false, false],
+        ['check still succeeds', {}, false, false],
+    ])('errorChanged when %s', (_, previous, failing, expected) => {
+        jest.spyOn(storeContainer, 'getContainer').mockReturnValue(
+            previous as Container | undefined,
+        );
+        jest.spyOn(storeContainer, 'insertContainer').mockImplementation(
+            (c) => c as Container,
+        );
+        jest.spyOn(storeContainer, 'updateContainer').mockImplementation(
+            (c) => c as Container,
+        );
+        const watcher = new TestWatcher();
+        watcher.log = { child: () => ({ debug: jest.fn() }) } as any;
+        const report = watcher.mapContainerToContainerReport({
+            id: 'c1',
+            name: 'app',
+            watcher: 'local',
+            ...(failing ? { error: { message: 'registry down' } } : {}),
+        } as Container);
+        expect(report.errorChanged).toBe(expected);
     });
 });
 

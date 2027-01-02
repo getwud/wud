@@ -49,6 +49,10 @@ describe('Gotify Trigger', () => {
                 failurebody:
                     'Container ${container.name} update failed: ${error}',
                 rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+                checkfailuretitle: Trigger.DEFAULT_CHECK_FAILURE_TITLE,
+                checkfailurebody: Trigger.DEFAULT_CHECK_FAILURE_BODY,
+                checkfailurebatchtitle:
+                    Trigger.DEFAULT_CHECK_FAILURE_BATCH_TITLE,
             });
         });
 
@@ -69,6 +73,10 @@ describe('Gotify Trigger', () => {
                 failurebody:
                     'Container ${container.name} update failed: ${error}',
                 rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+                checkfailuretitle: Trigger.DEFAULT_CHECK_FAILURE_TITLE,
+                checkfailurebody: Trigger.DEFAULT_CHECK_FAILURE_BODY,
+                checkfailurebatchtitle:
+                    Trigger.DEFAULT_CHECK_FAILURE_BATCH_TITLE,
             };
             delete expectedWithoutPriority.priority;
             expect(validatedConfiguration).toStrictEqual(

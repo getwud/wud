@@ -52,6 +52,9 @@ test('validateConfiguration should return validated configuration when valid', a
         failuretitle: 'Update FAILED for ${container.name}',
         failurebody: 'Container ${container.name} update failed: ${error}',
         rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+        checkfailuretitle: Trigger.DEFAULT_CHECK_FAILURE_TITLE,
+        checkfailurebody: Trigger.DEFAULT_CHECK_FAILURE_BODY,
+        checkfailurebatchtitle: Trigger.DEFAULT_CHECK_FAILURE_BATCH_TITLE,
     });
 });
 
@@ -1679,6 +1682,126 @@ describe('granular per-trigger labels (fixes #691)', () => {
             expect(Trigger.parseBooleanLabel(null)).toBeUndefined();
             expect(Trigger.parseBooleanLabel('invalid')).toBeUndefined();
         });
+    });
+
+    describe('handleCheckFailures', () => {
+        const report = (name, overrides = {}) => ({
+            changed: false,
+            errorChanged: true,
+            container: {
+                id: name,
+                name,
+                labels: {},
+                error: { message: 'HTTP 401 Unauthorized' },
+            },
+            ...overrides,
+        });
+
+        beforeEach(() => {
+            trigger.type = 'mock';
+            trigger.name = 'test';
+            trigger.configuration = {
+                ...trigger.validateConfiguration({ events: 'checkfailure' }),
+            };
+            trigger.trigger = jest.fn();
+            trigger.triggerBatch = jest.fn();
+        });
+
+        test('should notify each container which starts to fail in simple mode', async () => {
+            await trigger.handleCheckFailures([
+                report('web'),
+                report('db', { errorChanged: false }),
+            ]);
+            expect(trigger.trigger).toHaveBeenCalledTimes(1);
+            const container = trigger.trigger.mock.calls[0][0];
+            expect(trigger.renderSimpleTitle(container)).toBe(
+                'Update check FAILED for web',
+            );
+            expect(trigger.renderSimpleBody(container)).toBe(
+                'Container web could not be checked for updates: HTTP 401 Unauthorized',
+            );
+        });
+
+        test('should send a single notification in batch mode', async () => {
+            trigger.configuration.mode = 'batch';
+            await trigger.handleCheckFailures([report('web'), report('db')]);
+            expect(trigger.trigger).not.toHaveBeenCalled();
+            expect(trigger.triggerBatch).toHaveBeenCalledTimes(1);
+            const containers = trigger.triggerBatch.mock.calls[0][0];
+            expect(trigger.renderBatchTitle(containers)).toBe(
+                '2 update checks failed',
+            );
+            expect(trigger.renderBatchBody(containers)).toContain(
+                '- Container db could not be checked for updates: HTTP 401 Unauthorized',
+            );
+        });
+
+        test.each(['simple', 'batch'])(
+            'should notify at each failed check in %s mode when once is disabled',
+            async (mode) => {
+                trigger.configuration.mode = mode;
+                trigger.configuration.once = false;
+                await trigger.handleCheckFailures([
+                    report('web', { errorChanged: false }),
+                    {
+                        changed: false,
+                        errorChanged: false,
+                        container: { id: 'db', name: 'db', labels: {} },
+                    },
+                ]);
+                const notified =
+                    mode === 'batch'
+                        ? trigger.triggerBatch.mock.calls[0][0]
+                        : trigger.trigger.mock.calls.map(([c]) => c);
+                expect(notified.map(({ name }) => name)).toEqual(['web']);
+            },
+        );
+
+        test('should not notify by default', async () => {
+            trigger.configuration = trigger.validateConfiguration({});
+            await trigger.handleCheckFailures([report('web')]);
+            expect(trigger.trigger).not.toHaveBeenCalled();
+        });
+
+        test('should honor container labels', async () => {
+            const excluded = report('web');
+            excluded.container.labels = { 'wud.trigger.events': 'available' };
+            const disabled = report('db');
+            disabled.container.labels = { 'wud.trigger.mock.enabled': 'false' };
+            await trigger.handleCheckFailures([excluded, disabled]);
+            expect(trigger.trigger).not.toHaveBeenCalled();
+        });
+
+        test('should never run triggers which update containers', async () => {
+            trigger.type = 'docker';
+            await trigger.handleCheckFailures([report('web')]);
+            expect(trigger.trigger).not.toHaveBeenCalled();
+        });
+
+        test('should not throw when the notification fails', async () => {
+            trigger.trigger.mockRejectedValue(new Error('boom'));
+            await expect(
+                trigger.handleCheckFailures([report('web')]),
+            ).resolves.toBeUndefined();
+            expect(log.warn).toHaveBeenCalledWith('Error (boom)');
+        });
+
+        test.each([
+            ['simple', 'registerContainerReport', (r) => r],
+            ['batch', 'registerContainerReports', (r) => [r]],
+        ])(
+            'should be registered on init in %s mode',
+            async (mode, register, payload) => {
+                trigger.configuration.mode = mode;
+                const spy = jest.spyOn(event, register);
+                await trigger.init();
+                expect(spy).toHaveBeenCalledTimes(1);
+                await spy.mock.calls[0][0](payload(report('web')));
+                expect(
+                    mode === 'batch' ? trigger.triggerBatch : trigger.trigger,
+                ).toHaveBeenCalledTimes(1);
+            },
+        );
     });
 
     describe('handleContainerUpdateSuccess and handleContainerUpdateFailure', () => {

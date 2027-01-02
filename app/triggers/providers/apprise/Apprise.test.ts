@@ -45,6 +45,9 @@ test('validateConfiguration should return validated configuration when valid', a
         failuretitle: 'Update FAILED for ${container.name}',
         failurebody: 'Container ${container.name} update failed: ${error}',
         rollbackbody: Trigger.DEFAULT_ROLLBACK_BODY,
+        checkfailuretitle: Trigger.DEFAULT_CHECK_FAILURE_TITLE,
+        checkfailurebody: Trigger.DEFAULT_CHECK_FAILURE_BODY,
+        checkfailurebatchtitle: Trigger.DEFAULT_CHECK_FAILURE_BATCH_TITLE,
     });
 });
 
