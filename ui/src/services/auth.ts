@@ -1,7 +1,7 @@
 /**
  * Authentication service.
  */
-import { url } from "./base";
+import { apiFetch, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
 // Current logged user
@@ -15,11 +15,10 @@ async function getStrategies() {
   if (isDemoMode()) {
     return mockService.getStrategies();
   }
-  const response = await fetch(url("auth/strategies"), { credentials: "include" });
-  if (!response.ok) {
-    throw new Error(`Server returned HTTP ${response.status}`);
-  }
-  return response.json();
+  return apiFetch("auth/strategies", {
+    checkOk: true,
+    defaultError: (response) => `Server returned HTTP ${response.status}`,
+  });
 }
 
 /**
@@ -61,19 +60,16 @@ async function loginBasic(username, password) {
     return user;
   }
   const base64 = btoa(`${username}:${password}`);
-  const response = await fetch(url("auth/login"), {
+  user = await apiFetch("auth/login", {
     method: "POST",
-    credentials: "include",
     headers: {
       Authorization: `Basic ${base64}`,
-      "Content-Type": "application/json",
     },
-    body: JSON.stringify({
+    body: {
       username,
       password,
-    }),
+    },
   });
-  user = await response.json();
   return user;
 }
 
@@ -88,14 +84,10 @@ async function getOidcRedirection(name, nextPath?: string) {
     return mockService.getOidcRedirection(name, nextPath);
   }
   const query = nextPath ? `?next=${encodeURIComponent(nextPath)}` : "";
-  const response = await fetch(url(`auth/oidc/${name}/redirect${query}`), {
-    credentials: "include",
+  return apiFetch(`auth/oidc/${name}/redirect${query}`, {
+    checkOk: true,
+    defaultError: (response) => `Server returned HTTP ${response.status}`,
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || `Server returned HTTP ${response.status}`);
-  }
-  return response.json();
 }
 
 /**
@@ -107,13 +99,12 @@ async function logout() {
     user = undefined;
     return mockService.logout();
   }
-  const response = await fetch(url("auth/logout"), {
+  const result = await apiFetch("auth/logout", {
     method: "POST",
-    credentials: "include",
     redirect: "manual",
   });
   user = undefined;
-  return response.json();
+  return result;
 }
 
 /**

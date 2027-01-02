@@ -1,14 +1,53 @@
-import { url } from "./base";
+import { apiFetch, ProviderIconItem, resolveProviderIcon, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
-let triggersCache: any[] = [];
+const DEFAULT_TRIGGER_ICON = "mdi-bell-ring";
+
+const TRIGGER_PROVIDER_ICONS: Record<string, string> = {
+  amqp: "simple-icons:rabbitmq",
+  apprise: "selfhst:apprise",
+  bark: "mdi:cellphone-sound",
+  command: "mdi:console-line",
+  discord: "logos:discord-icon",
+  docker: "logos:docker-icon",
+  dockercompose: "logos:docker-icon",
+  "docker-compose": "logos:docker-icon",
+  githubactions: "logos:github-actions",
+  gitlabci: "logos:gitlab",
+  gotify: "selfhst:gotify",
+  homeassistant: "selfhst:home-assistant",
+  "homeassistant-mqtt": "selfhst:home-assistant",
+  http: "mdi:webhook",
+  ifttt: "simple-icons:ifttt",
+  kafka: "logos:kafka-icon",
+  matrix: "simple-icons:matrix",
+  mattermost: "logos:mattermost-icon",
+  mqtt: "selfhst:mqtt",
+  nats: "logos:nats-icon",
+  nomad: "logos:nomad-icon",
+  ntfy: "selfhst:ntfy",
+  opsgenie: "logos:opsgenie",
+  pagerduty: "logos:pagerduty-icon",
+  prowl: "mdi:bell-badge-outline",
+  pushover: "selfhst:pushover",
+  rocketchat: "simple-icons:rocketdotchat",
+  signal: "logos:signal",
+  slack: "logos:slack-icon",
+  smtp: "mdi:email-fast-outline",
+  telegram: "logos:telegram",
+  uptimekuma: "selfhst:uptime-kuma",
+  whatsapp: "logos:whatsapp-icon",
+  zulip: "logos:zulip-icon",
+};
+
+let triggersCache: ProviderIconItem[] = [];
 
 /**
  * Get trigger component icon.
  * @returns {string}
  */
 function getTriggerIcon(): string {
-  return "mdi-bell-ring";
+  return DEFAULT_TRIGGER_ICON;
 }
 
 /**
@@ -17,98 +56,12 @@ function getTriggerIcon(): string {
  * @param triggerItem
  * @returns {string}
  */
-function getTriggerProviderIcon(provider: string, triggerItem?: any): string {
-  if (triggerItem?.configuration?.icon) {
-    return triggerItem.configuration.icon;
-  }
-
-  if (provider && triggersCache && triggersCache.length > 0) {
-    const cached = triggersCache.find(
-      (t: any) =>
-        t &&
-        (t.id === provider || `${t.type}.${t.name}` === provider) &&
-        t.configuration?.icon
-    );
-    if (cached) {
-      return cached.configuration.icon;
-    }
-  }
-
-  const defaultIcon = "mdi-bell-ring";
-  if (!provider) {
-    return defaultIcon;
-  }
-
-  const key = provider.split(".")[0].toLowerCase();
-  switch (key) {
-    case "amqp":
-      return "simple-icons:rabbitmq";
-    case "apprise":
-      return "selfhst:apprise";
-    case "bark":
-      return "mdi:cellphone-sound";
-    case "command":
-      return "mdi:console-line";
-    case "discord":
-      return "logos:discord-icon";
-    case "docker":
-    case "dockercompose":
-    case "docker-compose":
-      return "logos:docker-icon";
-    case "githubactions":
-      return "logos:github-actions";
-    case "gitlabci":
-      return "logos:gitlab";
-    case "gotify":
-      return "selfhst:gotify";
-    case "homeassistant":
-    case "homeassistant-mqtt":
-      return "selfhst:home-assistant";
-    case "http":
-      return "mdi:webhook";
-    case "ifttt":
-      return "simple-icons:ifttt";
-    case "kafka":
-      return "logos:kafka-icon";
-    case "matrix":
-      return "simple-icons:matrix";
-    case "mattermost":
-      return "logos:mattermost-icon";
-    case "mqtt":
-      return "selfhst:mqtt";
-    case "nats":
-      return "logos:nats-icon";
-    case "nomad":
-      return "logos:nomad-icon";
-    case "ntfy":
-      return "selfhst:ntfy";
-    case "opsgenie":
-      return "logos:opsgenie";
-    case "pagerduty":
-      return "logos:pagerduty-icon";
-    case "prowl":
-      return "mdi:bell-badge-outline";
-    case "pushover":
-      return "selfhst:pushover";
-    case "rocketchat":
-      return "simple-icons:rocketdotchat";
-    case "signal":
-      return "logos:signal";
-    case "slack":
-      return "logos:slack-icon";
-    case "smtp":
-      return "mdi:email-fast-outline";
-    case "telegram":
-      return "logos:telegram";
-    case "uptimekuma":
-      return "selfhst:uptime-kuma";
-    case "whatsapp":
-      return "logos:whatsapp-icon";
-    case "zulip":
-      return "logos:zulip-icon";
-    default:
-      return defaultIcon;
-  }
+function getTriggerProviderIcon(provider: string, triggerItem?: ProviderIconItem): string {
+  return resolveProviderIcon(provider, TRIGGER_PROVIDER_ICONS, DEFAULT_TRIGGER_ICON, {
+    item: triggerItem,
+    cache: triggersCache,
+    caseInsensitive: true,
+  });
 }
 
 /**
@@ -116,13 +69,9 @@ function getTriggerProviderIcon(provider: string, triggerItem?: any): string {
  * @returns {Promise<any>}
  */
 async function getAllTriggers(): Promise<any> {
-  let data: any;
-  if (isDemoMode()) {
-    data = await mockService.getAllTriggers();
-  } else {
-    const response = await fetch(url("api/triggers"), { credentials: "include" });
-    data = await response.json();
-  }
+  const data = isDemoMode()
+    ? await mockService.getAllTriggers()
+    : await apiFetch("api/triggers");
 
   if (Array.isArray(data)) {
     const triggers = data.map((trigger: any) => ({

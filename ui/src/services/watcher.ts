@@ -1,4 +1,4 @@
-import { url } from "./base";
+import { apiFetch } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
 function getWatcherIcon() {
@@ -9,8 +9,7 @@ async function getAllWatchers() {
   if (isDemoMode()) {
     return mockService.getAllWatchers();
   }
-  const response = await fetch(url("api/watchers"), { credentials: "include" });
-  return response.json();
+  return apiFetch("api/watchers");
 }
 
 export { getWatcherIcon, getAllWatchers };

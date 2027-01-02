@@ -1,4 +1,4 @@
-import { url } from "./base";
+import { apiFetch, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
 
 function getContainerIcon() {
@@ -9,19 +9,14 @@ async function getAllContainers() {
   if (isDemoMode()) {
     return mockService.getAllContainers();
   }
-  const response = await fetch(url("api/containers"), { credentials: "include" });
-  return response.json();
+  return apiFetch("api/containers");
 }
 
 async function refreshAllContainers() {
   if (isDemoMode()) {
     return mockService.refreshAllContainers();
   }
-  const response = await fetch(url("api/containers/watch?async=true"), {
-    method: "POST",
-    credentials: "include",
-  });
-  return response.json();
+  return apiFetch("api/containers/watch?async=true", { method: "POST" });
 }
 
 async function refreshContainer(containerId) {
@@ -49,8 +44,7 @@ async function getContainerTriggers(containerId) {
   if (isDemoMode()) {
     return mockService.getContainerTriggers(containerId);
   }
-  const response = await fetch(url(`api/containers/${containerId}/triggers`), { credentials: "include" });
-  return response.json();
+  return apiFetch(`api/containers/${containerId}/triggers`);
 }
 
 async function runTrigger({
@@ -68,20 +62,15 @@ async function runTrigger({
     return mockService.runContainerTrigger({ containerId, triggerType, triggerName, overrideCooldown });
   }
   const query = overrideCooldown ? "?overrideCooldown=true" : "";
-  const response = await fetch(
-    url(`api/containers/${containerId}/triggers/${triggerType}/${triggerName}${query}`),
+  return apiFetch(
+    `api/containers/${containerId}/triggers/${triggerType}/${triggerName}${query}`,
     {
       method: "POST",
-      credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: overrideCooldown !== undefined ? JSON.stringify({ overrideCooldown }) : undefined,
+      body: overrideCooldown !== undefined ? { overrideCooldown } : undefined,
+      checkOk: true,
     },
   );
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.message || response.statusText);
-  }
-  return response.json();
 }
 
 async function runTriggerBatch({
@@ -98,20 +87,14 @@ async function runTriggerBatch({
   if (isDemoMode()) {
     return mockService.runContainerTriggerBatch({ containerIds, triggerType, triggerName, overrideCooldown });
   }
-  const response = await fetch(url(`api/containers/triggers/${triggerType}/${triggerName}`), {
+  return apiFetch(`api/containers/triggers/${triggerType}/${triggerName}`, {
     method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+    body: {
       containers: containerIds,
       ...(overrideCooldown !== undefined ? { overrideCooldown } : {}),
-    }),
+    },
+    checkOk: true,
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.message || response.statusText);
-  }
-  return response.json();
 }
 
 async function snoozeContainer(
@@ -121,32 +104,21 @@ async function snoozeContainer(
   if (isDemoMode()) {
     return mockService.snoozeContainer(containerId, { version, until });
   }
-  const response = await fetch(url(`api/containers/${containerId}/snooze`), {
+  return apiFetch(`api/containers/${containerId}/snooze`, {
     method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ version, until }),
+    body: { version, until },
+    checkOk: true,
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.message || response.statusText);
-  }
-  return response.json();
 }
 
 async function unsnoozeContainer(containerId: string) {
   if (isDemoMode()) {
     return mockService.unsnoozeContainer(containerId);
   }
-  const response = await fetch(url(`api/containers/${containerId}/snooze`), {
+  return apiFetch(`api/containers/${containerId}/snooze`, {
     method: "DELETE",
-    credentials: "include",
+    checkOk: true,
   });
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.message || response.statusText);
-  }
-  return response.json();
 }
 
 export {

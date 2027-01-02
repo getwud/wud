@@ -1,4 +1,4 @@
-import { url } from './base';
+import { apiFetch } from './base';
 import { ThemePreference } from './theme';
 import { isDemoMode, mockService } from './mock';
 
@@ -24,11 +24,10 @@ export async function listUsers(): Promise<UserItem[]> {
   if (isDemoMode()) {
     return mockService.listUsers();
   }
-  const response = await fetch(url('api/users'), { credentials: 'include' });
-  if (!response.ok) {
-    throw new Error(`Failed to load users: ${response.statusText}`);
-  }
-  return response.json();
+  return apiFetch<UserItem[]>('api/users', {
+    checkOk: true,
+    defaultError: (response) => `Failed to load users: ${response.statusText}`,
+  });
 }
 
 export async function createUser(data: {
@@ -39,17 +38,12 @@ export async function createUser(data: {
   if (isDemoMode()) {
     return mockService.createUser(data);
   }
-  const response = await fetch(url('api/users'), {
+  return apiFetch<UserItem>('api/users', {
     method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    body: data,
+    checkOk: true,
+    defaultError: 'Failed to create user',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to create user');
-  }
-  return response.json();
 }
 
 export async function updateUser(
@@ -59,17 +53,12 @@ export async function updateUser(
   if (isDemoMode()) {
     return mockService.updateUser(id, data);
   }
-  const response = await fetch(url(`api/users/${id}`), {
+  return apiFetch<UserItem>(`api/users/${id}`, {
     method: 'PUT',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    body: data,
+    checkOk: true,
+    defaultError: 'Failed to update user',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to update user');
-  }
-  return response.json();
 }
 
 export async function revokeUserTokens(
@@ -78,29 +67,23 @@ export async function revokeUserTokens(
   if (isDemoMode()) {
     return mockService.revokeUserTokens(id);
   }
-  const response = await fetch(url(`api/users/${id}/tokens`), {
+  return apiFetch<{ message: string; revokedCount: number }>(`api/users/${id}/tokens`, {
     method: 'DELETE',
-    credentials: 'include',
+    checkOk: true,
+    defaultError: 'Failed to revoke user API tokens',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to revoke user API tokens');
-  }
-  return response.json();
 }
 
 export async function deleteUser(id: string): Promise<void> {
   if (isDemoMode()) {
     return mockService.deleteUser(id);
   }
-  const response = await fetch(url(`api/users/${id}`), {
+  return apiFetch<void>(`api/users/${id}`, {
     method: 'DELETE',
-    credentials: 'include',
+    checkOk: true,
+    parseJson: false,
+    defaultError: 'Failed to delete user',
   });
-  if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
-    throw new Error(errorBody?.error || 'Failed to delete user');
-  }
 }
 
 export function getUserIcon(): string {

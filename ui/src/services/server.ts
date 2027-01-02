@@ -1,4 +1,4 @@
-import { url } from "./base";
+import { apiFetch } from "./base";
 import { isDemoMode, mockService } from "./mock";
 import { ItemsPerPageValue } from "./user";
 
@@ -31,8 +31,7 @@ async function getServer(): Promise<ServerInfo> {
   if (isDemoMode()) {
     return mockService.getServer();
   }
-  const response = await fetch(url("api/server"), { credentials: "include" });
-  return response.json();
+  return apiFetch<ServerInfo>("api/server");
 }
 
 export { getServerIcon, getServer };
