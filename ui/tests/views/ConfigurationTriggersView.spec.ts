@@ -1,6 +1,7 @@
 import { mount } from "@vue/test-utils";
 import ConfigurationTriggersView from "@/views/ConfigurationTriggersView.vue";
 import ConfigurationResourceView from "@/components/ConfigurationResourceView.vue";
+import { setCurrentUser } from "@/composables/useCurrentUser";
 import * as triggerService from "@/services/trigger";
 import * as authService from "@/services/auth";
 
@@ -71,10 +72,10 @@ describe("ConfigurationTriggersView.vue", () => {
   });
 
   it("disables trigger testing for non-simulatable action triggers and read-only users", async () => {
+    setCurrentUser({ id: "u1", username: "admin", role: "admin", provider: "local" });
     const wrapper = mount(ConfigurationTriggersView);
     await wrapper.setData({
       triggers: mockTriggers,
-      currentUser: { role: "admin" },
     });
 
     const resourceView = wrapper.findComponent(ConfigurationResourceView);
@@ -95,7 +96,7 @@ describe("ConfigurationTriggersView.vue", () => {
     expect(wrapper.text()).toContain("Test this trigger");
 
     // Read-only user cannot test notification trigger
-    await wrapper.setData({ currentUser: { role: "ro" } });
+    setCurrentUser({ id: "u2", username: "viewer", role: "ro", provider: "local" });
     await wrapper.vm.$nextTick();
     expect(wrapper.vm.canTestSelectedTrigger).toBe(false);
     expect(wrapper.findComponent({ name: "TriggerTestDialog" }).exists()).toBe(false);

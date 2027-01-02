@@ -1,6 +1,13 @@
 import { config } from '@vue/test-utils';
 import { createVuetify } from 'vuetify';
 
+// Reset shared current-user state after each test using a dynamic import so
+// test-file vi.mock('@/services/auth', ...) declarations are applied first.
+afterEach(async () => {
+  const { resetCurrentUserState } = await import('@/composables/useCurrentUser');
+  resetCurrentUserState();
+});
+
 // JSDOM's built-in matchMedia does not react to window.innerWidth changes.
 // Vuetify 4's useDisplay/useBreakpoints evaluates `(min-width: Xpx)` via
 // window.matchMedia, so keep matchMedia synchronized with window.innerWidth.

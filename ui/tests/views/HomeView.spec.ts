@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils';
 import HomeView from '@/views/HomeView.vue';
+import { setCurrentUser } from '@/composables/useCurrentUser';
 import { getAllContainers } from '@/services/container';
 
 // Mock services
@@ -42,8 +43,8 @@ describe('HomeView', () => {
     });
     
     // Simulate data loaded from beforeRouteEnter
+    setCurrentUser({ id: 'u1', username: 'admin', role: 'admin', provider: 'local' });
     await wrapper.setData({
-      currentUser: { username: 'admin', role: 'admin' },
       containersCount: 2,
       containersToUpdateCount: 1,
       triggersCount: 1,
@@ -124,9 +125,8 @@ describe('HomeView', () => {
   });
 
   it('hides configuration route links for non-admin users while keeping counts', async () => {
-      await wrapper.setData({
-        currentUser: { username: 'viewer', role: 'ro' },
-      });
+      setCurrentUser({ id: 'u2', username: 'viewer', role: 'ro', provider: 'local' });
+      await wrapper.vm.$nextTick();
       const links = wrapper.findAll('.v-btn-stub');
       const paths = links.map(w => w.attributes('data-to')).filter(Boolean);
 

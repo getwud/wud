@@ -1,14 +1,20 @@
 import { computed, getCurrentInstance, ref } from "vue";
+import {
+  currentUserRef,
+  resetCurrentUserState,
+  setCurrentUser,
+} from "@/composables/useCurrentUser";
 import { updatePreferences } from "@/services/profile";
 import { getServer, ServerConfiguration } from "@/services/server";
-import { ItemsPerPageValue, UserItem } from "@/services/user";
+import { ItemsPerPageValue } from "@/services/user";
 
 export const VALID_ITEMS_PER_PAGE = [10, 25, 50, 100, -1] as const;
 const DEFAULT_ITEMS_PER_PAGE: ItemsPerPageValue = 10;
 
 const serverConfigRef = ref<ServerConfiguration | null>(null);
-const currentUserRef = ref<UserItem | null>(null);
 let serverConfigPromise: Promise<ServerConfiguration | null> | null = null;
+
+export { setCurrentUser };
 
 /**
  * Type guard verifying that a value is a supported items-per-page option.
@@ -25,13 +31,6 @@ export function isValidItemsPerPage(val: unknown): val is ItemsPerPageValue {
  */
 export function setServerConfig(config: ServerConfiguration | null): void {
   serverConfigRef.value = config;
-}
-
-/**
- * Set the shared authenticated user state used for user-level table pagination preference.
- */
-export function setCurrentUser(user: UserItem | null): void {
-  currentUserRef.value = user;
 }
 
 /**
@@ -62,7 +61,7 @@ export async function ensureServerConfig(): Promise<ServerConfiguration | null> 
  */
 export function resetItemsPerPageState(): void {
   serverConfigRef.value = null;
-  currentUserRef.value = null;
+  resetCurrentUserState();
   serverConfigPromise = null;
 }
 

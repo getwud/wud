@@ -100,7 +100,8 @@ describe('ContainersView', () => {
 
       expect(wrapper.vm.headers.find(({ key }) => key === 'displayName').cellProps.class).toBe('compact-summary-cell');
 
-      await wrapper.setData({ groupByLabel: 'app', currentUser: { role: 'ro' } });
+      setCurrentUser({ id: 'u-ro', username: 'viewer', role: 'ro', provider: 'local' });
+      await wrapper.setData({ groupByLabel: 'app' });
       expect(wrapper.vm.headers.map(({ key }) => key)).toEqual([
         'data-table-group', 'displayName', 'actions',
       ]);

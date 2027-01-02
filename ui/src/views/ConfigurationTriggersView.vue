@@ -65,9 +65,8 @@
 import ConfigurationResourceView from "@/components/ConfigurationResourceView.vue";
 import IconRenderer from "@/components/IconRenderer.vue";
 import TriggerTestDialog from "@/components/TriggerTestDialog.vue";
-import { getUser } from "@/services/auth";
+import { useCurrentUser } from "@/composables/useCurrentUser";
 import { getAllTriggers, getTriggerIcon, getTriggerProviderIcon } from "@/services/trigger";
-import type { UserItem } from "@/services/user";
 import {
   loadConfigurationRoute,
   sortConfigurationItems,
@@ -94,29 +93,25 @@ export default defineComponent({
     TriggerTestDialog,
   },
 
+  setup() {
+    const { currentUser, canWrite, ensureCurrentUser } = useCurrentUser();
+    return { currentUser, canWrite, ensureCurrentUser };
+  },
+
   data() {
     return {
       triggers: [] as TriggerResourceItem[],
       selectedTrigger: null as TriggerResourceItem | null,
       testDialogOpen: false,
       isLoading: false,
-      currentUser: null as Pick<UserItem, "role"> | null,
     };
   },
 
   async mounted() {
-    try {
-      this.currentUser = await getUser();
-    } catch {
-      // ignore
-    }
+    await this.ensureCurrentUser();
   },
 
   computed: {
-    canWrite(): boolean {
-      if (!this.currentUser) return true;
-      return this.currentUser.role === "admin" || this.currentUser.role === "rw";
-    },
     canTestSelectedTrigger(): boolean {
       return this.canWrite && Boolean(this.selectedTrigger?.supportsSimulation);
     },
