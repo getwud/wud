@@ -1,16 +1,13 @@
 import { apiFetch } from './base';
 import { isDemoMode, mockService } from './mock';
-import { UserItem, UserPreferences } from './user';
+import type {
+  ApiToken as ApiTokenItem,
+  CreateTokenPayload,
+  User as UserItem,
+  UserPreferences,
+} from '@/types';
 
-export interface ApiTokenItem {
-  id: string;
-  userId: string;
-  name: string;
-  scopes: ('read' | 'write')[];
-  expiresAt?: string | null;
-  createdAt?: string | null;
-  lastUsedAt?: string | null;
-}
+export type { ApiTokenItem };
 
 export async function getProfile(): Promise<UserItem> {
   if (isDemoMode()) {
@@ -80,11 +77,9 @@ export async function listTokens(): Promise<ApiTokenItem[]> {
   });
 }
 
-export async function createToken(data: {
-  name: string;
-  scopes: ('read' | 'write')[];
-  expiresAt?: string | null;
-}): Promise<{ token: ApiTokenItem; rawSecret: string }> {
+export async function createToken(
+  data: CreateTokenPayload,
+): Promise<{ token: ApiTokenItem; rawSecret: string }> {
   if (isDemoMode()) {
     return mockService.createToken(data);
   }

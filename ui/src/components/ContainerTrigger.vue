@@ -49,6 +49,7 @@
 <script lang="ts">
 import IconRenderer from "@/components/IconRenderer.vue";
 import { runTrigger } from "@/services/container";
+import { getErrorMessage } from "@/utils/error";
 import { getTriggerProviderIcon } from "@/services/trigger";
 import { useCurrentUser } from "@/composables/useCurrentUser";
 import { defineComponent } from "vue";
@@ -111,10 +112,10 @@ export default defineComponent({
             : {}),
         });
         this.$eventBus?.emit("notify", "Trigger executed with success");
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.$eventBus?.emit(
           "notify",
-          `Trigger executed with error (${err.message})`,
+          `Trigger executed with error (${getErrorMessage(err)})`,
           "error",
         );
       } finally {

@@ -1,27 +1,17 @@
 import type { NavigationGuardNext } from "vue-router";
+import type {
+  ConfigurationParam,
+  ConfigurationResource as ConfigurationResourceItem,
+  ConfigurationRouteVm,
+  TriggerResource as TriggerResourceItem,
+} from "@/types";
 
-export interface ConfigurationParam {
-  key: string;
-  value: unknown;
-}
-
-export interface ConfigurationResourceItem {
-  id?: string;
-  type?: string;
-  name?: string;
-  icon?: string;
-  configuration?: Record<string, unknown>;
-}
-
-export interface TriggerResourceItem extends ConfigurationResourceItem {
-  supportsSimulation?: boolean;
-}
-
-export interface ConfigurationRouteVm {
-  $eventBus?: {
-    emit: (event: string, ...args: unknown[]) => void;
-  };
-}
+export type {
+  ConfigurationParam,
+  ConfigurationResourceItem,
+  ConfigurationRouteVm,
+  TriggerResourceItem,
+};
 
 export function sortConfigurationItems<T extends ConfigurationResourceItem>(
   items: T[],

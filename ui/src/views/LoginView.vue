@@ -60,11 +60,19 @@
 
 <script lang="ts">
 import { inject, defineComponent } from "vue";
+import type { NavigationGuardNext, RouteLocationNormalized } from "vue-router";
 import { getOidcRedirection, getStrategies, redirectTo } from "@/services/auth";
 import { isDemoMode } from "@/services/mock";
+import { getErrorMessage } from "@/utils/error";
+import type { AuthStrategy, EventBus } from "@/types";
 import LoginBasic from "@/components/LoginBasic.vue";
 import LoginOidc from "@/components/LoginOidc.vue";
 import logo from "@/assets/wud-logo.svg";
+
+interface LoginViewRouteVm {
+  strategies: AuthStrategy[];
+  eventBus?: EventBus;
+}
 
 /**
  * Is strategy supported for Web UI usage?
@@ -81,7 +89,7 @@ export default defineComponent({
     LoginOidc,
   },
   setup() {
-    const eventBus = inject("eventBus") as any;
+    const eventBus = inject<EventBus>("eventBus");
     return {
       eventBus,
     };
@@ -89,7 +97,7 @@ export default defineComponent({
   data() {
     return {
       logo,
-      strategies: [] as any[],
+      strategies: [] as AuthStrategy[],
       strategySelected: 0,
     };
   },
@@ -115,7 +123,7 @@ export default defineComponent({
     /**
      * Format display label for strategy tab.
      */
-    formatStrategyName(strategy: any) {
+    formatStrategyName(strategy: AuthStrategy) {
       if (strategy.type === "basic") {
         return strategy.name === "Login" ? "Credentials" : strategy.name;
       }
@@ -141,7 +149,11 @@ export default defineComponent({
    * @param next
    * @returns {Promise<void>}
    */
-  async beforeRouteEnter(to: any, from: any, next: any) {
+  async beforeRouteEnter(
+    to: RouteLocationNormalized,
+    _from: RouteLocationNormalized,
+    next: NavigationGuardNext,
+  ) {
     // In demo mode we normally redirect away from the login page, but allow
     // access when capturing screenshots by passing `screenshots=true` in the
     // query (e.g. #/login?screenshots=true).
@@ -152,7 +164,7 @@ export default defineComponent({
       const strategies = await getStrategies();
 
       // If anonymous auth is enabled then no need to login => go home
-      if (strategies.find((strategy: any) => strategy.type === "anonymous")) {
+      if (strategies.find((strategy) => strategy.type === "anonymous")) {
         return next("/");
       }
 
@@ -167,7 +179,7 @@ export default defineComponent({
       const oidcWithExplicitRedirect =
         !hasError &&
         supported.find(
-          (strategy: any) => strategy.type === "oidc" && strategy.redirect,
+          (strategy) => strategy.type === "oidc" && strategy.redirect,
         );
       const isOnlyOidc =
         !hasError && supported.length === 1 && supported[0].type === "oidc";
@@ -189,15 +201,16 @@ export default defineComponent({
         );
       }
 
-      next(async (vm: any) => {
-        vm.strategies = supported;
+      next(async (vm) => {
+        (vm as unknown as LoginViewRouteVm).strategies = supported;
       });
-    } catch (e: any) {
-      next((vm: any) => {
-        if (vm.eventBus) {
-          vm.eventBus.emit(
+    } catch (e: unknown) {
+      next((vm) => {
+        const loginVm = vm as unknown as LoginViewRouteVm;
+        if (loginVm.eventBus) {
+          loginVm.eventBus.emit(
             "notify",
-            `Error when trying to get the authentication strategies (${e.message})`,
+            `Error when trying to get the authentication strategies (${getErrorMessage(e)})`,
             "error",
           );
         }

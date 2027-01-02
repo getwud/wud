@@ -219,44 +219,9 @@ import ContainerTriggers from "@/components/ContainerTriggers.vue";
 import ContainerUpdate from "@/components/ContainerUpdate.vue";
 import IconRenderer from "@/components/IconRenderer.vue";
 import { getSafeExternalUrl, getUpstreamTooltip } from "@/services/url";
+import type { Container } from "@/types";
 
-export interface ContainerDetailDrawerItem {
-  id: string;
-  name?: string;
-  displayName?: string;
-  displayIcon?: string;
-  watcher?: string;
-  stack?: string;
-  upstreamUrl?: string;
-  changelogUrl?: string;
-  documentationUrl?: string;
-  link?: string;
-  updateAvailable?: boolean;
-  isCoolingDown?: boolean;
-  coolingDownUntil?: number;
-  isSnoozed?: boolean;
-  snoozedVersion?: string;
-  snoozedUntil?: number;
-  updateKind?: Record<string, unknown>;
-  result?: {
-    changelogUrl?: string;
-    [key: string]: unknown;
-  };
-  image?: {
-    registry?: {
-      name?: string;
-    };
-    tag?: {
-      semver?: boolean;
-    };
-    upstream?: Record<string, unknown>;
-    [key: string]: unknown;
-  };
-  error?: {
-    message: string;
-  };
-  [key: string]: unknown;
-}
+export type ContainerDetailDrawerItem = Container;
 
 export default defineComponent({
   name: "ContainerDetailDrawer",

@@ -3,19 +3,24 @@
  */
 import { apiFetch, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
+import type {
+  AuthStrategy,
+  LogoutResult,
+  OidcRedirectResult,
+  User,
+} from "@/types";
 
 // Current logged user
-let user = undefined;
+let user: User | undefined = undefined;
 
 /**
  * Get auth strategies.
- * @returns {Promise<any>}
  */
-async function getStrategies() {
+async function getStrategies(): Promise<AuthStrategy[]> {
   if (isDemoMode()) {
     return mockService.getStrategies();
   }
-  return apiFetch("auth/strategies", {
+  return apiFetch<AuthStrategy[]>("auth/strategies", {
     checkOk: true,
     defaultError: (response) => `Server returned HTTP ${response.status}`,
   });
@@ -23,9 +28,8 @@ async function getStrategies() {
 
 /**
  * Get current user.
- * @returns {Promise<*>}
  */
-async function getUser() {
+async function getUser(): Promise<User | undefined> {
   if (isDemoMode()) {
     user = await mockService.getUser();
     return user;
@@ -36,13 +40,13 @@ async function getUser() {
       credentials: "include",
     });
     if (response.ok) {
-      user = await response.json();
+      user = (await response.json()) as User;
       return user;
     } else {
       user = undefined;
       return undefined;
     }
-  } catch (e) {
+  } catch {
     user = undefined;
     return undefined;
   }
@@ -50,17 +54,14 @@ async function getUser() {
 
 /**
  * Perform auth Basic.
- * @param username
- * @param password
- * @returns {Promise<*>}
  */
-async function loginBasic(username, password) {
+async function loginBasic(username: string, password: string): Promise<User> {
   if (isDemoMode()) {
     user = await mockService.loginBasic(username, password);
     return user;
   }
   const base64 = btoa(`${username}:${password}`);
-  user = await apiFetch("auth/login", {
+  user = await apiFetch<User>("auth/login", {
     method: "POST",
     headers: {
       Authorization: `Basic ${base64}`,
@@ -75,16 +76,16 @@ async function loginBasic(username, password) {
 
 /**
  * Get Oidc redirection url.
- * @param name
- * @param nextPath
- * @returns {Promise<*>}
  */
-async function getOidcRedirection(name, nextPath?: string) {
+async function getOidcRedirection(
+  name: string,
+  nextPath?: string,
+): Promise<OidcRedirectResult> {
   if (isDemoMode()) {
     return mockService.getOidcRedirection(name, nextPath);
   }
   const query = nextPath ? `?next=${encodeURIComponent(nextPath)}` : "";
-  return apiFetch(`auth/oidc/${name}/redirect${query}`, {
+  return apiFetch<OidcRedirectResult>(`auth/oidc/${name}/redirect${query}`, {
     checkOk: true,
     defaultError: (response) => `Server returned HTTP ${response.status}`,
   });
@@ -92,14 +93,13 @@ async function getOidcRedirection(name, nextPath?: string) {
 
 /**
  * Logout current user.
- * @returns {Promise<any>}
  */
-async function logout() {
+async function logout(): Promise<LogoutResult> {
   if (isDemoMode()) {
     user = undefined;
     return mockService.logout();
   }
-  const result = await apiFetch("auth/logout", {
+  const result = await apiFetch<LogoutResult>("auth/logout", {
     method: "POST",
     redirect: "manual",
   });

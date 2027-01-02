@@ -30,6 +30,7 @@
 
 <script lang="ts">
 import { getOidcRedirection, redirectTo } from "@/services/auth";
+import { getErrorMessage } from "@/utils/error";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -67,11 +68,11 @@ export default defineComponent({
             redirection?.error || "Invalid redirection response from server",
           );
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         this.loading = false;
         this.$eventBus?.emit(
           "notify",
-          `Unable to connect to OIDC provider (${e.message})`,
+          `Unable to connect to OIDC provider (${getErrorMessage(e)})`,
           "error",
         );
       }

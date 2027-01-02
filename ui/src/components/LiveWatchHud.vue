@@ -25,10 +25,16 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { eventService } from '../services/event';
+import type {
+  Container,
+  WatchProgressEvent,
+  WatchStartEvent,
+  WatchStopEvent,
+} from '@/types';
 
 const isVisible = ref(false);
 const watchers = ref<Record<string, { processed: number; total: number; active: boolean }>>({});
-const currentContainer = ref<any>(null);
+const currentContainer = ref<Container | null>(null);
 const currentWatcher = ref<string>('');
 
 let autoCloseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -81,7 +87,7 @@ const resetInactivityTimer = () => {
   }, 15000);
 };
 
-const onWatchStart = (data: any) => {
+const onWatchStart = (data: WatchStartEvent) => {
   isVisible.value = true;
   resetInactivityTimer();
   clearAutoCloseTimer();
@@ -94,7 +100,7 @@ const onWatchStart = (data: any) => {
   }
 };
 
-const onWatchProgress = (data: any) => {
+const onWatchProgress = (data: WatchProgressEvent) => {
   if (!isVisible.value) {
     isVisible.value = true;
   }
@@ -113,15 +119,15 @@ const onWatchProgress = (data: any) => {
       active: !isFinished,
     };
   }
-  currentContainer.value = data.container;
-  currentWatcher.value = data.watcher;
+  currentContainer.value = data.container ?? null;
+  currentWatcher.value = data.watcher ?? '';
 
   if (allFinished.value) {
     scheduleAutoClose();
   }
 };
 
-const onWatchStop = (data: any) => {
+const onWatchStop = (data: WatchStopEvent) => {
   if (data.watcher && watchers.value[data.watcher]) {
     watchers.value[data.watcher].processed = data.processed;
     watchers.value[data.watcher].total = data.total;

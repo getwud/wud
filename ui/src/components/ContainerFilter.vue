@@ -192,6 +192,7 @@
 
 <script lang="ts">
 import { refreshAllContainers } from "@/services/container";
+import { getErrorMessage } from "@/utils/error";
 import { defineComponent, useId, type PropType } from "vue";
 
 export default defineComponent({
@@ -352,10 +353,10 @@ export default defineComponent({
         await refreshAllContainers();
         this.$eventBus.emit("notify", "Watch started. Live updates enabled.");
         // we no longer emit refresh-all-containers because updates come via SSE
-      } catch (e: any) {
+      } catch (e: unknown) {
         this.$eventBus.emit(
           "notify",
-          `Error when trying to refresh all containers (${e.message})`,
+          `Error when trying to refresh all containers (${getErrorMessage(e)})`,
           "error",
         );
       } finally {

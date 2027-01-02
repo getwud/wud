@@ -144,42 +144,9 @@ import {
   formatNewVersion,
   VersionFilters,
 } from "@/services/version";
+import type { Container, ContainerTriggerItem } from "@/types";
 
-interface ContainerTriggerItem {
-  id?: string;
-  type: string;
-  name: string;
-  configuration?: Record<string, unknown>;
-  supportsBatch?: boolean;
-}
-
-interface BatchContainer {
-  id: string;
-  name?: string;
-  displayName?: string;
-  displayIcon?: string;
-  stack?: string;
-  image?: {
-    name?: string;
-    path?: string;
-    tag?: { value?: string };
-    version?: string;
-    created?: string;
-    upstream?: unknown;
-  };
-  updateKind?: {
-    kind?: string;
-    localValue?: string;
-    remoteValue?: string;
-    semverDiff?: string;
-  };
-  result?: {
-    created?: string;
-    tag?: string;
-    version?: string;
-    digest?: string;
-  };
-}
+type BatchContainer = Container;
 
 export default defineComponent({
   name: "ContainerBatchUpdateDialog",

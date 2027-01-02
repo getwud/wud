@@ -589,7 +589,22 @@ import {
   applyParsedFilterQuery,
   parseFilterQuery,
   useContainerFilters,
+  type ContainerFilterQueryState,
 } from "@/composables/useContainerFilters";
+import { getErrorMessage } from "@/utils/error";
+import type { Container, ContainerReportEvent, EventBus } from "@/types";
+
+type ContainerRowWrapper = { raw?: Container };
+type ContainerRowClickArg =
+  | { item?: ContainerRowWrapper | Container }
+  | Container
+  | null
+  | undefined;
+
+interface ContainersRouteVm extends Partial<ContainerFilterQueryState> {
+  containers: Container[];
+  $eventBus: EventBus;
+}
 
 export default defineComponent({
   components: {
@@ -607,7 +622,7 @@ export default defineComponent({
     const { mainRect } = useLayout();
     const { itemsPerPage } = useItemsPerPage();
     const { currentUser, canWrite, ensureCurrentUser } = useCurrentUser();
-    const containers = ref<any[]>([]);
+    const containers = ref<Container[]>([]);
     const filters = useContainerFilters(containers);
     return {
       mainRect,
@@ -623,18 +638,18 @@ export default defineComponent({
   data() {
     return {
       drawerOpen: false,
-      selectedContainer: null as any,
+      selectedContainer: null as Container | null,
       drawerTab: "triggers",
       
       deleteEnabled: false,
       dialogDelete: false,
-      containerToDelete: null as any,
+      containerToDelete: null as Container | null,
 
       dialogSnooze: false,
-      containerToSnooze: null as any,
+      containerToSnooze: null as Container | null,
 
       dialogUpdate: false,
-      containerToUpdate: null as any,
+      containerToUpdate: null as Container | null,
 
       selectedIds: [] as string[],
       dialogBatchUpdate: false,
@@ -689,32 +704,32 @@ export default defineComponent({
         {
           title: "Watcher",
           key: "watcher",
-          value: (item: any) => item.watcher || "",
+          value: (item: Container) => item.watcher || "",
           sortable: true,
         },
         {
           title: "Registry",
           key: "registry",
-          value: (item: any) => item.image?.registry?.name || "",
+          value: (item: Container) => item.image?.registry?.name || "",
           sortable: true,
         },
         {
           title: "Stack",
           key: "stack",
-          value: (item: any) => item.stack || "",
+          value: (item: Container) => item.stack || "",
           sortable: true,
         },
         {
           title: "Container",
           key: "displayName",
-          value: (item: any) => item.displayName || item.name || "",
+          value: (item: Container) => item.displayName || item.name || "",
           sortable: true,
         },
         {
           title: "Version",
           key: "currentVersion",
-          value: (item: any) => item.image?.tag?.value || "",
-          sortRaw: (a: any, b: any) => {
+          value: (item: Container) => item.image?.tag?.value || "",
+          sortRaw: (a: Container, b: Container) => {
             const aVer = this.getCurrentVersion(a);
             const bVer = this.getCurrentVersion(b);
             const cmp = aVer.primary.localeCompare(bVer.primary, undefined, { numeric: true });
@@ -728,8 +743,8 @@ export default defineComponent({
         {
           title: "Update",
           key: "update",
-          value: (item: any) => (item.updateAvailable ? this.getNewVersion(item) : ""),
-          sortRaw: (a: any, b: any) => {
+          value: (item: Container) => (item.updateAvailable ? this.getNewVersion(item) : ""),
+          sortRaw: (a: Container, b: Container) => {
             const aVal = a.updateAvailable ? (this.getFormattedNewVersion(a).primary || "1") : "";
             const bVal = b.updateAvailable ? (this.getFormattedNewVersion(b).primary || "1") : "";
             if (!aVal && !bVal) return 0;
@@ -762,23 +777,23 @@ export default defineComponent({
             : { ...column, cellProps: { class: "compact-summary-cell", role: "cell" } }),
       ];
     },
-    selectedContainers(): any[] {
+    selectedContainers(): Container[] {
       const selected = new Set(this.selectedIds);
-      return this.containers.filter((c: any) => selected.has(c.id) && this.isSelectable(c));
+      return this.containers.filter((c) => selected.has(c.id) && this.isSelectable(c));
     },
     selectedStacks(): string[] {
-      return [...new Set(this.selectedContainers.map((c: any) => c.stack).filter(Boolean))] as string[];
+      return [...new Set(this.selectedContainers.map((c) => c.stack).filter(Boolean))] as string[];
     },
     // Stacks are scoped per watcher: two watchers may each run a stack with
     // the same name, and those must not cross-select each other's containers.
-    stackCompletionCandidates(): any[] {
+    stackCompletionCandidates(): Container[] {
       const stackKeys = new Set(
-        this.selectedContainers.filter((c: any) => c.stack).map((c: any) => this.stackKey(c)),
+        this.selectedContainers.filter((c) => c.stack).map((c) => this.stackKey(c)),
       );
       if (stackKeys.size === 0) return [];
       const selected = new Set(this.selectedIds);
       return this.containers.filter(
-        (c: any) =>
+        (c) =>
           c.stack && stackKeys.has(this.stackKey(c)) && !selected.has(c.id) && this.isSelectable(c),
       );
     },
@@ -789,7 +804,7 @@ export default defineComponent({
     getSafeExternalUrl,
     getUpstreamTooltip,
 
-    openContainerDrawer(container: any) {
+    openContainerDrawer(container: Container) {
       this.selectedContainer = container;
       if (container.error && !container.updateAvailable) {
         this.drawerTab = "error";
@@ -799,12 +814,22 @@ export default defineComponent({
       this.drawerOpen = true;
     },
 
-    onRowClick(event: any, row: any) {
+    onRowClick(event: Event | null | undefined, row: ContainerRowClickArg) {
       // Clicking the selection checkbox must not open the drawer
-      if (event?.target?.closest?.(".v-selection-control")) {
+      const target = event?.target as Element | null | undefined;
+      if (target?.closest?.(".v-selection-control")) {
         return;
       }
-      const item = row?.item?.raw || row?.item || row;
+      let item: Container | undefined;
+      if (row && typeof row === "object" && "item" in row && row.item) {
+        const inner = row.item;
+        item =
+          "raw" in inner && inner.raw
+            ? inner.raw
+            : (inner as Container);
+      } else if (row && typeof row === "object" && "id" in row) {
+        item = row as Container;
+      }
       if (item) {
         this.openContainerDrawer(item);
       }
@@ -812,20 +837,20 @@ export default defineComponent({
 
     // Batch updates are for plain available updates: cool-down overrides and
     // snoozed versions stay on the single-container update dialog.
-    isSelectable(container: any): boolean {
+    isSelectable(container: Container | null | undefined): boolean {
       return Boolean(
         container?.updateAvailable && !container.isCoolingDown && !container.isSnoozed,
       );
     },
 
-    stackKey(container: any): string {
+    stackKey(container: Container): string {
       return `${container.watcher ?? ""}/${container.stack}`;
     },
 
     pruneSelection() {
       if (this.selectedIds.length === 0) return;
       const selectable = new Set(
-        this.containers.filter((c: any) => this.isSelectable(c)).map((c: any) => c.id),
+        this.containers.filter((c) => this.isSelectable(c)).map((c) => c.id),
       );
       const pruned = this.selectedIds.filter((id) => selectable.has(id));
       if (pruned.length !== this.selectedIds.length) {
@@ -834,7 +859,7 @@ export default defineComponent({
     },
 
     addStacksToSelection() {
-      const ids = this.stackCompletionCandidates.map((c: any) => c.id);
+      const ids = this.stackCompletionCandidates.map((c) => c.id);
       this.selectedIds = [...new Set([...this.selectedIds, ...ids])];
     },
 
@@ -920,11 +945,11 @@ export default defineComponent({
       return container.error ? undefined : { label: "Up to date" };
     },
 
-    getNewVersionClass(container: any) {
+    getNewVersionClass(container: Container) {
       return this.getSemverDiffColor(container.updateKind?.semverDiff);
     },
 
-    getOtherUpdateCandidates(container: any) {
+    getOtherUpdateCandidates(container: Container) {
       const candidates = container.result?.candidates || {};
       return ["major", "minor", "patch"]
         .filter((kind) => candidates[kind] && candidates[kind] !== container.result?.tag)
@@ -935,28 +960,33 @@ export default defineComponent({
       await copyAndNotify(this.$eventBus, kind, value);
     },
 
-    confirmDelete(container: any) {
+    confirmDelete(container: Container) {
       this.containerToDelete = container;
       this.dialogDelete = true;
     },
 
     async executeDelete() {
       if (!this.containerToDelete) return;
+      const targetId = this.containerToDelete.id;
       this.dialogDelete = false;
       try {
-        await deleteContainer(this.containerToDelete.id);
-        this.containers = this.containers.filter((c) => c.id !== this.containerToDelete.id);
-        if (this.selectedContainer && this.selectedContainer.id === this.containerToDelete.id) {
+        await deleteContainer(targetId);
+        this.containers = this.containers.filter((c) => c.id !== targetId);
+        if (this.selectedContainer && this.selectedContainer.id === targetId) {
           this.drawerOpen = false;
           this.selectedContainer = null;
         }
-      } catch (e: any) {
-        this.$eventBus.emit("notify", `Error when trying to delete the container (${e.message})`, "error");
+      } catch (e: unknown) {
+        this.$eventBus.emit(
+          "notify",
+          `Error when trying to delete the container (${getErrorMessage(e)})`,
+          "error",
+        );
       }
       this.containerToDelete = null;
     },
 
-    upsertContainer(container: any) {
+    upsertContainer(container: Container | null | undefined) {
       if (!container || !container.id) return;
       const idx = this.containers.findIndex((c) => c.id === container.id);
       if (idx !== -1) {
@@ -971,15 +1001,15 @@ export default defineComponent({
       }
     },
 
-    onSseContainerAdded(container: any) {
+    onSseContainerAdded(container: Container) {
       this.upsertContainer(container);
     },
 
-    onSseContainerUpdated(container: any) {
+    onSseContainerUpdated(container: Container) {
       this.upsertContainer(container);
     },
 
-    onSseContainerRemoved(container: any) {
+    onSseContainerRemoved(container: string | { id?: string } | null | undefined) {
       const id = typeof container === "string" ? container : container?.id;
       if (!id) return;
       this.containers = this.containers.filter((c) => c.id !== id);
@@ -989,11 +1019,11 @@ export default defineComponent({
       }
     },
 
-    onSseContainerReport(report: any) {
-      if (report?.container) {
+    onSseContainerReport(report: ContainerReportEvent | Container | null | undefined) {
+      if (report && "container" in report && report.container) {
         this.onSseContainerUpdated(report.container);
-      } else if (report?.id) {
-        this.onSseContainerUpdated(report);
+      } else if (report && "id" in report && report.id) {
+        this.onSseContainerUpdated(report as Container);
       }
     },
 
@@ -1004,16 +1034,16 @@ export default defineComponent({
     async refreshContainers() {
       try {
         this.containers = (await getAllContainers()) || [];
-      } catch (e: any) {
+      } catch (e: unknown) {
         this.$eventBus?.emit(
           "notify",
-          `Error when trying to refresh containers (${e.message})`,
+          `Error when trying to refresh containers (${getErrorMessage(e)})`,
           "error",
         );
       }
     },
 
-    openUpdateDialog(container: any) {
+    openUpdateDialog(container: Container) {
       this.containerToUpdate = container;
       this.dialogUpdate = true;
     },
@@ -1022,12 +1052,12 @@ export default defineComponent({
       await this.refreshContainers();
     },
 
-    openSnoozeDialog(container: any) {
+    openSnoozeDialog(container: Container) {
       this.containerToSnooze = container;
       this.dialogSnooze = true;
     },
 
-    onContainerSnoozed(updated: any) {
+    onContainerSnoozed(updated: Container) {
       this.containers = this.containers.map((c) =>
         c.id === updated.id ? { ...c, ...updated } : c,
       );
@@ -1037,7 +1067,7 @@ export default defineComponent({
       this.containerToSnooze = null;
     },
 
-    async executeUnsnooze(container: any) {
+    async executeUnsnooze(container: Container | null | undefined) {
       if (!container) return;
       try {
         const updated = await unsnoozeContainer(container.id);
@@ -1048,10 +1078,10 @@ export default defineComponent({
           this.selectedContainer = { ...this.selectedContainer, ...updated };
         }
         this.$eventBus.emit("notify", "Update unsnoozed successfully");
-      } catch (e: any) {
+      } catch (e: unknown) {
         this.$eventBus.emit(
           "notify",
-          `Failed to unsnooze update (${e.message})`,
+          `Failed to unsnooze update (${getErrorMessage(e)})`,
           "error",
         );
       }
@@ -1064,13 +1094,18 @@ export default defineComponent({
 
     try {
       const containers = await getAllContainers();
-      next((vm: any) => {
-        applyParsedFilterQuery(vm, parsed);
-        vm.containers = containers;
+      next((vm) => {
+        const containersVm = vm as unknown as ContainersRouteVm;
+        applyParsedFilterQuery(containersVm, parsed);
+        containersVm.containers = containers;
       });
-    } catch (e: any) {
-      next((vm: any) => {
-        vm.$eventBus.emit("notify", `Error when trying to get the containers (${e.message})`, "error");
+    } catch (e: unknown) {
+      next((vm) => {
+        (vm as unknown as ContainersRouteVm).$eventBus.emit(
+          "notify",
+          `Error when trying to get the containers (${getErrorMessage(e)})`,
+          "error",
+        );
       });
     }
   },

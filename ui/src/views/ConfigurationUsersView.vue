@@ -333,13 +333,15 @@ import {
   getRoleColor,
 } from '@/utils/userDisplay';
 import { minLengthRule, requiredRule } from '@/utils/validationRules';
+import { getErrorMessage } from '@/utils/error';
+import type { EventBus } from '@/types';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 
 export default defineComponent({
   name: 'ConfigurationUsersView',
   components: { ConfirmDialog },
   setup() {
-    const eventBus = inject('eventBus') as any;
+    const eventBus = inject<EventBus>('eventBus');
 
     const users = ref<UserItem[]>([]);
     const { currentUser, ensureCurrentUser } = useCurrentUser();
@@ -407,8 +409,8 @@ export default defineComponent({
       try {
         users.value = await listUsers();
         await ensureCurrentUser();
-      } catch (e: any) {
-        notify(e.message || 'Failed to load users', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to load users', 'error');
       } finally {
         isLoading.value = false;
       }
@@ -431,8 +433,8 @@ export default defineComponent({
         notify(`User ${newUser.value.username} created successfully`, 'success');
         addDialog.value = false;
         await loadUsers();
-      } catch (e: any) {
-        notify(e.message || 'Failed to create user', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to create user', 'error');
       } finally {
         actionLoading.value = false;
       }
@@ -467,8 +469,8 @@ export default defineComponent({
         notify(`User ${selectedUser.value.username} updated successfully`, 'success');
         editDialog.value = false;
         await loadUsers();
-      } catch (e: any) {
-        notify(e.message || 'Failed to update user', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to update user', 'error');
       } finally {
         actionLoading.value = false;
       }
@@ -491,8 +493,8 @@ export default defineComponent({
           'success',
         );
         revokeTokensDialog.value = false;
-      } catch (e: any) {
-        notify(e.message || 'Failed to revoke user API tokens', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to revoke user API tokens', 'error');
       } finally {
         actionLoading.value = false;
       }
@@ -511,8 +513,8 @@ export default defineComponent({
         notify(`User ${selectedUser.value.username} deleted successfully`, 'success');
         deleteDialog.value = false;
         await loadUsers();
-      } catch (e: any) {
-        notify(e.message || 'Failed to delete user', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to delete user', 'error');
       } finally {
         actionLoading.value = false;
       }

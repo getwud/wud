@@ -1,24 +1,14 @@
 import { apiFetch } from './base';
-import { ThemePreference } from './theme';
 import { isDemoMode, mockService } from './mock';
+import type {
+  CreateUserPayload,
+  ItemsPerPageValue,
+  UpdateUserPayload,
+  User as UserItem,
+  UserPreferences,
+} from '@/types';
 
-export type ItemsPerPageValue = 10 | 25 | 50 | 100 | -1;
-
-export interface UserPreferences {
-  theme?: ThemePreference;
-  itemsPerPage?: ItemsPerPageValue;
-  [key: string]: any;
-}
-
-export interface UserItem {
-  id: string;
-  username: string;
-  role: 'admin' | 'rw' | 'ro';
-  provider: 'local' | 'oidc';
-  preferences?: UserPreferences;
-  createdAt?: string;
-  updatedAt?: string;
-}
+export type { ItemsPerPageValue, UserItem, UserPreferences };
 
 export async function listUsers(): Promise<UserItem[]> {
   if (isDemoMode()) {
@@ -30,11 +20,7 @@ export async function listUsers(): Promise<UserItem[]> {
   });
 }
 
-export async function createUser(data: {
-  username: string;
-  password?: string;
-  role: 'admin' | 'rw' | 'ro';
-}): Promise<UserItem> {
+export async function createUser(data: CreateUserPayload): Promise<UserItem> {
   if (isDemoMode()) {
     return mockService.createUser(data);
   }
@@ -48,7 +34,7 @@ export async function createUser(data: {
 
 export async function updateUser(
   id: string,
-  data: { role?: 'admin' | 'rw' | 'ro'; password?: string; revokeTokens?: boolean },
+  data: UpdateUserPayload,
 ): Promise<UserItem> {
   if (isDemoMode()) {
     return mockService.updateUser(id, data);

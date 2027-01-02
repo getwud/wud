@@ -442,13 +442,15 @@ import {
   ThemePreference,
 } from '@/services/theme';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import { getErrorMessage } from '@/utils/error';
+import type { EventBus } from '@/types';
 
 export default defineComponent({
   name: 'ProfileView',
   components: { ConfirmDialog },
   setup() {
     const theme = useTheme();
-    const eventBus = inject('eventBus') as any;
+    const eventBus = inject<EventBus>('eventBus');
 
     const profile = ref<UserItem | null>(null);
     const tokens = ref<ApiTokenItem[]>([]);
@@ -519,8 +521,8 @@ export default defineComponent({
           selectedTheme.value = getStoredThemePreference();
         }
         tokens.value = await listTokens();
-      } catch (e: any) {
-        notify(e.message || 'Failed to load profile', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to load profile', 'error');
       } finally {
         isLoading.value = false;
       }
@@ -535,8 +537,8 @@ export default defineComponent({
           setCurrentUser(updatedUser);
         }
         notify('Theme preference saved', 'success');
-      } catch (e: any) {
-        notify(e.message || 'Failed to save theme preference', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to save theme preference', 'error');
       }
     };
 
@@ -558,8 +560,8 @@ export default defineComponent({
         newPassword.value = '';
         confirmPassword.value = '';
         revokeTokensOnPasswordChange.value = false;
-      } catch (e: any) {
-        notify(e.message || 'Failed to update password', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to update password', 'error');
       } finally {
         passwordLoading.value = false;
       }
@@ -576,8 +578,8 @@ export default defineComponent({
             : 'All other sessions signed out',
           'success',
         );
-      } catch (e: any) {
-        notify(e.message || 'Failed to sign out other sessions', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to sign out other sessions', 'error');
       } finally {
         revokeSessionsLoading.value = false;
       }
@@ -619,8 +621,8 @@ export default defineComponent({
         generatedSecret.value = result.rawSecret;
         showSecretDialog.value = true;
         tokens.value = await listTokens();
-      } catch (e: any) {
-        notify(e.message || 'Failed to create token', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to create token', 'error');
       } finally {
         tokenActionLoading.value = false;
       }
@@ -650,8 +652,8 @@ export default defineComponent({
         notify(`Token ${selectedToken.value.name} revoked`, 'success');
         deleteTokenDialog.value = false;
         tokens.value = await listTokens();
-      } catch (e: any) {
-        notify(e.message || 'Failed to revoke token', 'error');
+      } catch (e: unknown) {
+        notify(getErrorMessage(e) || 'Failed to revoke token', 'error');
       } finally {
         tokenActionLoading.value = false;
       }
