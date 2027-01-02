@@ -7329,7 +7329,13 @@ In addition to provider-specific settings, all triggers support the following co
 
   - `WUD_TRIGGER_{trigger_type}_{trigger_name}_BATCHTITLE` (type: string, optional, default: `${containers.length} updates available`, supported: String template with `${count}`, `${hostname}`, `${watcher}` placeholders): Template used to render the notification title in batch mode
 
-  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS` (type: string, optional, default: `available`, supported: Comma-separated string of `available`, `pre`, `success`, `failure`, `rollback`): Subscribed container update lifecycle events. Can be overridden per container via `wud.trigger.events` or `wud.trigger.<name>.events`.
+  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_CHECKFAILUREBATCHTITLE` (type: string, optional, default: `${containers.length} update checks failed`, supported: JS string template with `containers` array): Template used to render the notification title in batch mode when update checks fail
+
+  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_CHECKFAILUREBODY` (type: string, optional, default: `Container ${container.name} could not be checked for updates: ${error}`, supported: JS string template with `container` object and `error` string): Template used to render the notification body when an update check fails
+
+  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_CHECKFAILURETITLE` (type: string, optional, default: `Update check FAILED for ${container.name}`, supported: JS string template with `container` object): Template used to render the notification title in simple mode when an update check fails
+
+  - `WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS` (type: string, optional, default: `available`, supported: Comma-separated string of `available`, `pre`, `success`, `failure`, `checkfailure`, `rollback`): Subscribed container update lifecycle events. Can be overridden per container via `wud.trigger.events` or `wud.trigger.<name>.events`.
 
   - `WUD_TRIGGER_{trigger_type}_{trigger_name}_FAILUREBODY` (type: string, optional, default: `Container ${container.name} update failed: ${error}`, supported: JS string template with `container` object and `error` string): Template used to render the notification body when an update fails
 
@@ -7357,6 +7363,16 @@ In addition to provider-specific settings, all triggers support the following co
 
   - `WUD_TRIGGER_{trigger_type}_{trigger_name}_THRESHOLD` (type: enum, optional, default: `all`, supported: `all`, `major`, `major-only`, `minor`, `minor-only`, `patch`): Minimum semver version bump required to fire the trigger
 
+### Failed update checks
+
+Add `checkfailure` to `EVENTS` to be notified when WUD cannot check a container for updates, for example when a registry is down or rejects the credentials:
+
+```bash
+WUD_TRIGGER_{trigger_type}_{trigger_name}_EVENTS=available,checkfailure
+```
+
+WUD sends the notification when the check starts failing, then stays silent until the check succeeds and fails again. Set `ONCE=false` to be notified at each failed check. In batch mode, containers which start failing during the same run are grouped into a single notification. `THRESHOLD` and `ONDIGEST` do not apply to this event, and triggers which update containers (`docker`, `dockercompose`, `nomad`) ignore it.
+
 ### Threshold Values
 
 - **`all`**: Executes the trigger for all update types (including digests).
@@ -7378,7 +7394,7 @@ WUD also reports `unknown` when both images report `nightly`. An `unknown` diffe
 
 ## 📝 Template Placeholders & Variables
 
-Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
+Trigger titles and bodies (`SIMPLETITLE`, `SIMPLEBODY`, `BATCHTITLE`, `SUCCESSTITLE`, `SUCCESSBODY`, `FAILURETITLE`, `FAILUREBODY`, `CHECKFAILURETITLE`, `CHECKFAILUREBODY`, `CHECKFAILUREBATCHTITLE`, `ROLLBACKTITLE`, `ROLLBACKBODY`) are evaluated as JavaScript template literals against the container update data.
 
 ### Digest notifications
 
