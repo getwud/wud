@@ -300,7 +300,7 @@
 </template>
 
 <script lang="ts">
-import { ref, computed, onMounted, inject, defineComponent } from "vue";
+import { ref, computed, onMounted, inject, defineComponent, type PropType } from "vue";
 import { useTheme } from "vuetify";
 import { useRouter } from "vue-router";
 import { getContainerIcon } from "@/services/container";
@@ -325,13 +325,13 @@ import { getAppInfos } from "@/services/app";
 import { isDemoMode, mockService } from "@/services/mock";
 import { DEMO_USERS, getRoleColor } from "@/utils/userDisplay";
 import { getErrorMessage } from "@/utils/error";
-import type { EventBus } from "@/types";
+import type { EventBus, User } from "@/types";
 
 export default defineComponent({
   props: {
     user: {
-      type: Object,
-      default: undefined,
+      type: Object as PropType<User | null>,
+      default: null,
     },
   },
   setup(props) {

@@ -195,7 +195,7 @@
               />
             </v-window-item>
             <v-window-item value="image">
-              <container-image :image="container.image" />
+              <container-image v-if="container.image" :image="container.image" />
             </v-window-item>
             <v-window-item value="container">
               <container-detail :container="container" />

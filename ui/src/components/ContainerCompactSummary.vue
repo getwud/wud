@@ -74,7 +74,7 @@ const props = defineProps<{
   watcher?: string;
   registry?: string;
   stack?: string;
-  upstream?: { name: string; tag: string };
+  upstream?: { name?: string; tag?: string };
   releaseNotes?: string;
 }>();
 

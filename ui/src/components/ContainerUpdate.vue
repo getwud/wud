@@ -60,7 +60,7 @@
     </v-alert>
 
     <v-list density="compact" v-if="updateAvailable || isCoolingDown || isSnoozed || snoozedVersion">
-      <v-list-item v-if="result.tag">
+      <v-list-item v-if="result?.tag">
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-tag</v-icon>
         </template>
@@ -88,7 +88,7 @@
           {{ result.tag }}
         </v-list-item-subtitle>
       </v-list-item>
-      <v-list-item v-if="result.version">
+      <v-list-item v-if="result?.version">
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-package-variant</v-icon>
         </template>
@@ -97,7 +97,7 @@
           {{ result.version }}
         </v-list-item-subtitle>
       </v-list-item>
-      <v-list-item v-if="result.created">
+      <v-list-item v-if="result?.created">
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-calendar-clock</v-icon>
         </template>
@@ -115,7 +115,7 @@
           ><a :href="safeResultLink" target="_blank" rel="noopener noreferrer">{{ safeResultLink }}</a>
         </v-list-item-subtitle>
       </v-list-item>
-      <v-list-item v-if="result.digest">
+      <v-list-item v-if="result?.digest">
         <template v-slot:prepend>
           <v-icon color="secondary">mdi-function-variant</v-icon>
         </template>
@@ -166,7 +166,7 @@
 </template>
 
 <script lang="ts">
-import { defineComponent } from "vue";
+import { defineComponent, type PropType } from "vue";
 import { copyAndNotify } from "@/services/clipboard";
 import { getSafeExternalUrl } from "@/services/url";
 
@@ -194,7 +194,7 @@ export default defineComponent({
       default: false,
     },
     coolingDownUntil: {
-      type: Number,
+      type: Number as PropType<number | null>,
       default: null,
     },
     isSnoozed: {
@@ -202,11 +202,11 @@ export default defineComponent({
       default: false,
     },
     snoozedVersion: {
-      type: String,
+      type: String as PropType<string | null>,
       default: "",
     },
     snoozedUntil: {
-      type: Number,
+      type: Number as PropType<number | null>,
       default: null,
     },
     // Upstream image tracked by a locally built container (image.upstream)

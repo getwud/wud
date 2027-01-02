@@ -416,8 +416,8 @@ export default defineComponent({
       }
     };
 
-    const isCurrentUser = (user: UserItem) => {
-      return currentUser.value && currentUser.value.id === user.id;
+    const isCurrentUser = (user: UserItem): boolean => {
+      return Boolean(currentUser.value && currentUser.value.id === user.id);
     };
 
     const openAddDialog = () => {

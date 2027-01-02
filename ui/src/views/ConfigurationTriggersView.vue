@@ -53,7 +53,7 @@
 
     <template #extra>
       <trigger-test-dialog
-        v-if="canTestSelectedTrigger"
+        v-if="canTestSelectedTrigger && selectedTrigger"
         v-model="testDialogOpen"
         :trigger="selectedTrigger"
       />
