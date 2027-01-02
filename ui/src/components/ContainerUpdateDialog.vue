@@ -93,66 +93,12 @@
           This container is currently in cool-down. Updating now will override the cooldown period and install the update immediately.
         </v-alert>
 
-        <div v-if="loadingTriggers" class="text-center py-4">
-          <v-progress-circular
-            indeterminate
-            color="primary"
-            size="24"
-            class="mr-2"
-          />
-          <span class="text-body-small text-medium-emphasis">Loading triggers...</span>
-        </div>
-
-        <v-alert
-          v-else-if="triggers.length === 0 && isUpstreamTracked"
-          type="warning"
-          variant="tonal"
-          density="compact"
-          class="mt-3 text-body-small"
-        >
-          No command trigger is configured for this container. Rebuild the image from
-          {{ upstreamTarget }} yourself, or configure a command trigger that runs your build.
-        </v-alert>
-
-        <v-alert
-          v-else-if="triggers.length === 0"
-          type="warning"
-          variant="tonal"
-          density="compact"
-          class="mt-3 text-body-small"
-        >
-          No update trigger (docker, dockercompose, command, nomad) is configured for this container.
-        </v-alert>
-
-        <div
-          v-else-if="triggers.length === 1"
-          class="mt-3 py-2 px-3 rounded border bg-surface-light d-flex align-center justify-space-between"
-        >
-          <div class="d-flex align-center">
-            <v-icon color="primary" size="small" class="mr-2">mdi-cog-play-outline</v-icon>
-            <div>
-              <div class="text-body-small text-medium-emphasis">Target trigger</div>
-              <div class="text-body-medium font-weight-medium">
-                {{ singleTriggerLabel }}
-              </div>
-            </div>
-          </div>
-          <v-chip label size="small" variant="tonal" color="primary">
-            {{ triggers[0].type }}
-          </v-chip>
-        </div>
-
-        <v-select
-          v-else
-          label="Trigger to execute"
+        <UpdateTriggerSelector
           v-model="selectedTriggerKey"
-          :items="triggerOptions"
-          item-title="title"
-          item-value="value"
-          variant="outlined"
-          density="compact"
-          class="mt-3"
-          hide-details
+          :triggers="triggers"
+          :loading="loadingTriggers"
+          :disabled="isUpdating"
+          :empty-message="emptyTriggerMessage"
         />
       </v-card-text>
 
@@ -186,10 +132,11 @@
 <script lang="ts">
 import { defineComponent, inject, PropType } from "vue";
 import { getContainerTriggers, runTrigger } from "@/services/container";
+import UpdateTriggerSelector from "@/components/UpdateTriggerSelector.vue";
 import {
-  formatCurrentVersion,
+  formatDialogCurrentVersion,
   formatNewVersion,
-  FormattedCurrentVersion,
+  FormattedDialogCurrentVersion,
   FormattedNewVersion,
   VersionFilters,
 } from "@/services/version";
@@ -255,6 +202,7 @@ interface ContainerUpdateDialogProps {
 
 export default defineComponent({
   name: "ContainerUpdateDialog",
+  components: { UpdateTriggerSelector },
   props: {
     modelValue: {
       type: Boolean,
@@ -301,8 +249,8 @@ export default defineComponent({
     filters(): VersionFilters {
       return (this as unknown as { $filters?: VersionFilters }).$filters || {};
     },
-    formattedCurrentVersion(): FormattedCurrentVersion {
-      return formatCurrentVersion(this.container);
+    dialogCurrentVersion(): FormattedDialogCurrentVersion {
+      return formatDialogCurrentVersion(this.container, this.filters);
     },
     formattedNewVersion(): FormattedNewVersion {
       return formatNewVersion(this.container, 15, this.filters);
@@ -322,33 +270,10 @@ export default defineComponent({
       return tag ? `${name}:${tag}` : name;
     },
     currentVersion(): string {
-      if (!this.container) return "unknown";
-      if (this.formattedCurrentVersion.inlineLabel) {
-        return this.formattedCurrentVersion.inlineLabel;
-      }
-      if (this.container.updateKind?.localValue) {
-        if (this.container.updateKind.kind === "digest") {
-          const shortFn = this.filters.short;
-          return shortFn
-            ? shortFn(this.container.updateKind.localValue, 15)
-            : this.container.updateKind.localValue.substring(0, 15);
-        }
-        return this.container.updateKind.localValue;
-      }
-      return "unknown";
+      return this.dialogCurrentVersion.label;
     },
     currentVersionTooltip(): string | undefined {
-      if (this.formattedCurrentVersion.secondary) {
-        return `Version: ${this.formattedCurrentVersion.secondary}`;
-      }
-      if (
-        !this.container?.image?.tag?.value &&
-        this.container?.updateKind?.kind === "digest" &&
-        this.container.updateKind.localValue
-      ) {
-        return this.container.updateKind.localValue;
-      }
-      return undefined;
+      return this.dialogCurrentVersion.tooltip;
     },
     displayNewVersion(): string {
       if (this.newVersion) {
@@ -363,17 +288,16 @@ export default defineComponent({
       }
       return this.formattedNewVersion.tooltip;
     },
+    emptyTriggerMessage(): string {
+      if (this.isUpstreamTracked) {
+        return `No command trigger is configured for this container. Rebuild the image from ${this.upstreamTarget} yourself, or configure a command trigger that runs your build.`;
+      }
+      return "No update trigger (docker, dockercompose, command, nomad) is configured for this container.";
+    },
     singleTriggerLabel(): string {
       if (this.triggers.length !== 1) return "";
       const t = this.triggers[0];
       return `${t.type} (${t.name})`;
-    },
-    triggerOptions(): Array<{ title: string; value: string; trigger: ContainerTriggerItem }> {
-      return (this.triggers || []).map((t) => ({
-        title: `${t.type} (${t.name})`,
-        value: `${t.type}.${t.name}`,
-        trigger: t,
-      }));
     },
     selectedTrigger(): ContainerTriggerItem | undefined {
       if (!this.selectedTriggerKey) return undefined;

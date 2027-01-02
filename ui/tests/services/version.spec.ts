@@ -1,5 +1,6 @@
 import {
   formatCurrentVersion,
+  formatDialogCurrentVersion,
   formatNewVersion,
   formatSnoozedVersion,
   isDistinctVersion,
@@ -133,6 +134,82 @@ describe("services/version", () => {
         secondary: "1.2.3",
         inlineLabel: "1.2.3",
       });
+    });
+  });
+
+  describe("formatDialogCurrentVersion", () => {
+    it("returns unknown when container is null, undefined, or has no version info", () => {
+      expect(formatDialogCurrentVersion(undefined)).toEqual({
+        label: "unknown",
+        tooltip: undefined,
+      });
+      expect(formatDialogCurrentVersion(null)).toEqual({
+        label: "unknown",
+        tooltip: undefined,
+      });
+      expect(formatDialogCurrentVersion({})).toEqual({
+        label: "unknown",
+        tooltip: undefined,
+      });
+    });
+
+    it("returns tag and optional OCI version tooltip", () => {
+      expect(
+        formatDialogCurrentVersion({
+          image: { tag: { value: "1.24.0" } },
+        }),
+      ).toEqual({
+        label: "1.24.0",
+        tooltip: undefined,
+      });
+
+      expect(
+        formatDialogCurrentVersion({
+          image: { tag: { value: "stable" }, version: "2026.11.2" },
+        }),
+      ).toEqual({
+        label: "stable (2026.11.2)",
+        tooltip: "Version: 2026.11.2",
+      });
+    });
+
+    it("falls back to updateKind.localValue when tag and version are absent", () => {
+      expect(
+        formatDialogCurrentVersion({
+          updateKind: { kind: "tag", localValue: "2.0.0" },
+        }),
+      ).toEqual({
+        label: "2.0.0",
+        tooltip: undefined,
+      });
+    });
+
+    it("shortens digest localValue and exposes full digest as tooltip", () => {
+      const fullDigest = "sha256:11112222333344445555";
+      expect(
+        formatDialogCurrentVersion({
+          image: { tag: { value: "" } },
+          updateKind: { kind: "digest", localValue: fullDigest },
+        }),
+      ).toEqual({
+        label: "sha256:11112222",
+        tooltip: fullDigest,
+      });
+
+      const customShort = vi.fn((v: string, len: number) => `${v.substring(0, len)}...`);
+      expect(
+        formatDialogCurrentVersion(
+          {
+            image: { tag: { value: "" } },
+            updateKind: { kind: "digest", localValue: fullDigest },
+          },
+          { short: customShort },
+        ),
+      ).toEqual({
+        label: "sha256:11112222...",
+        tooltip: fullDigest,
+      });
+      expect(customShort).toHaveBeenCalledWith(fullDigest, 15);
     });
   });
 

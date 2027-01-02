@@ -379,55 +379,35 @@
     </v-dialog>
 
     <!-- Revoke Token Confirmation Dialog -->
-    <v-dialog v-model="deleteTokenDialog" max-width="400">
-      <v-card rounded="lg" class="pa-2" v-if="selectedToken">
-        <v-card-title class="text-error d-flex align-center">
-          <v-icon icon="mdi-alert" class="mr-2 text-error"></v-icon>
-          Revoke Token
-        </v-card-title>
-        <v-card-text>
-          Are you sure you want to revoke token <strong>{{ selectedToken.name }}</strong>?
-          Any applications using this token will immediately lose access.
-        </v-card-text>
-        <v-card-actions class="px-4 pb-3">
-          <v-spacer></v-spacer>
-          <v-btn variant="text" @click="deleteTokenDialog = false">Cancel</v-btn>
-          <v-btn
-            color="error"
-            variant="flat"
-            :loading="tokenActionLoading"
-            @click="submitDeleteToken"
-          >
-            Revoke
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <ConfirmDialog
+      v-model="deleteTokenDialog"
+      title="Revoke Token"
+      icon="mdi-alert"
+      confirm-text="Revoke"
+      confirm-color="error"
+      :max-width="400"
+      :loading="tokenActionLoading"
+      @confirm="submitDeleteToken"
+    >
+      <template v-if="selectedToken">
+        Are you sure you want to revoke token <strong>{{ selectedToken.name }}</strong>?
+        Any applications using this token will immediately lose access.
+      </template>
+    </ConfirmDialog>
 
     <!-- Sign Out Other Sessions Confirmation Dialog -->
-    <v-dialog v-model="revokeSessionsDialog" max-width="420">
-      <v-card rounded="lg" class="pa-2">
-        <v-card-title class="text-warning d-flex align-center">
-          <v-icon icon="mdi-logout-variant" class="mr-2 text-warning"></v-icon>
-          Sign Out Other Sessions
-        </v-card-title>
-        <v-card-text>
-          Are you sure you want to sign out all other active sessions? Your current browser session will remain signed in.
-        </v-card-text>
-        <v-card-actions class="px-4 pb-3">
-          <v-spacer></v-spacer>
-          <v-btn variant="text" @click="revokeSessionsDialog = false">Cancel</v-btn>
-          <v-btn
-            color="warning"
-            variant="flat"
-            :loading="revokeSessionsLoading"
-            @click="submitRevokeOtherSessions"
-          >
-            Sign Out Others
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <ConfirmDialog
+      v-model="revokeSessionsDialog"
+      title="Sign Out Other Sessions"
+      icon="mdi-logout-variant"
+      confirm-text="Sign Out Others"
+      confirm-color="warning"
+      :max-width="420"
+      :loading="revokeSessionsLoading"
+      @confirm="submitRevokeOtherSessions"
+    >
+      Are you sure you want to sign out all other active sessions? Your current browser session will remain signed in.
+    </ConfirmDialog>
   </v-container>
 </template>
 
@@ -461,9 +441,11 @@ import {
   themePreference,
   ThemePreference,
 } from '@/services/theme';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 
 export default defineComponent({
   name: 'ProfileView',
+  components: { ConfirmDialog },
   setup() {
     const theme = useTheme();
     const eventBus = inject('eventBus') as any;

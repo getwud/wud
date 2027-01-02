@@ -94,69 +94,12 @@
           </v-list-item>
         </v-list>
 
-        <div v-if="loadingTriggers" class="text-center py-4">
-          <v-progress-circular
-            indeterminate
-            color="primary"
-            size="24"
-            class="mr-2"
-          />
-          <span class="text-body-small text-medium-emphasis">Loading triggers...</span>
-        </div>
-
-        <v-alert
-          v-else-if="triggers.length === 0 && hasUpstreamTracked"
-          type="warning"
-          variant="tonal"
-          density="compact"
-          class="mt-3 text-body-small"
-        >
-          No command trigger is configured for all the selected containers. Some of them run a
-          locally built image that tracks an upstream image, so pull-based triggers (docker,
-          dockercompose, nomad) are excluded: configure a command trigger that runs your build, or
-          deselect those containers.
-        </v-alert>
-
-        <v-alert
-          v-else-if="triggers.length === 0"
-          type="warning"
-          variant="tonal"
-          density="compact"
-          class="mt-3 text-body-small"
-        >
-          No update trigger (docker, dockercompose, command, nomad) is configured for all the
-          selected containers. Select containers that share a trigger, or update them one by one.
-        </v-alert>
-
-        <div
-          v-else-if="triggers.length === 1"
-          class="mt-3 py-2 px-3 rounded border bg-surface-light d-flex align-center justify-space-between"
-        >
-          <div class="d-flex align-center">
-            <v-icon color="primary" size="small" class="mr-2">mdi-cog-play-outline</v-icon>
-            <div>
-              <div class="text-body-small text-medium-emphasis">Target trigger</div>
-              <div class="text-body-medium font-weight-medium">
-                {{ singleTriggerLabel }}
-              </div>
-            </div>
-          </div>
-          <v-chip label size="small" variant="tonal" color="primary">
-            {{ triggers[0].type }}
-          </v-chip>
-        </div>
-
-        <v-select
-          v-else
-          label="Trigger to execute"
+        <UpdateTriggerSelector
           v-model="selectedTriggerKey"
-          :items="triggerOptions"
-          item-title="title"
-          item-value="value"
-          variant="outlined"
-          density="compact"
-          class="mt-3"
-          hide-details
+          :triggers="triggers"
+          :loading="loadingTriggers"
+          :disabled="isUpdating"
+          :empty-message="emptyTriggerMessage"
         />
       </v-card-text>
 
@@ -191,12 +134,13 @@
 import { defineComponent, inject, PropType } from "vue";
 import { getContainerTriggers, runTriggerBatch } from "@/services/container";
 import IconRenderer from "@/components/IconRenderer.vue";
+import UpdateTriggerSelector from "@/components/UpdateTriggerSelector.vue";
 import {
   UPDATER_TRIGGER_TYPES,
   PULL_BASED_TRIGGER_TYPES,
 } from "@/components/ContainerUpdateDialog.vue";
 import {
-  formatCurrentVersion,
+  formatDialogCurrentVersion,
   formatNewVersion,
   VersionFilters,
 } from "@/services/version";
@@ -239,7 +183,7 @@ interface BatchContainer {
 
 export default defineComponent({
   name: "ContainerBatchUpdateDialog",
-  components: { IconRenderer },
+  components: { IconRenderer, UpdateTriggerSelector },
   props: {
     modelValue: {
       type: Boolean,
@@ -272,17 +216,11 @@ export default defineComponent({
     hasUpstreamTracked(): boolean {
       return this.containers.some((c) => Boolean(c.image?.upstream));
     },
-    singleTriggerLabel(): string {
-      if (this.triggers.length !== 1) return "";
-      const t = this.triggers[0];
-      return `${t.type} (${t.name})`;
-    },
-    triggerOptions(): Array<{ title: string; value: string; trigger: ContainerTriggerItem }> {
-      return this.triggers.map((t) => ({
-        title: `${t.type} (${t.name})`,
-        value: `${t.type}.${t.name}`,
-        trigger: t,
-      }));
+    emptyTriggerMessage(): string {
+      if (this.hasUpstreamTracked) {
+        return "No command trigger is configured for all the selected containers. Some of them run a locally built image that tracks an upstream image, so pull-based triggers (docker, dockercompose, nomad) are excluded: configure a command trigger that runs your build, or deselect those containers.";
+      }
+      return "No update trigger (docker, dockercompose, command, nomad) is configured for all the selected containers. Select containers that share a trigger, or update them one by one.";
     },
     selectedTrigger(): ContainerTriggerItem | undefined {
       if (!this.selectedTriggerKey) return undefined;
@@ -306,31 +244,10 @@ export default defineComponent({
       return ((this as unknown as { $filters?: VersionFilters }).$filters) || {};
     },
     currentVersion(container: BatchContainer): string {
-      const formatted = formatCurrentVersion(container);
-      if (formatted.inlineLabel) return formatted.inlineLabel;
-      const local = container.updateKind?.localValue;
-      if (local) {
-        if (container.updateKind?.kind === "digest") {
-          const short = this.filters().short;
-          return short ? short(local, 15) : local.substring(0, 15);
-        }
-        return local;
-      }
-      return "unknown";
+      return formatDialogCurrentVersion(container, this.filters()).label;
     },
     currentVersionTooltip(container: BatchContainer): string | undefined {
-      const formatted = formatCurrentVersion(container);
-      if (formatted.secondary) {
-        return `Version: ${formatted.secondary}`;
-      }
-      if (
-        !container.image?.tag?.value &&
-        container.updateKind?.kind === "digest" &&
-        container.updateKind.localValue
-      ) {
-        return container.updateKind.localValue;
-      }
-      return undefined;
+      return formatDialogCurrentVersion(container, this.filters()).tooltip;
     },
     newVersion(container: BatchContainer): string {
       return formatNewVersion(container, 15, this.filters()).inlineLabel;

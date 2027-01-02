@@ -281,56 +281,38 @@
     </v-dialog>
 
     <!-- Delete Confirmation Dialog -->
-    <v-dialog v-model="deleteDialog" max-width="400">
-      <v-card rounded="lg" class="pa-2" v-if="selectedUser">
-        <v-card-title class="text-error d-flex align-center">
-          <v-icon icon="mdi-alert" class="mr-2 text-error"></v-icon>
-          Delete User
-        </v-card-title>
-        <v-card-text>
-          Are you sure you want to delete user <strong>{{ selectedUser.username }}</strong>?
-          This action cannot be undone.
-        </v-card-text>
-        <v-card-actions class="px-4 pb-3">
-          <v-spacer></v-spacer>
-          <v-btn variant="text" @click="deleteDialog = false">Cancel</v-btn>
-          <v-btn
-            color="error"
-            variant="flat"
-            :loading="actionLoading"
-            @click="submitDeleteUser"
-          >
-            Delete
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <ConfirmDialog
+      v-model="deleteDialog"
+      title="Delete User"
+      icon="mdi-alert"
+      confirm-text="Delete"
+      confirm-color="error"
+      :max-width="400"
+      :loading="actionLoading"
+      @confirm="submitDeleteUser"
+    >
+      <template v-if="selectedUser">
+        Are you sure you want to delete user <strong>{{ selectedUser.username }}</strong>?
+        This action cannot be undone.
+      </template>
+    </ConfirmDialog>
 
     <!-- Revoke All API Tokens Confirmation Dialog -->
-    <v-dialog v-model="revokeTokensDialog" max-width="420">
-      <v-card rounded="lg" class="pa-2" v-if="selectedUser">
-        <v-card-title class="text-warning d-flex align-center">
-          <v-icon icon="mdi-key-remove" class="mr-2 text-warning"></v-icon>
-          Revoke API Tokens
-        </v-card-title>
-        <v-card-text>
-          Are you sure you want to revoke all API tokens for user <strong>{{ selectedUser.username }}</strong>?
-          Any integrations using their tokens will immediately lose access.
-        </v-card-text>
-        <v-card-actions class="px-4 pb-3">
-          <v-spacer></v-spacer>
-          <v-btn variant="text" @click="revokeTokensDialog = false">Cancel</v-btn>
-          <v-btn
-            color="warning"
-            variant="flat"
-            :loading="actionLoading"
-            @click="submitRevokeUserTokens"
-          >
-            Revoke All
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <ConfirmDialog
+      v-model="revokeTokensDialog"
+      title="Revoke API Tokens"
+      icon="mdi-key-remove"
+      confirm-text="Revoke All"
+      confirm-color="warning"
+      :max-width="420"
+      :loading="actionLoading"
+      @confirm="submitRevokeUserTokens"
+    >
+      <template v-if="selectedUser">
+        Are you sure you want to revoke all API tokens for user <strong>{{ selectedUser.username }}</strong>?
+        Any integrations using their tokens will immediately lose access.
+      </template>
+    </ConfirmDialog>
   </v-container>
 </template>
 
@@ -351,9 +333,11 @@ import {
   getRoleColor,
 } from '@/utils/userDisplay';
 import { minLengthRule, requiredRule } from '@/utils/validationRules';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 
 export default defineComponent({
   name: 'ConfigurationUsersView',
+  components: { ConfirmDialog },
   setup() {
     const eventBus = inject('eventBus') as any;
 
