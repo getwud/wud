@@ -72,7 +72,7 @@ describe('ContainersView', () => {
         }
       }
     });
-    wrapper.vm.onRefreshAllContainers(mockContainers);
+    wrapper.vm.containers = mockContainers;
   });
 
   afterEach(() => {
@@ -175,7 +175,7 @@ describe('ContainersView', () => {
           },
         },
       });
-      cell.vm.onRefreshAllContainers([{ ...mockContainers[1], ...container }]);
+      cell.vm.containers = [{ ...mockContainers[1], ...container }];
       return cell;
     };
 
@@ -974,7 +974,7 @@ describe('ContainersView', () => {
         coolingDownUntil: Date.now() + 3600000,
         result: { tag: '2.0.0' },
       };
-      wrapper.vm.onRefreshAllContainers([coolingContainer]);
+      wrapper.vm.containers = [coolingContainer];
       await wrapper.vm.$nextTick();
 
       expect(wrapper.vm.containers).toHaveLength(1);
@@ -1151,7 +1151,7 @@ describe('ContainersView', () => {
 
     it('renders official badge icon for official images', async () => {
       const testWrapper = mountWithSlotStubs();
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'official-1',
           displayName: 'Official App',
@@ -1168,7 +1168,7 @@ describe('ContainersView', () => {
           isOfficial: false,
           updateAvailable: false,
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const html = testWrapper.html();
@@ -1181,7 +1181,7 @@ describe('ContainersView', () => {
 
     it('renders an upstream tracking indicator for locally built images (#664)', async () => {
       const testWrapper = mountWithSlotStubs();
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'upstream-1',
           displayName: 'Caddy Porkbun',
@@ -1206,7 +1206,7 @@ describe('ContainersView', () => {
           image: { tag: { value: '1.0.0' }, registry: { name: 'hub' } },
           updateAvailable: false,
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const html = testWrapper.html();
@@ -1219,7 +1219,7 @@ describe('ContainersView', () => {
 
     it('matches the search query against the tracked upstream image (#664)', async () => {
       const testWrapper = mountWithSlotStubs();
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'upstream-1',
           displayName: 'Porkbun Proxy',
@@ -1247,7 +1247,7 @@ describe('ContainersView', () => {
           image: { name: 'org/regular', tag: { value: '1.0.0' }, registry: { name: 'hub' } },
           updateAvailable: false,
         },
-      ]);
+      ];
       testWrapper.vm.searchQuery = 'library/caddy';
       await testWrapper.vm.$nextTick();
 
@@ -1259,7 +1259,7 @@ describe('ContainersView', () => {
 
     it('renders 1-click changelog button when updateAvailable is true and changelogUrl is present', async () => {
       const testWrapper = mountWithSlotStubs();
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'updatable-with-changelog',
           displayName: 'Changelog App',
@@ -1269,7 +1269,7 @@ describe('ContainersView', () => {
           updateAvailable: true,
           changelogUrl: 'https://example.com/release-notes',
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const html = testWrapper.html();
@@ -1281,7 +1281,7 @@ describe('ContainersView', () => {
 
     it('renders context menu metadata links (docs, changelog, source)', async () => {
       const testWrapper = mountWithSlotStubs();
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'rich-meta-app',
           displayName: 'Rich Meta App',
@@ -1292,7 +1292,7 @@ describe('ContainersView', () => {
           upstreamUrl: 'https://example.com/source',
           updateAvailable: false,
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const html = testWrapper.html();
@@ -1309,7 +1309,7 @@ describe('ContainersView', () => {
       const testWrapper = mountWithSlotStubs();
       const fullDigest =
         'sha256:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c';
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'ha-stable',
           displayName: 'Home Assistant',
@@ -1352,7 +1352,7 @@ describe('ContainersView', () => {
             semverDiff: 'minor',
           },
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const rows = testWrapper.findAll('.table-row');
@@ -1378,7 +1378,7 @@ describe('ContainersView', () => {
     it('renders rebuild subtext for same-version digest updates and tooltip-only OCI version for tag updates (#1607)', async () => {
       const testWrapper = mountWithSlotStubs();
       const fullDigest = 'sha256:abcdef0123456789abcdef0123456789';
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'rebuild-app',
           displayName: 'Alpha Rebuild',
@@ -1420,7 +1420,7 @@ describe('ContainersView', () => {
             semverDiff: 'major',
           },
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const rows = testWrapper.findAll('.table-row');
@@ -1453,7 +1453,7 @@ describe('ContainersView', () => {
       const testWrapper = mountWithSlotStubs();
       const digestA = 'sha256:11112222333344445555666677778888';
       const digestB = 'sha256:aaaa2222333344445555666677778888';
-      testWrapper.vm.onRefreshAllContainers([
+      testWrapper.vm.containers = [
         {
           id: 'snoozed-with-version',
           displayName: 'Alpha Snoozed',
@@ -1474,7 +1474,7 @@ describe('ContainersView', () => {
           isSnoozed: true,
           snoozedVersion: digestB,
         },
-      ]);
+      ];
       await testWrapper.vm.$nextTick();
 
       const rows = testWrapper.findAll('.table-row');
