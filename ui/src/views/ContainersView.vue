@@ -581,10 +581,15 @@ import {
   VersionContainerLike,
   VersionFilters,
 } from "@/services/version";
-import { defineComponent } from "vue";
+import { defineComponent, ref } from "vue";
 import { useLayout } from "vuetify";
 import { useItemsPerPage } from "@/composables/useItemsPerPage";
 import { useCurrentUser } from "@/composables/useCurrentUser";
+import {
+  applyParsedFilterQuery,
+  parseFilterQuery,
+  useContainerFilters,
+} from "@/composables/useContainerFilters";
 
 export default defineComponent({
   components: {
@@ -602,21 +607,21 @@ export default defineComponent({
     const { mainRect } = useLayout();
     const { itemsPerPage } = useItemsPerPage();
     const { currentUser, canWrite, ensureCurrentUser } = useCurrentUser();
-    return { mainRect, itemsPerPage, currentUser, canWrite, ensureCurrentUser };
+    const containers = ref<any[]>([]);
+    const filters = useContainerFilters(containers);
+    return {
+      mainRect,
+      itemsPerPage,
+      currentUser,
+      canWrite,
+      ensureCurrentUser,
+      containers,
+      ...filters,
+    };
   },
 
   data() {
     return {
-      containers: [] as any[],
-      registrySelected: "",
-      watcherSelected: "",
-      stackSelected: "",
-      searchQuery: "",
-      updateKindSelected: [] as string[],
-      updateAvailableSelected: false,
-      groupByLabel: "",
-      oldestFirst: false,
-      
       drawerOpen: false,
       selectedContainer: null as any,
       drawerTab: "triggers",
@@ -757,51 +762,6 @@ export default defineComponent({
             : { ...column, cellProps: { class: "compact-summary-cell", role: "cell" } }),
       ];
     },
-    groupBy() {
-      if (this.groupByLabel) {
-        return [{ key: "containerGroup", order: "asc" }];
-      }
-      return [];
-    },
-    allContainerLabels() {
-      const allLabels = this.containers.reduce((acc, container) => {
-        return [...acc, ...Object.keys(container.labels ?? {})];
-      }, []);
-      return [...new Set(allLabels)].sort();
-    },
-    registries() {
-      return [...new Set(this.containers.map((c) => c.image?.registry?.name).filter(Boolean).sort())];
-    },
-    watchers() {
-      return [...new Set(this.containers.map((c) => c.watcher).sort())];
-    },
-    stacks() {
-      const allStacks = this.containers
-        .map((c) => c.stack)
-        .filter((s) => Boolean(s));
-      return [...new Set(allStacks)].sort();
-    },
-    updateCount() {
-      return this.containers.filter((c) => c.updateAvailable).length;
-    },
-    updateKinds() {
-      const kinds: string[] = [];
-      this.containers
-        .filter((c) => c.updateAvailable)
-        .forEach((c) => {
-          if (c.updateKind?.kind === "digest") {
-            kinds.push("digest");
-          }
-          if (
-            c.updateKind?.semverDiff &&
-            c.updateKind.semverDiff !== "unknown"
-          ) {
-            kinds.push(c.updateKind.semverDiff);
-          }
-          kinds.push(...Object.keys(c.result?.candidates || {}));
-        });
-      return [...new Set(kinds)].sort();
-    },
     selectedContainers(): any[] {
       const selected = new Set(this.selectedIds);
       return this.containers.filter((c: any) => selected.has(c.id) && this.isSelectable(c));
@@ -821,57 +781,6 @@ export default defineComponent({
         (c: any) =>
           c.stack && stackKeys.has(this.stackKey(c)) && !selected.has(c.id) && this.isSelectable(c),
       );
-    },
-    containersFiltered() {
-      return this.containers
-        .filter((c) => (this.registrySelected ? this.registrySelected === c.image?.registry?.name : true))
-        .filter((c) => (this.watcherSelected ? this.watcherSelected === c.watcher : true))
-        .filter((c) => (this.stackSelected ? this.stackSelected === c.stack : true))
-        .filter((c) => {
-          if (!this.updateKindSelected.length) return true;
-          return this.updateKindSelected.some((kind: string) =>
-            kind === "digest"
-              ? c.updateKind?.kind === "digest"
-              : c.updateKind?.semverDiff === kind || Boolean(c.result?.candidates?.[kind]),
-          );
-        })
-        .filter((c) => (this.updateAvailableSelected ? c.updateAvailable : true))
-        .filter((c) => {
-          if (!this.searchQuery) return true;
-          const q = this.searchQuery.toLowerCase().trim();
-          return (
-            (c.displayName && c.displayName.toLowerCase().includes(q)) ||
-            (c.name && c.name.toLowerCase().includes(q)) ||
-            (c.stack && c.stack.toLowerCase().includes(q)) ||
-            (c.image?.name && c.image.name.toLowerCase().includes(q)) ||
-            (c.image?.tag?.value && c.image.tag.value.toLowerCase().includes(q)) ||
-            (c.image?.version && c.image.version.toLowerCase().includes(q)) ||
-            (c.result?.version && c.result.version.toLowerCase().includes(q)) ||
-            (c.image?.upstream?.name && c.image.upstream.name.toLowerCase().includes(q)) ||
-            (c.image?.upstream?.ref && c.image.upstream.ref.toLowerCase().includes(q)) ||
-            (c.watcher && c.watcher.toLowerCase().includes(q))
-          );
-        })
-        .map((c) => ({
-          ...c,
-          containerGroup: this.groupByLabel
-            ? (c.labels && c.labels[this.groupByLabel] !== undefined && c.labels[this.groupByLabel] !== null && c.labels[this.groupByLabel] !== ""
-                ? String(c.labels[this.groupByLabel])
-                : "(empty)")
-            : "",
-        }))
-        .sort((a, b) => {
-          if (this.groupByLabel) {
-            if (a.containerGroup !== b.containerGroup) {
-              if (a.containerGroup === "(empty)") return 1;
-              if (b.containerGroup === "(empty)") return -1;
-              return a.containerGroup.localeCompare(b.containerGroup);
-            }
-          }
-          const getImageDate = (item: any) => new Date(item.image?.created || 0);
-          if (this.oldestFirst) return (getImageDate(a) as any) - (getImageDate(b) as any);
-          return (a.displayName || a.name || "").localeCompare(b.displayName || b.name || "");
-        });
     },
   },
 
@@ -1148,65 +1057,15 @@ export default defineComponent({
       }
     },
 
-    onRegistryChanged(val: string) { this.registrySelected = val; this.updateQueryParams(); },
-    onWatcherChanged(val: string) { this.watcherSelected = val; this.updateQueryParams(); },
-    onStackChanged(val: string) { this.stackSelected = val; this.updateQueryParams(); },
-    onStackChipClick(stackName: string) {
-      this.stackSelected = this.stackSelected === stackName ? "" : stackName;
-      this.updateQueryParams();
-    },
-    onSearchChanged(val: string) { this.searchQuery = val; },
-    onUpdateAvailableChanged() { this.updateAvailableSelected = !this.updateAvailableSelected; this.updateQueryParams(); },
-    onOldestFirstChanged() { this.oldestFirst = !this.oldestFirst; this.updateQueryParams(); },
-    onGroupByLabelChanged(val: string) { this.groupByLabel = val; this.updateQueryParams(); },
-    onUpdateKindChanged(val: string[]) { this.updateKindSelected = val ?? []; this.updateQueryParams(); },
-    
-    onResetFilters() {
-      this.registrySelected = "";
-      this.watcherSelected = "";
-      this.stackSelected = "";
-      this.searchQuery = "";
-      this.updateKindSelected = [];
-      this.groupByLabel = "";
-      this.updateAvailableSelected = false;
-      this.oldestFirst = false;
-      this.updateQueryParams();
-    },
-
-    updateQueryParams() {
-      const query: any = {};
-      if (this.registrySelected) query["registry"] = this.registrySelected;
-      if (this.watcherSelected) query["watcher"] = this.watcherSelected;
-      if (this.stackSelected) query["stack"] = this.stackSelected;
-      if (this.updateKindSelected.length) query["update-kind"] = this.updateKindSelected.join(",");
-      if (this.updateAvailableSelected) query["update-available"] = String(this.updateAvailableSelected);
-      if (this.oldestFirst) query["oldest-first"] = String(this.oldestFirst);
-      if (this.groupByLabel) query["group-by-label"] = this.groupByLabel;
-      this.$router.push({ query });
-    },
-    
-    
   },
 
   async beforeRouteEnter(to, from, next) {
-    const rs = to.query["registry"];
-    const ws = to.query["watcher"];
-    const ss = to.query["stack"];
-    const uk = to.query["update-kind"];
-    const ua = to.query["update-available"];
-    const of = to.query["oldest-first"];
-    const gl = to.query["group-by-label"];
-    
+    const parsed = parseFilterQuery(to.query);
+
     try {
       const containers = await getAllContainers();
       next((vm: any) => {
-        if (rs) vm.registrySelected = rs;
-        if (ws) vm.watcherSelected = ws;
-        if (ss) vm.stackSelected = ss;
-        if (uk) vm.updateKindSelected = String(uk).split(",").filter(Boolean);
-        if (ua) vm.updateAvailableSelected = String(ua).toLowerCase() === "true";
-        if (of) vm.oldestFirst = String(of).toLowerCase() === "true";
-        if (gl) vm.groupByLabel = gl;
+        applyParsedFilterQuery(vm, parsed);
         vm.containers = containers;
       });
     } catch (e: any) {
