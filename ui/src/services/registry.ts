@@ -1,5 +1,6 @@
 import { apiFetch, ProviderIconItem, resolveProviderIcon } from "./base";
 import { isDemoMode, mockService } from "./mock";
+import type { ConfigurationResource } from "@/types";
 
 const DEFAULT_REGISTRY_ICON = "si-linuxcontainers";
 
@@ -45,12 +46,11 @@ function getRegistryProviderIcon(provider: string, registryItem?: ProviderIconIt
 
 /**
  * get all registries.
- * @returns {Promise<any>}
  */
-async function getAllRegistries(): Promise<any> {
+async function getAllRegistries(): Promise<ConfigurationResource[]> {
   const data = isDemoMode()
     ? await mockService.getAllRegistries()
-    : await apiFetch("api/registries");
+    : await apiFetch<ConfigurationResource[]>("api/registries");
   registriesCache = Array.isArray(data) ? data : [];
   return data;
 }

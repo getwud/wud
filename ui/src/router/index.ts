@@ -7,7 +7,18 @@ import {
 } from "vue-router";
 import { getUser } from "@/services/auth";
 import { isDemoMode } from "@/services/mock";
+import type { EventBus } from "@/types";
 import { nextTick } from "vue";
+
+interface RouterWithApp {
+  app?: {
+    config?: {
+      globalProperties?: {
+        $eventBus?: EventBus;
+      };
+    };
+  };
+}
 
 const routes: RouteRecordRaw[] = [
   {
@@ -81,7 +92,7 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: isDemoMode()
     ? createWebHashHistory()
-    : createWebHistory((window as any).__WUD_BASE_PATH__ || '/'),
+    : createWebHistory(window.__WUD_BASE_PATH__ || '/'),
   routes,
 });
 
@@ -144,8 +155,6 @@ export function getSafeRedirect(url: unknown): string | { name: "home" } {
 
 /**
  * Apply authentication navigation guard.
- * @param to
- * @returns {Promise<any>}
  */
 export async function applyAuthNavigationGuard(to: RouteLocationNormalized) {
   // Allow forcing access to the login page when capturing screenshots by
@@ -177,8 +186,10 @@ export async function applyAuthNavigationGuard(to: RouteLocationNormalized) {
 
       // Emit authenticated event after navigation
       nextTick(() => {
-        if ((router as any).app?.config?.globalProperties?.$eventBus) {
-          (router as any).app.config.globalProperties.$eventBus.emit("authenticated", user);
+        const routerEventBus = (router as unknown as RouterWithApp).app?.config
+          ?.globalProperties?.$eventBus;
+        if (routerEventBus) {
+          routerEventBus.emit("authenticated", user);
         }
       });
 

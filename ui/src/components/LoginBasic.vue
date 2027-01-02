@@ -144,7 +144,7 @@ export default defineComponent({
         try {
           await loginBasic(this.username, this.password);
           this.$emit("authentication-success");
-        } catch (e: any) {
+        } catch {
           this.errorMessage = "Invalid username or password";
           this.$eventBus?.emit(
             "notify",

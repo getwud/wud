@@ -48,6 +48,7 @@ import {
   isThemePreference,
   storeThemePreference,
 } from "@/services/theme";
+import type { EventBus, User } from "@/types";
 
 export default defineComponent({
   components: {
@@ -59,7 +60,7 @@ export default defineComponent({
     const route = useRoute();
     const theme = useTheme();
     applyThemePreference(theme, getStoredThemePreference());
-    const eventBus = inject("eventBus") as any;
+    const eventBus = inject<EventBus>("eventBus");
     const instance = getCurrentInstance();
 
     const snackbarMessage = ref("");
@@ -71,7 +72,7 @@ export default defineComponent({
       return currentUser.value !== null;
     });
 
-    const onAuthenticated = (userData: any) => {
+    const onAuthenticated = (userData?: User | null) => {
       setCurrentUser(userData ?? null);
       ensureServerConfig().then((config) => {
         if (config && instance) {
@@ -98,9 +99,13 @@ export default defineComponent({
     };
 
     onMounted(async () => {
-      eventBus.on("authenticated", onAuthenticated);
-      eventBus.on("notify", notify);
-      eventBus.on("notify:close", notifyClose);
+      eventBus?.on("authenticated", (userData) =>
+        onAuthenticated(userData as User | null | undefined),
+      );
+      eventBus?.on("notify", (message, level) =>
+        notify(String(message), typeof level === "string" ? level : "info"),
+      );
+      eventBus?.on("notify:close", notifyClose);
     });
 
     // Watch route changes to clear user on login page and check auth state

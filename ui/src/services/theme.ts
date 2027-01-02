@@ -1,6 +1,7 @@
 import { ref } from 'vue';
+import type { ThemePreference } from '@/types';
 
-export type ThemePreference = 'light' | 'dark' | 'system';
+export type { ThemePreference };
 
 export const THEME_PREFERENCES: ThemePreference[] = ['light', 'dark', 'system'];
 

@@ -324,6 +324,8 @@ import { logout } from "@/services/auth";
 import { getAppInfos } from "@/services/app";
 import { isDemoMode, mockService } from "@/services/mock";
 import { DEMO_USERS, getRoleColor } from "@/utils/userDisplay";
+import { getErrorMessage } from "@/utils/error";
+import type { EventBus } from "@/types";
 
 export default defineComponent({
   props: {
@@ -335,7 +337,7 @@ export default defineComponent({
   setup(props) {
     const theme = useTheme();
     const router = useRouter();
-    const eventBus = inject("eventBus") as any;
+    const eventBus = inject<EventBus>("eventBus");
 
     const mini = ref(true);
     themePreference.value = getStoredThemePreference();
@@ -384,7 +386,7 @@ export default defineComponent({
 
     const configurationItemsSorted = computed(() => {
       return configurationItems.filter((item) => {
-        if ((item as any).adminOnly) {
+        if (item.adminOnly) {
           return isAdmin.value;
         }
         return true;
@@ -412,16 +414,16 @@ export default defineComponent({
       try {
         const logoutResult = await logout();
         if (logoutResult && logoutResult.logoutUrl) {
-          window.location = logoutResult.logoutUrl as any;
+          window.location.href = logoutResult.logoutUrl;
         } else {
           await router.push({
             name: "login",
           });
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         eventBus?.emit(
           "notify",
-          `Error when trying to logout (${e.message})`,
+          `Error when trying to logout (${getErrorMessage(e)})`,
           "error",
         );
       }

@@ -26,6 +26,7 @@
 <script lang="ts">
 import ContainerTrigger from "@/components/ContainerTrigger.vue";
 import { getContainerTriggers } from "@/services/container";
+import type { ContainerTriggerItem } from "@/types";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -41,7 +42,7 @@ export default defineComponent({
 
   data() {
     return {
-      triggers: [] as any[],
+      triggers: [] as ContainerTriggerItem[],
       loading: false,
     };
   },

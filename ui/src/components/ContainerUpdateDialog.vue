@@ -140,6 +140,7 @@ import {
   FormattedNewVersion,
   VersionFilters,
 } from "@/services/version";
+import type { Container, ContainerTriggerItem } from "@/types";
 
 // Kept in sync with UPDATE_TRIGGER_TYPES in app/triggers/associatedTriggers.ts,
 // which the Home Assistant MQTT install handler also uses so both surfaces
@@ -151,54 +152,7 @@ export const UPDATER_TRIGGER_TYPES = ["docker", "dockercompose", "command", "nom
 // so the dialog does not offer them for such containers.
 export const PULL_BASED_TRIGGER_TYPES = ["docker", "dockercompose", "nomad"];
 
-interface TriggerConfig {
-  threshold?: string;
-  includebydefault?: boolean;
-  [key: string]: unknown;
-}
-
-interface ContainerTriggerItem {
-  id?: string;
-  type: string;
-  name: string;
-  configuration?: TriggerConfig;
-}
-
-interface ContainerUpdateDialogProps {
-  id?: string;
-  name?: string;
-  displayName?: string;
-  watcher?: string;
-  image?: {
-    name?: string;
-    path?: string;
-    registry?: { name?: string };
-    tag?: { value?: string };
-    version?: string;
-    created?: string;
-    upstream?: {
-      ref?: string;
-      source?: string;
-      name?: string;
-      registry?: { name?: string };
-      tag?: string;
-    };
-  };
-  updateKind?: {
-    kind?: string;
-    localValue?: string;
-    remoteValue?: string;
-    semverDiff?: string;
-  };
-  result?: {
-    created?: string;
-    tag?: string;
-    version?: string;
-    digest?: string;
-  };
-  isCoolingDown?: boolean;
-  coolingDownUntil?: number;
-}
+type ContainerUpdateDialogProps = Partial<Container>;
 
 export default defineComponent({
   name: "ContainerUpdateDialog",

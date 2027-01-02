@@ -1,29 +1,10 @@
 import { apiFetch } from "./base";
 import { isDemoMode, mockService } from "./mock";
-import { ItemsPerPageValue } from "./user";
+import type { ServerConfiguration, ServerInfo } from "@/types";
 
-export interface ServerConfiguration {
-  port?: number;
-  basepath?: string;
-  cors?: {
-    enabled?: boolean;
-    origin?: string;
-    methods?: string;
-  };
-  feature?: {
-    delete?: boolean;
-  };
-  ui?: {
-    itemsperpage?: ItemsPerPageValue;
-  };
-  [key: string]: any;
-}
+export type { ServerConfiguration, ServerInfo };
 
-export interface ServerInfo {
-  configuration?: ServerConfiguration;
-}
-
-function getServerIcon() {
+function getServerIcon(): string {
   return "mdi-connection";
 }
 

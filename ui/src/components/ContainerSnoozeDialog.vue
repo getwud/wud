@@ -34,21 +34,10 @@
 <script lang="ts">
 import { defineComponent, PropType } from "vue";
 import { snoozeContainer } from "@/services/container";
+import type { Container, SnoozeDuration } from "@/types";
 
-export type SnoozeDuration = "indefinitely" | "1_day" | "1_week" | "1_month";
-
-export interface SnoozeTargetContainer {
-  id: string;
-  name?: string;
-  displayName?: string;
-  updateKind?: {
-    remoteValue?: string;
-  };
-  result?: {
-    tag?: string;
-    digest?: string;
-  };
-}
+export type { SnoozeDuration };
+export type SnoozeTargetContainer = Container;
 
 export default defineComponent({
   name: "ContainerSnoozeDialog",

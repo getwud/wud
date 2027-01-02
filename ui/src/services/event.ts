@@ -1,13 +1,12 @@
 import { ref } from 'vue';
 import { url } from './base';
-
-type ConnectionState = 'connected' | 'reconnecting' | 'offline';
+import type { SseConnectionState, SseEvent, SseEventCallback } from '@/types';
 
 class EventService {
-    public connectionState = ref<ConnectionState>('offline');
-    public lastEvent = ref<any>(null);
+    public connectionState = ref<SseConnectionState>('offline');
+    public lastEvent = ref<SseEvent | null>(null);
     private eventSource: EventSource | null = null;
-    private handlers: Record<string, Array<(data: any) => void>> = {};
+    private handlers: Record<string, Array<SseEventCallback<unknown>>> = {};
 
     constructor() {
         // Service starts offline; connect() must be called explicitly when authenticated
@@ -33,12 +32,12 @@ class EventService {
         this.eventSource.onmessage = (e) => {
             if (e.data === ': keepalive') return;
             try {
-                const parsed = JSON.parse(e.data);
+                const parsed = JSON.parse(e.data) as SseEvent;
                 this.lastEvent.value = parsed;
                 if (parsed.type && this.handlers[parsed.type]) {
                     this.handlers[parsed.type].forEach(cb => cb(parsed.data));
                 }
-            } catch (err) {
+            } catch {
                 // ignore parse errors
             }
         };
@@ -52,16 +51,18 @@ class EventService {
         this.connectionState.value = 'offline';
     }
 
-    public on(event: string, callback: (data: any) => void) {
+    public on<T = unknown>(event: string, callback: SseEventCallback<T>) {
         if (!this.handlers[event]) {
             this.handlers[event] = [];
         }
-        this.handlers[event].push(callback);
+        this.handlers[event].push(callback as SseEventCallback<unknown>);
     }
 
-    public off(event: string, callback: (data: any) => void) {
+    public off<T = unknown>(event: string, callback: SseEventCallback<T>) {
         if (this.handlers[event]) {
-            this.handlers[event] = this.handlers[event].filter(cb => cb !== callback);
+            this.handlers[event] = this.handlers[event].filter(
+                cb => cb !== (callback as SseEventCallback<unknown>),
+            );
         }
     }
 

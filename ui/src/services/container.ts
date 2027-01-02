@@ -1,25 +1,33 @@
 import { apiFetch, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
+import type {
+  Container,
+  ContainerTriggerBatchRunRequest,
+  ContainerTriggerItem,
+  ContainerTriggerRunRequest,
+  SnoozeContainerPayload,
+  TriggerRunResult,
+} from "@/types";
 
-function getContainerIcon() {
+function getContainerIcon(): string {
   return "mdi-docker";
 }
 
-async function getAllContainers() {
+async function getAllContainers(): Promise<Container[]> {
   if (isDemoMode()) {
     return mockService.getAllContainers();
   }
-  return apiFetch("api/containers");
+  return apiFetch<Container[]>("api/containers");
 }
 
-async function refreshAllContainers() {
+async function refreshAllContainers(): Promise<Container[]> {
   if (isDemoMode()) {
     return mockService.refreshAllContainers();
   }
-  return apiFetch("api/containers/watch?async=true", { method: "POST" });
+  return apiFetch<Container[]>("api/containers/watch?async=true", { method: "POST" });
 }
 
-async function refreshContainer(containerId) {
+async function refreshContainer(containerId: string): Promise<Container | undefined> {
   if (isDemoMode()) {
     return mockService.refreshContainer(containerId);
   }
@@ -30,21 +38,23 @@ async function refreshContainer(containerId) {
   if (response.status === 404) {
     return undefined;
   }
-  return response.json();
+  return response.json() as Promise<Container>;
 }
 
-async function deleteContainer(containerId) {
+async function deleteContainer(
+  containerId: string,
+): Promise<Response | { ok: boolean; status: number }> {
   if (isDemoMode()) {
     return mockService.deleteContainer(containerId);
   }
   return fetch(url(`api/containers/${containerId}`), { method: "DELETE", credentials: "include" });
 }
 
-async function getContainerTriggers(containerId) {
+async function getContainerTriggers(containerId: string): Promise<ContainerTriggerItem[]> {
   if (isDemoMode()) {
     return mockService.getContainerTriggers(containerId);
   }
-  return apiFetch(`api/containers/${containerId}/triggers`);
+  return apiFetch<ContainerTriggerItem[]>(`api/containers/${containerId}/triggers`);
 }
 
 async function runTrigger({
@@ -52,17 +62,12 @@ async function runTrigger({
   triggerType,
   triggerName,
   overrideCooldown,
-}: {
-  containerId: string;
-  triggerType: string;
-  triggerName: string;
-  overrideCooldown?: boolean;
-}) {
+}: ContainerTriggerRunRequest): Promise<TriggerRunResult> {
   if (isDemoMode()) {
     return mockService.runContainerTrigger({ containerId, triggerType, triggerName, overrideCooldown });
   }
   const query = overrideCooldown ? "?overrideCooldown=true" : "";
-  return apiFetch(
+  return apiFetch<TriggerRunResult>(
     `api/containers/${containerId}/triggers/${triggerType}/${triggerName}${query}`,
     {
       method: "POST",
@@ -78,16 +83,11 @@ async function runTriggerBatch({
   triggerType,
   triggerName,
   overrideCooldown,
-}: {
-  containerIds: string[];
-  triggerType: string;
-  triggerName: string;
-  overrideCooldown?: boolean;
-}) {
+}: ContainerTriggerBatchRunRequest): Promise<TriggerRunResult> {
   if (isDemoMode()) {
     return mockService.runContainerTriggerBatch({ containerIds, triggerType, triggerName, overrideCooldown });
   }
-  return apiFetch(`api/containers/triggers/${triggerType}/${triggerName}`, {
+  return apiFetch<TriggerRunResult>(`api/containers/triggers/${triggerType}/${triggerName}`, {
     method: "POST",
     body: {
       containers: containerIds,
@@ -99,23 +99,23 @@ async function runTriggerBatch({
 
 async function snoozeContainer(
   containerId: string,
-  { version, until }: { version?: string; until?: number } = {},
-) {
+  { version, until }: SnoozeContainerPayload = {},
+): Promise<Container> {
   if (isDemoMode()) {
     return mockService.snoozeContainer(containerId, { version, until });
   }
-  return apiFetch(`api/containers/${containerId}/snooze`, {
+  return apiFetch<Container>(`api/containers/${containerId}/snooze`, {
     method: "POST",
     body: { version, until },
     checkOk: true,
   });
 }
 
-async function unsnoozeContainer(containerId: string) {
+async function unsnoozeContainer(containerId: string): Promise<Container> {
   if (isDemoMode()) {
     return mockService.unsnoozeContainer(containerId);
   }
-  return apiFetch(`api/containers/${containerId}/snooze`, {
+  return apiFetch<Container>(`api/containers/${containerId}/snooze`, {
     method: "DELETE",
     checkOk: true,
   });

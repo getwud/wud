@@ -89,7 +89,16 @@ import { getLog, getLogIcon } from "@/services/log";
 import { getStore, getStoreIcon } from "@/services/store";
 import { copyAndNotify } from "@/services/clipboard";
 import { flattenConfiguration, type ConfigurationParam } from "@/utils/configuration";
+import { getErrorMessage } from "@/utils/error";
+import type { EventBus, LogConfig, ServerInfo, StoreInfo } from "@/types";
 import { defineComponent } from "vue";
+
+interface ServerRouteVm {
+  server: ServerInfo;
+  store: StoreInfo;
+  log: LogConfig | Record<string, unknown>;
+  $eventBus?: EventBus;
+}
 
 export default defineComponent({
   name: "ConfigurationServerView",
@@ -98,9 +107,9 @@ export default defineComponent({
   },
   data() {
     return {
-      server: {} as any,
-      store: {} as any,
-      log: {} as any,
+      server: {} as ServerInfo,
+      store: {} as StoreInfo,
+      log: {} as LogConfig | Record<string, unknown>,
       search: "",
       isLoading: false,
     };
@@ -180,10 +189,10 @@ export default defineComponent({
         this.server = server;
         this.store = store;
         this.log = log;
-      } catch (e: any) {
+      } catch (e: unknown) {
         this.$eventBus?.emit(
           "notify",
-          `Error when trying to load the server configuration (${e.message})`,
+          `Error when trying to load the server configuration (${getErrorMessage(e)})`,
           "error"
         );
       } finally {
@@ -200,16 +209,17 @@ export default defineComponent({
         getLog(),
       ]);
 
-      next((vm: any) => {
-        vm.server = server;
-        vm.store = store;
-        vm.log = log;
+      next((vm) => {
+        const serverVm = vm as unknown as ServerRouteVm;
+        serverVm.server = server;
+        serverVm.store = store;
+        serverVm.log = log;
       });
-    } catch (e: any) {
-      next((vm: any) => {
-        vm.$eventBus?.emit(
+    } catch (e: unknown) {
+      next((vm) => {
+        (vm as unknown as ServerRouteVm).$eventBus?.emit(
           "notify",
-          `Error when trying to load the server configuration (${e.message})`,
+          `Error when trying to load the server configuration (${getErrorMessage(e)})`,
           "error"
         );
       });

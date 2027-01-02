@@ -11,8 +11,18 @@ import {
   mockStrategies,
   mockUser,
 } from "./data/server";
-import type { UserItem } from "../user";
-import type { ApiTokenItem } from "../profile";
+import type {
+  ApiToken as ApiTokenItem,
+  Container,
+  ContainerTriggerBatchRunRequest,
+  ContainerTriggerRunRequest,
+  CreateTokenPayload,
+  CreateUserPayload,
+  SnoozeContainerPayload,
+  UpdateUserPayload,
+  User as UserItem,
+  UserPreferences,
+} from "@/types";
 
 export function isDemoMode(): boolean {
   if (
@@ -22,7 +32,7 @@ export function isDemoMode(): boolean {
     return true;
   }
   if (typeof window !== "undefined") {
-    if ((window as any).__WUD_DEMO_MODE__ === true) {
+    if (window.__WUD_DEMO_MODE__ === true) {
       return true;
     }
     try {
@@ -41,8 +51,8 @@ export function isDemoMode(): boolean {
 }
 
 // In-memory demo state for interactive experience
-let containersState = JSON.parse(JSON.stringify(mockContainers));
-let currentUser: any = { ...mockUser };
+let containersState: Container[] = JSON.parse(JSON.stringify(mockContainers));
+let currentUser: UserItem | undefined = { ...(mockUser as UserItem) };
 
 const initialMockUsers: UserItem[] = [
   {
@@ -164,19 +174,22 @@ export const mockService = {
 
   async refreshContainer(containerId: string) {
     await delay(400);
-    const found = containersState.find((c: any) => c.id === containerId);
+    const found = containersState.find((c) => c.id === containerId);
     return found ? JSON.parse(JSON.stringify(found)) : undefined;
   },
 
   async deleteContainer(containerId: string) {
     await delay(250);
-    containersState = containersState.filter((c: any) => c.id !== containerId);
+    containersState = containersState.filter((c) => c.id !== containerId);
     return { ok: true, status: 200 };
   },
 
-  async snoozeContainer(containerId: string, { version, until }: any = {}) {
+  async snoozeContainer(
+    containerId: string,
+    { version, until }: SnoozeContainerPayload = {},
+  ) {
     await delay(250);
-    const found = containersState.find((c: any) => c.id === containerId);
+    const found = containersState.find((c) => c.id === containerId);
     if (!found) throw new Error("Container not found");
     found.snoozedVersion = version || found.result?.tag || found.result?.digest;
     found.snoozedUntil = until ?? null;
@@ -187,7 +200,7 @@ export const mockService = {
 
   async unsnoozeContainer(containerId: string) {
     await delay(250);
-    const found = containersState.find((c: any) => c.id === containerId);
+    const found = containersState.find((c) => c.id === containerId);
     if (!found) throw new Error("Container not found");
     found.snoozedVersion = null;
     found.snoozedUntil = null;
@@ -210,7 +223,12 @@ export const mockService = {
     }));
   },
 
-  async runContainerTrigger({ containerId, triggerType, triggerName, overrideCooldown }: any) {
+  async runContainerTrigger({
+    containerId,
+    triggerType,
+    triggerName,
+    overrideCooldown,
+  }: ContainerTriggerRunRequest) {
     await delay(500);
     return {
       status: 200,
@@ -218,7 +236,12 @@ export const mockService = {
     };
   },
 
-  async runContainerTriggerBatch({ containerIds, triggerType, triggerName, overrideCooldown }: any) {
+  async runContainerTriggerBatch({
+    containerIds,
+    triggerType,
+    triggerName,
+    overrideCooldown,
+  }: ContainerTriggerBatchRunRequest) {
     await delay(500);
     return {
       status: 200,
@@ -238,7 +261,14 @@ export const mockService = {
     return JSON.parse(JSON.stringify(mockTriggers));
   },
 
-  async runTrigger({ triggerType, triggerName }: any) {
+  async runTrigger({
+    triggerType,
+    triggerName,
+  }: {
+    triggerType: string;
+    triggerName: string;
+    container?: Record<string, unknown>;
+  }) {
     await delay(500);
     return {
       status: 200,
@@ -274,12 +304,12 @@ export const mockService = {
     return JSON.parse(JSON.stringify(usersState));
   },
 
-  async createUser(data: any): Promise<UserItem> {
+  async createUser(data: CreateUserPayload): Promise<UserItem> {
     await delay(100);
     const newUser: UserItem = {
       id: `user-${Date.now()}`,
       username: data.username,
-      role: (data.role as "admin" | "rw" | "ro") || "ro",
+      role: data.role || "ro",
       provider: "local",
       preferences: { theme: "light" },
     };
@@ -287,7 +317,7 @@ export const mockService = {
     return { ...newUser };
   },
 
-  async updateUser(id: string, data: any): Promise<UserItem> {
+  async updateUser(id: string, data: UpdateUserPayload): Promise<UserItem> {
     await delay(100);
     if (data?.revokeTokens === true) {
       tokensState = tokensState.filter((t) => t.userId !== id);
@@ -300,7 +330,7 @@ export const mockService = {
     return {
       id,
       username: "updated-user",
-      role: (data.role as "admin" | "rw" | "ro") || "ro",
+      role: data.role || "ro",
       provider: "local",
     };
   },
@@ -323,17 +353,19 @@ export const mockService = {
   // Profile & Tokens
   async getProfile(): Promise<UserItem> {
     await delay(50);
-    return { ...currentUser };
+    return { ...(currentUser || (mockUser as UserItem)) };
   },
 
-  async updatePreferences(preferences: any): Promise<UserItem> {
+  async updatePreferences(preferences: UserPreferences): Promise<UserItem> {
     await delay(50);
-    currentUser.preferences = { ...currentUser.preferences, ...preferences };
-    const found = usersState.find((u) => u.id === currentUser.id);
+    const active = currentUser || { ...(mockUser as UserItem) };
+    active.preferences = { ...active.preferences, ...preferences };
+    currentUser = active;
+    const found = usersState.find((u) => u.id === active.id);
     if (found) {
-      found.preferences = { ...currentUser.preferences };
+      found.preferences = { ...active.preferences };
     }
-    return { ...currentUser };
+    return { ...active };
   },
 
   async updatePassword(
@@ -362,14 +394,16 @@ export const mockService = {
     return JSON.parse(JSON.stringify(tokensState.filter((t) => t.userId === currentId)));
   },
 
-  async createToken(data: any): Promise<{ token: ApiTokenItem; rawSecret: string }> {
+  async createToken(
+    data: CreateTokenPayload,
+  ): Promise<{ token: ApiTokenItem; rawSecret: string }> {
     await delay(100);
     const currentId = currentUser?.id || "user-admin-1";
     const newToken: ApiTokenItem = {
       id: `token-${Date.now()}`,
       userId: currentId,
       name: data.name,
-      scopes: (data.scopes as ("read" | "write")[]) || ["read"],
+      scopes: data.scopes || ["read"],
       expiresAt: data.expiresAt || null,
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
@@ -389,7 +423,7 @@ export const mockService = {
   // Reset demo state if needed
   resetState() {
     containersState = JSON.parse(JSON.stringify(mockContainers));
-    currentUser = { ...mockUser };
+    currentUser = { ...(mockUser as UserItem) };
     usersState = JSON.parse(JSON.stringify(initialMockUsers));
     tokensState = JSON.parse(JSON.stringify(initialMockTokens));
   },

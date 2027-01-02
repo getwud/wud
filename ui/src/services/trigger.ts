@@ -1,5 +1,6 @@
 import { apiFetch, ProviderIconItem, resolveProviderIcon, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
+import type { TriggerResource, TriggerRunResult } from "@/types";
 
 const DEFAULT_TRIGGER_ICON = "mdi-bell-ring";
 
@@ -66,18 +67,23 @@ function getTriggerProviderIcon(provider: string, triggerItem?: ProviderIconItem
 
 /**
  * get all triggers.
- * @returns {Promise<any>}
  */
-async function getAllTriggers(): Promise<any> {
+async function getAllTriggers(): Promise<TriggerResource[]> {
   const data = isDemoMode()
     ? await mockService.getAllTriggers()
-    : await apiFetch("api/triggers");
+    : await apiFetch<TriggerResource[]>("api/triggers");
 
   if (Array.isArray(data)) {
-    const triggers = data.map((trigger: any) => ({
-      ...trigger,
-      icon: trigger?.configuration?.icon || getTriggerProviderIcon(trigger.type, trigger),
-    }));
+    const triggers = data.map((trigger: TriggerResource) => {
+      const configIcon =
+        typeof trigger?.configuration?.icon === "string"
+          ? trigger.configuration.icon
+          : undefined;
+      return {
+        ...trigger,
+        icon: configIcon || getTriggerProviderIcon(trigger.type || "", trigger),
+      };
+    });
     triggersCache = triggers;
     return triggers;
   }
@@ -96,8 +102,8 @@ async function runTrigger({
 }: {
   triggerType: string;
   triggerName: string;
-  container?: any;
-}): Promise<any> {
+  container?: Record<string, unknown>;
+}): Promise<TriggerRunResult> {
   if (isDemoMode()) {
     return mockService.runTrigger({ triggerType, triggerName, container });
   }
@@ -107,7 +113,7 @@ async function runTrigger({
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(container),
   });
-  const json = await response.json();
+  const json = (await response.json()) as TriggerRunResult & { error?: string };
   if (response.status !== 200) {
     throw new Error(json.message || json.error || "Unknown error");
   }

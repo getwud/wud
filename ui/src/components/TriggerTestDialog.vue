@@ -133,7 +133,14 @@
 <script lang="ts">
 import { getAllContainers } from "@/services/container";
 import { runTrigger } from "@/services/trigger";
+import { getErrorMessage } from "@/utils/error";
+import type { Container, ContainerImage } from "@/types";
 import { defineComponent } from "vue";
+
+interface ContainerSelectOption {
+  title: string;
+  value: string | null;
+}
 
 export default defineComponent({
   name: "TriggerTestDialog",
@@ -151,7 +158,7 @@ export default defineComponent({
   data() {
     return {
       isTriggering: false,
-      containers: [] as any[],
+      containers: [] as Container[],
       selectedContainerId: null as string | null,
       container: {
         id: "123456789",
@@ -173,12 +180,12 @@ export default defineComponent({
     };
   },
   computed: {
-    containerOptions(): any[] {
-      const mockOption = {
+    containerOptions(): ContainerSelectOption[] {
+      const mockOption: ContainerSelectOption = {
         title: "Mock Container (Sample data)",
         value: null,
       };
-      const realOptions = (this.containers || []).map((c: any) => ({
+      const realOptions: ContainerSelectOption[] = (this.containers || []).map((c) => ({
         title: `${c.name} (${c.watcher})`,
         value: c.id,
       }));
@@ -193,11 +200,11 @@ export default defineComponent({
     },
     selectedContainerId(newId: string | null) {
       if (newId) {
-        const selected = (this.containers || []).find((c: any) => c.id === newId);
+        const selected = (this.containers || []).find((c) => c.id === newId);
         if (selected) {
           this.container.id = selected.id;
-          this.container.name = selected.name;
-          this.container.watcher = selected.watcher;
+          this.container.name = selected.name ?? "";
+          this.container.watcher = selected.watcher ?? "";
           if (selected.image?.tag?.value) {
             this.container.updateKind.localValue = selected.image.tag.value;
           }
@@ -224,27 +231,27 @@ export default defineComponent({
     close() {
       this.$emit("update:modelValue", false);
     },
-    sanitizeImage(image: any): Record<string, any> | undefined {
+    sanitizeImage(image: ContainerImage | undefined): Record<string, unknown> | undefined {
       if (!image || typeof image !== "object") {
         return undefined;
       }
-      const sanitized: Record<string, any> = {};
+      const sanitized: Record<string, unknown> = {};
       if (typeof image.id === "string") sanitized.id = image.id;
       if (typeof image.name === "string") sanitized.name = image.name;
       if (image.registry && typeof image.registry === "object") {
-        const registry: Record<string, any> = {};
+        const registry: Record<string, unknown> = {};
         if (typeof image.registry.name === "string") registry.name = image.registry.name;
         if (typeof image.registry.url === "string") registry.url = image.registry.url;
         if (Object.keys(registry).length > 0) sanitized.registry = registry;
       }
       if (image.tag && typeof image.tag === "object") {
-        const tag: Record<string, any> = {};
+        const tag: Record<string, unknown> = {};
         if (typeof image.tag.value === "string") tag.value = image.tag.value;
         if (typeof image.tag.semver === "boolean") tag.semver = image.tag.semver;
         if (Object.keys(tag).length > 0) sanitized.tag = tag;
       }
       if (image.digest && typeof image.digest === "object") {
-        const digest: Record<string, any> = {};
+        const digest: Record<string, unknown> = {};
         if (typeof image.digest.watch === "boolean") digest.watch = image.digest.watch;
         if (typeof image.digest.value === "string") digest.value = image.digest.value;
         if (typeof image.digest.repo === "string") digest.repo = image.digest.repo;
@@ -263,7 +270,7 @@ export default defineComponent({
       if (!this.trigger) return;
       this.isTriggering = true;
       try {
-        const result: Record<string, any> = {
+        const result: Record<string, unknown> = {
           link: this.container.result.link,
         };
         if (this.container.updateKind.kind === "tag") {
@@ -272,7 +279,7 @@ export default defineComponent({
           result.digest = this.container.updateKind.remoteValue;
         }
 
-        const updateKind: Record<string, any> = {
+        const updateKind: Record<string, unknown> = {
           kind: this.container.updateKind.kind,
           localValue: this.container.updateKind.localValue,
           remoteValue: this.container.updateKind.remoteValue,
@@ -281,7 +288,7 @@ export default defineComponent({
           updateKind.semverDiff = this.container.updateKind.semverDiff;
         }
 
-        const payload: Record<string, any> = {
+        const payload: Record<string, unknown> = {
           id: this.container.id,
           name: this.container.name,
           watcher: this.container.watcher,
@@ -292,7 +299,7 @@ export default defineComponent({
 
         if (this.selectedContainerId) {
           const selectedContainer = (this.containers || []).find(
-            (c: any) => c.id === this.selectedContainerId,
+            (c) => c.id === this.selectedContainerId,
           );
           if (selectedContainer) {
             if (typeof selectedContainer.displayName === "string") {
@@ -317,10 +324,10 @@ export default defineComponent({
         });
         this.$eventBus?.emit("notify", "Trigger executed with success");
         this.close();
-      } catch (err: any) {
+      } catch (err: unknown) {
         this.$eventBus?.emit(
           "notify",
-          `Trigger executed with error (${err.message})`,
+          `Trigger executed with error (${getErrorMessage(err)})`,
           "error",
         );
       } finally {

@@ -131,7 +131,19 @@ import { getRegistryIcon, getAllRegistries } from "@/services/registry";
 import { getTriggerIcon, getAllTriggers } from "@/services/trigger";
 import { getWatcherIcon, getAllWatchers } from "@/services/watcher";
 import { useCurrentUser } from "@/composables/useCurrentUser";
+import { getErrorMessage } from "@/utils/error";
+import type { EventBus } from "@/types";
 import { defineComponent } from "vue";
+
+interface HomeRouteVm {
+  containersCount: number;
+  triggersCount: number;
+  watchersCount: number;
+  registriesCount: number;
+  containersToUpdateCount: number;
+  containersInErrorCount: number;
+  $eventBus?: EventBus;
+}
 
 interface HomeKpiCard {
   key: string;
@@ -256,20 +268,26 @@ export default defineComponent({
         getAllRegistries(),
         getAllTriggers(),
       ]);
-      next((vm: any) => {
-        vm.containersCount = containers.length;
-        vm.triggersCount = triggers.length;
-        vm.watchersCount = watchers.length;
-        vm.registriesCount = registries.length;
-        vm.containersToUpdateCount = containers.filter(
-          (container: any) => container.updateAvailable,
+      next((vm) => {
+        const homeVm = vm as unknown as HomeRouteVm;
+        homeVm.containersCount = containers.length;
+        homeVm.triggersCount = triggers.length;
+        homeVm.watchersCount = watchers.length;
+        homeVm.registriesCount = registries.length;
+        homeVm.containersToUpdateCount = containers.filter(
+          (container) => container.updateAvailable,
         ).length;
-        vm.containersInErrorCount = containers.filter((container: any) => container.error).length;
+        homeVm.containersInErrorCount = containers.filter((container) => container.error).length;
       });
-    } catch (e: any) {
-      next((vm: any) => {
-        if (vm.$eventBus) {
-          vm.$eventBus.emit("notify", `Error when loading dashboard data (${e.message})`, "error");
+    } catch (e: unknown) {
+      next((vm) => {
+        const homeVm = vm as unknown as HomeRouteVm;
+        if (homeVm.$eventBus) {
+          homeVm.$eventBus.emit(
+            "notify",
+            `Error when loading dashboard data (${getErrorMessage(e)})`,
+            "error",
+          );
         }
       });
     }

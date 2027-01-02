@@ -1,18 +1,8 @@
 import { apiFetch, url } from "./base";
 import { isDemoMode, mockService } from "./mock";
+import type { LogConfig, LogMessage } from "@/types";
 
-export interface LogConfig {
-  level: string;
-}
-
-export interface LogMessage {
-  time: number;
-  level: number;
-  msg: string;
-  component?: string;
-  container?: string;
-  [key: string]: unknown;
-}
+export type { LogConfig, LogMessage };
 
 function getLogIcon(): string {
   return "mdi-bug";
