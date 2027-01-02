@@ -1,4 +1,4 @@
-import { getSafeExternalUrl } from '@/services/url';
+import { getSafeExternalUrl, getUpstreamTooltip } from '@/services/url';
 
 describe('url service (getSafeExternalUrl)', () => {
   it('accepts valid http and https URLs and trims surrounding whitespace', () => {
@@ -35,5 +35,28 @@ describe('url service (getSafeExternalUrl)', () => {
     'not-a-valid-url',
   ])('rejects unsafe or invalid URL: %s', (url) => {
     expect(getSafeExternalUrl(url)).toBeUndefined();
+  });
+});
+
+describe('url service (getUpstreamTooltip)', () => {
+  it('formats host and path, strips trailing slashes, and truncates long paths', () => {
+    expect(getUpstreamTooltip('https://github.com/getwud/wud/')).toBe(
+      'Source code · github.com/getwud/wud',
+    );
+    expect(getUpstreamTooltip('https://example.com/')).toBe(
+      'Source code · example.com',
+    );
+    const longPathUrl =
+      'https://gitlab.com/very-long-organization/group/subgroup/deeply-nested-repository-name';
+    const tooltip = getUpstreamTooltip(longPathUrl);
+    expect(tooltip.startsWith('Source code · gitlab.com/')).toBe(true);
+    expect(tooltip.endsWith('…')).toBe(true);
+    expect(tooltip.replace('Source code · gitlab.com', '').length).toBeLessThanOrEqual(48);
+  });
+
+  it('falls back to "Source code" for unsafe or missing URLs', () => {
+    expect(getUpstreamTooltip('javascript:alert(1)')).toBe('Source code');
+    expect(getUpstreamTooltip(undefined)).toBe('Source code');
+    expect(getUpstreamTooltip(null)).toBe('Source code');
   });
 });
