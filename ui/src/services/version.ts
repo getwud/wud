@@ -34,6 +34,11 @@ export interface FormattedCurrentVersion {
   inlineLabel: string;
 }
 
+export interface FormattedDialogCurrentVersion {
+  label: string;
+  tooltip?: string;
+}
+
 export interface FormattedNewVersion {
   primary: string;
   secondary?: string;
@@ -135,6 +140,44 @@ export function formatCurrentVersion(
     secondary,
     inlineLabel,
   };
+}
+
+/**
+ * Format the container's current version for update dialogs, falling back to
+ * `updateKind.localValue` (shortened for digests) when no tag or OCI version is set.
+ */
+export function formatDialogCurrentVersion(
+  container?: VersionContainerLike | null,
+  filters?: VersionFilters,
+  shortDigestLength = 15,
+): FormattedDialogCurrentVersion {
+  if (!container) {
+    return { label: "unknown", tooltip: undefined };
+  }
+
+  const formatted = formatCurrentVersion(container);
+  let label = "unknown";
+  if (formatted.inlineLabel) {
+    label = formatted.inlineLabel;
+  } else if (container.updateKind?.localValue) {
+    label =
+      container.updateKind.kind === "digest"
+        ? applyShort(container.updateKind.localValue, shortDigestLength, filters)
+        : container.updateKind.localValue;
+  }
+
+  let tooltip: string | undefined;
+  if (formatted.secondary) {
+    tooltip = `Version: ${formatted.secondary}`;
+  } else if (
+    !container.image?.tag?.value &&
+    container.updateKind?.kind === "digest" &&
+    container.updateKind.localValue
+  ) {
+    tooltip = container.updateKind.localValue;
+  }
+
+  return { label, tooltip };
 }
 
 /**
