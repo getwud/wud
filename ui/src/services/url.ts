@@ -33,3 +33,21 @@ export function getSafeExternalUrl(url?: string | null): string | undefined {
     return undefined;
   }
 }
+
+/**
+ * Format a tooltip label for an upstream source repository URL.
+ * Returns `Source code · host/path` (with long paths truncated) or `Source code`.
+ */
+export function getUpstreamTooltip(url?: string | null): string {
+  const safeUrl = getSafeExternalUrl(url);
+  if (!safeUrl) return "Source code";
+  try {
+    const parsed = new URL(safeUrl);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    const truncatedPath = path.length > 48 ? `${path.slice(0, 47)}…` : path;
+    const target = `${parsed.host}${truncatedPath}`;
+    return target ? `Source code · ${target}` : "Source code";
+  } catch {
+    return "Source code";
+  }
+}
