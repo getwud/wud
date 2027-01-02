@@ -1,5 +1,6 @@
 import { mount } from "@vue/test-utils";
 import ContainerTrigger from "@/components/ContainerTrigger.vue";
+import { setCurrentUser } from "@/composables/useCurrentUser";
 import * as containerService from "@/services/container";
 import * as authService from "@/services/auth";
 
@@ -184,10 +185,12 @@ describe("ContainerTrigger.vue", () => {
     const vm = wrapper.vm as any;
     expect(vm.canWrite).toBe(true);
 
-    await wrapper.setData({ currentUser: { role: "ro" } });
+    setCurrentUser({ id: "u-ro", username: "viewer", role: "ro", provider: "local" });
+    await wrapper.vm.$nextTick();
     expect(vm.canWrite).toBe(false);
 
-    await wrapper.setData({ currentUser: { role: "rw" } });
+    setCurrentUser({ id: "u-rw", username: "operator", role: "rw", provider: "local" });
+    await wrapper.vm.$nextTick();
     expect(vm.canWrite).toBe(true);
   });
 
@@ -291,5 +294,33 @@ describe("ContainerTrigger.vue", () => {
       overrideCooldown: true,
     });
     expect(emitMock).toHaveBeenCalledWith("notify", "Trigger executed with success");
+  });
+
+  it("deduplicates concurrent getUser calls across multiple mounted ContainerTrigger instances", async () => {
+    const wrappers = [1, 2, 3].map((idx) =>
+      mount(ContainerTrigger, {
+        props: {
+          trigger: { ...defaultTrigger, name: `prod-${idx}` },
+          updateAvailable: true,
+          containerId: `c${idx}`,
+        },
+        global: {
+          stubs: {
+            RouterLink: {
+              template: "<a><slot /></a>",
+            },
+          },
+        },
+      }),
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(authService.getUser).toHaveBeenCalledTimes(1);
+    for (const wrapper of wrappers) {
+      expect((wrapper.vm as any).isAdmin).toBe(true);
+      wrapper.unmount();
+    }
   });
 });

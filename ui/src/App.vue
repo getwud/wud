@@ -30,14 +30,15 @@ import {
   watch,
   defineComponent,
 } from "vue";
-import { getUser } from "@/services/auth";
 import NavigationDrawer from "@/components/NavigationDrawer.vue";
 import LiveWatchHud from "@/components/LiveWatchHud.vue";
 import SnackBar from "@/components/SnackBar.vue";
 import {
-  ensureServerConfig,
+  ensureCurrentUser,
   setCurrentUser,
-} from "@/composables/useItemsPerPage";
+  useCurrentUser,
+} from "@/composables/useCurrentUser";
+import { ensureServerConfig } from "@/composables/useItemsPerPage";
 import { eventService } from "@/services/event";
 import { useRoute } from "vue-router";
 import { useTheme } from "vuetify";
@@ -64,14 +65,13 @@ export default defineComponent({
     const snackbarMessage = ref("");
     const snackbarShow = ref(false);
     const snackbarLevel = ref("info");
-    const user = ref(undefined);
+    const { currentUser } = useCurrentUser();
 
     const authenticated = computed(() => {
-      return user.value !== undefined;
+      return currentUser.value !== null;
     });
 
     const onAuthenticated = (userData: any) => {
-      user.value = userData;
       setCurrentUser(userData ?? null);
       ensureServerConfig().then((config) => {
         if (config && instance) {
@@ -106,15 +106,16 @@ export default defineComponent({
     // Watch route changes to clear user on login page and check auth state
     watch(route, async (newRoute) => {
       if (newRoute.name === 'login') {
-        user.value = undefined;
         setCurrentUser(null);
         eventService.disconnect();
-      } else if (!user.value) {
+      } else if (!currentUser.value) {
         // Fallback auth check if user not set by router guard
         try {
-          const currentUser = await getUser();
-          if (currentUser && currentUser.username) {
-            onAuthenticated(currentUser);
+          const fetchedUser = await ensureCurrentUser();
+          if (fetchedUser && fetchedUser.username) {
+            onAuthenticated(fetchedUser);
+          } else {
+            setCurrentUser(null);
           }
         } catch {
           // Ignore: user remains unauthenticated
@@ -133,7 +134,7 @@ export default defineComponent({
       snackbarMessage,
       snackbarShow,
       snackbarLevel,
-      user,
+      user: currentUser,
       authenticated,
     };
   },

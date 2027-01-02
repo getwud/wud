@@ -311,7 +311,7 @@ import { getWatcherIcon } from "@/services/watcher";
 import { getAuthenticationIcon } from "@/services/authentication";
 import { getUserIcon } from "@/services/user";
 import { updatePreferences } from "@/services/profile";
-import { setCurrentUser } from "@/composables/useItemsPerPage";
+import { setCurrentUser } from "@/composables/useCurrentUser";
 import {
   applyThemePreference,
   getStoredThemePreference,

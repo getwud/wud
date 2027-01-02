@@ -344,7 +344,7 @@ import {
   revokeUserTokens,
   UserItem,
 } from '@/services/user';
-import { getUser } from '@/services/auth';
+import { useCurrentUser } from '@/composables/useCurrentUser';
 import {
   formatLocaleDate,
   formatRole,
@@ -358,7 +358,7 @@ export default defineComponent({
     const eventBus = inject('eventBus') as any;
 
     const users = ref<UserItem[]>([]);
-    const currentUser = ref<any>(null);
+    const { currentUser, ensureCurrentUser } = useCurrentUser();
     const search = ref('');
     const isLoading = ref(false);
     const actionLoading = ref(false);
@@ -422,7 +422,7 @@ export default defineComponent({
       isLoading.value = true;
       try {
         users.value = await listUsers();
-        currentUser.value = await getUser();
+        await ensureCurrentUser();
       } catch (e: any) {
         notify(e.message || 'Failed to load users', 'error');
       } finally {

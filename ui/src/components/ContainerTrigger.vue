@@ -50,7 +50,7 @@
 import IconRenderer from "@/components/IconRenderer.vue";
 import { runTrigger } from "@/services/container";
 import { getTriggerProviderIcon } from "@/services/trigger";
-import { getUser } from "@/services/auth";
+import { useCurrentUser } from "@/composables/useCurrentUser";
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -76,10 +76,13 @@ export default defineComponent({
       required: true,
     },
   },
+  setup() {
+    const { currentUser, isAdmin, canWrite, ensureCurrentUser } = useCurrentUser();
+    return { currentUser, isAdmin, canWrite, ensureCurrentUser };
+  },
   data() {
     return {
       isTriggering: false,
-      currentUser: null as any,
     };
   },
   computed: {
@@ -90,20 +93,9 @@ export default defineComponent({
         getTriggerProviderIcon(this.trigger?.type, this.trigger)
       );
     },
-    isAdmin(): boolean {
-      return this.currentUser?.role === "admin";
-    },
-    canWrite(): boolean {
-      if (!this.currentUser) return true;
-      return this.currentUser.role === "admin" || this.currentUser.role === "rw";
-    },
   },
   async mounted() {
-    try {
-      this.currentUser = await getUser();
-    } catch {
-      // ignore
-    }
+    await this.ensureCurrentUser();
   },
 
   methods: {

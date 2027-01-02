@@ -774,7 +774,6 @@ import {
   unsnoozeContainer,
 } from "@/services/container";
 import { getRegistryProviderIcon } from "@/services/registry";
-import { getUser } from "@/services/auth";
 import { eventService } from "@/services/event";
 import { copyAndNotify } from "@/services/clipboard";
 import { getSafeExternalUrl } from "@/services/url";
@@ -791,6 +790,7 @@ import {
 import { defineComponent } from "vue";
 import { useLayout } from "vuetify";
 import { useItemsPerPage } from "@/composables/useItemsPerPage";
+import { useCurrentUser } from "@/composables/useCurrentUser";
 
 export default defineComponent({
   components: {
@@ -809,7 +809,8 @@ export default defineComponent({
   setup() {
     const { mainRect } = useLayout();
     const { itemsPerPage } = useItemsPerPage();
-    return { mainRect, itemsPerPage };
+    const { currentUser, canWrite, ensureCurrentUser } = useCurrentUser();
+    return { mainRect, itemsPerPage, currentUser, canWrite, ensureCurrentUser };
   },
 
   data() {
@@ -823,7 +824,6 @@ export default defineComponent({
       updateAvailableSelected: false,
       groupByLabel: "",
       oldestFirst: false,
-      currentUser: null as any,
       
       drawerOpen: false,
       selectedContainer: null as any,
@@ -870,11 +870,7 @@ export default defineComponent({
     eventService.on("wud:container-report", this._onSseContainerReport);
     eventService.on("wud:watch-stop", this._onSseWatchStop);
     this.deleteEnabled = this.$serverConfig?.feature?.delete || false;
-    try {
-      this.currentUser = await getUser();
-    } catch {
-      // ignore
-    }
+    await this.ensureCurrentUser();
   },
 
   unmounted() {
@@ -885,10 +881,6 @@ export default defineComponent({
     eventService.off("wud:watch-stop", this._onSseWatchStop);
   },
   computed: {
-    canWrite(): boolean {
-      if (!this.currentUser) return true;
-      return this.currentUser.role === "admin" || this.currentUser.role === "rw";
-    },
     compact(): boolean {
       return this.$vuetify.display.xs;
     },

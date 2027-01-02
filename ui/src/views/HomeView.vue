@@ -59,200 +59,64 @@
 
     <!-- 4 Command Center Cards -->
     <v-row class="dashboard-grid">
-      <!-- 1. Containers Card -->
-      <v-col cols="12" sm="6" md="3">
+      <v-col v-for="card in kpiCards" :key="card.key" cols="12" sm="6" md="3">
         <v-card
           class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
           elevation="2"
-          hover
-          to="/containers"
+          :hover="Boolean(card.to)"
+          :to="card.to"
         >
           <div class="metric">
             <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
-              <v-avatar color="primary" variant="tonal" size="52" class="rounded-lg">
-                <v-icon size="28" color="primary">{{ containerIcon }}</v-icon>
+              <v-avatar :color="card.color" variant="tonal" size="52" class="rounded-lg">
+                <v-icon size="28" :color="card.color">{{ card.icon }}</v-icon>
               </v-avatar>
-              <v-icon class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
+              <v-icon v-if="card.to" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
             </div>
             <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
-              {{ containersCount }}
+              {{ card.count }}
             </div>
             <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
-              Containers
+              {{ card.title }}
             </div>
           </div>
 
           <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
             <div class="status-slot mb-sm-2">
               <v-btn
+                v-if="card.statusAction"
                 slim
                 class="update-status text-none px-0 font-weight-medium"
                 size="small"
                 variant="text"
-                :color="containerUpdateStatus.color"
-                :prepend-icon="containerUpdateStatus.icon"
-                to="/containers?update-available=true"
+                :color="card.statusAction.color"
+                :prepend-icon="card.statusAction.icon"
+                :to="card.statusAction.to"
                 :style="{
-                  pointerEvents: containersToUpdateCount === 0 ? 'none' : 'auto',
+                  pointerEvents: card.statusAction.disabled ? 'none' : 'auto',
                 }"
                 @click.stop
               >
-                ({{ containerUpdateStatus.message }})
+                ({{ card.statusAction.message }})
               </v-btn>
-            </div>
-            <v-btn
-              variant="text"
-              size="small"
-              color="primary"
-              class="px-0 text-none font-weight-medium"
-              append-icon="mdi-chevron-right"
-              to="/containers"
-            >
-              {{ containersCount }} containers
-            </v-btn>
-          </div>
-        </v-card>
-      </v-col>
-
-      <!-- 2. Triggers Card -->
-      <v-col cols="12" sm="6" md="3">
-        <v-card
-          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
-          elevation="2"
-          :hover="isAdmin"
-          :to="isAdmin ? '/configuration/triggers' : undefined"
-        >
-          <div class="metric">
-            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
-              <v-avatar color="warning" variant="tonal" size="52" class="rounded-lg">
-                <v-icon size="28" color="warning">{{ triggerIcon }}</v-icon>
-              </v-avatar>
-              <v-icon v-if="isAdmin" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
-            </div>
-            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
-              {{ triggersCount }}
-            </div>
-            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
-              Triggers
-            </div>
-          </div>
-
-          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
-            <div class="status-slot mb-sm-2">
-              <span class="text-body-small text-medium-emphasis">
+              <span v-else class="text-body-small text-medium-emphasis">
                 <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
-                Automations active
+                {{ card.statusText }}
               </span>
             </div>
             <v-btn
-              v-if="isAdmin"
+              v-if="card.to"
               variant="text"
               size="small"
               color="primary"
               class="px-0 text-none font-weight-medium"
               append-icon="mdi-chevron-right"
-              to="/configuration/triggers"
+              :to="card.to"
             >
-              {{ triggersCount }} triggers
+              {{ card.count }} {{ card.countLabel }}
             </v-btn>
             <span v-else class="text-body-small text-medium-emphasis font-weight-medium">
-              {{ triggersCount }} triggers
-            </span>
-          </div>
-        </v-card>
-      </v-col>
-
-      <!-- 3. Watchers Card -->
-      <v-col cols="12" sm="6" md="3">
-        <v-card
-          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
-          elevation="2"
-          :hover="isAdmin"
-          :to="isAdmin ? '/configuration/watchers' : undefined"
-        >
-          <div class="metric">
-            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
-              <v-avatar color="accent" variant="tonal" size="52" class="rounded-lg">
-                <v-icon size="28" color="accent">{{ watcherIcon }}</v-icon>
-              </v-avatar>
-              <v-icon v-if="isAdmin" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
-            </div>
-            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
-              {{ watchersCount }}
-            </div>
-            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
-              Watchers
-            </div>
-          </div>
-
-          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
-            <div class="status-slot mb-sm-2">
-              <span class="text-body-small text-medium-emphasis">
-                <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
-                Polling active
-              </span>
-            </div>
-            <v-btn
-              v-if="isAdmin"
-              variant="text"
-              size="small"
-              color="primary"
-              class="px-0 text-none font-weight-medium"
-              append-icon="mdi-chevron-right"
-              to="/configuration/watchers"
-            >
-              {{ watchersCount }} watchers
-            </v-btn>
-            <span v-else class="text-body-small text-medium-emphasis font-weight-medium">
-              {{ watchersCount }} watchers
-            </span>
-          </div>
-        </v-card>
-      </v-col>
-
-      <!-- 4. Registries Card -->
-      <v-col cols="12" sm="6" md="3">
-        <v-card
-          class="home-card pa-3 pa-sm-5 rounded-lg d-flex flex-column justify-space-between"
-          elevation="2"
-          :hover="isAdmin"
-          :to="isAdmin ? '/configuration/registries' : undefined"
-        >
-          <div class="metric">
-            <div class="metric-icons d-sm-flex align-center justify-space-between mb-sm-3">
-              <v-avatar color="indigo" variant="tonal" size="52" class="rounded-lg">
-                <v-icon size="28" color="indigo">{{ registryIcon }}</v-icon>
-              </v-avatar>
-              <v-icon v-if="isAdmin" class="text-medium-emphasis" size="20">mdi-arrow-top-right</v-icon>
-            </div>
-            <div class="text-title-large text-sm-display-small font-weight-bold mb-sm-1 text-high-emphasis">
-              {{ registriesCount }}
-            </div>
-            <div class="text-body-small font-weight-bold text-medium-emphasis text-uppercase tracking-wider">
-              Registries
-            </div>
-          </div>
-
-          <div class="mt-1 mt-sm-4 pt-sm-3 border-t">
-            <div class="status-slot mb-sm-2">
-              <span class="text-body-small text-medium-emphasis">
-                <v-icon size="14" color="success" class="mr-1">mdi-check-circle-outline</v-icon>
-                Registries synced
-              </span>
-            </div>
-            <v-btn
-              v-if="isAdmin"
-              variant="text"
-              size="small"
-              color="primary"
-              class="px-0 text-none font-weight-medium"
-              append-icon="mdi-chevron-right"
-              to="/configuration/registries"
-            >
-              {{ registriesCount }} registries
-            </v-btn>
-            <span v-else class="text-body-small text-medium-emphasis font-weight-medium">
-              {{ registriesCount }} registries
+              {{ card.count }} {{ card.countLabel }}
             </span>
           </div>
         </v-card>
@@ -266,13 +130,35 @@ import { getContainerIcon, getAllContainers } from "@/services/container";
 import { getRegistryIcon, getAllRegistries } from "@/services/registry";
 import { getTriggerIcon, getAllTriggers } from "@/services/trigger";
 import { getWatcherIcon, getAllWatchers } from "@/services/watcher";
-import { getUser } from "@/services/auth";
+import { useCurrentUser } from "@/composables/useCurrentUser";
 import { defineComponent } from "vue";
 
+interface HomeKpiCard {
+  key: string;
+  title: string;
+  count: number;
+  countLabel: string;
+  color: string;
+  icon: string;
+  to?: string;
+  statusText?: string;
+  statusAction?: {
+    message: string;
+    color: string;
+    icon: string;
+    to: string;
+    disabled: boolean;
+  };
+}
+
 export default defineComponent({
+  setup() {
+    const { currentUser, isAdmin, ensureCurrentUser } = useCurrentUser();
+    return { currentUser, isAdmin, ensureCurrentUser };
+  },
+
   data() {
     return {
-      currentUser: null as { role?: string } | null,
       containersCount: 0,
       containersToUpdateCount: 0,
       containersInErrorCount: 0,
@@ -287,9 +173,6 @@ export default defineComponent({
   },
 
   computed: {
-    isAdmin(): boolean {
-      return this.currentUser?.role === "admin";
-    },
     containerUpdateStatus(): { message: string; color: string; icon: string } {
       if (this.containersToUpdateCount > 0) {
         return {
@@ -311,14 +194,58 @@ export default defineComponent({
         icon: "mdi-check-circle",
       };
     },
+    kpiCards(): HomeKpiCard[] {
+      return [
+        {
+          key: "containers",
+          title: "Containers",
+          count: this.containersCount,
+          countLabel: "containers",
+          color: "primary",
+          icon: this.containerIcon,
+          to: "/containers",
+          statusAction: {
+            ...this.containerUpdateStatus,
+            to: "/containers?update-available=true",
+            disabled: this.containersToUpdateCount === 0,
+          },
+        },
+        {
+          key: "triggers",
+          title: "Triggers",
+          count: this.triggersCount,
+          countLabel: "triggers",
+          color: "warning",
+          icon: this.triggerIcon,
+          to: this.isAdmin ? "/configuration/triggers" : undefined,
+          statusText: "Automations active",
+        },
+        {
+          key: "watchers",
+          title: "Watchers",
+          count: this.watchersCount,
+          countLabel: "watchers",
+          color: "accent",
+          icon: this.watcherIcon,
+          to: this.isAdmin ? "/configuration/watchers" : undefined,
+          statusText: "Polling active",
+        },
+        {
+          key: "registries",
+          title: "Registries",
+          count: this.registriesCount,
+          countLabel: "registries",
+          color: "indigo",
+          icon: this.registryIcon,
+          to: this.isAdmin ? "/configuration/registries" : undefined,
+          statusText: "Registries synced",
+        },
+      ];
+    },
   },
 
   async mounted() {
-    try {
-      this.currentUser = (await getUser()) ?? null;
-    } catch {
-      // ignore
-    }
+    await this.ensureCurrentUser();
   },
 
   async beforeRouteEnter(to, from, next) {
